@@ -1,0 +1,6 @@
+{
+  "name": "Meridian Mail",
+  "description": "Multi-tenant enterprise email, collaboration, and administration platform with SMTP/IMAP governance, calendar, contacts, tasks, and architecture blueprint.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
