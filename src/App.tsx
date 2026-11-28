@@ -4,13 +4,16 @@ import {
   BookOpen,
   Calendar as CalendarIcon,
   CheckSquare,
+  Download,
   FileCode2,
   Mail,
+  Monitor,
   Moon,
   PenSquare,
   RotateCcw,
   Shield,
   SlidersHorizontal,
+  Smartphone,
   Sun,
   Undo2,
   Users,
@@ -23,22 +26,32 @@ import {
   CalendarSource,
   ComposeDraft,
   Contact,
+  DeviceWipeScope,
   EmailSignature,
   EmailTemplate,
   EmailThread,
   FolderId,
   JournalCopyEntry,
   JournalingConfig,
+  MailboxExportFormat,
+  MailboxExportJob,
+  MailboxExportScope,
   MailRule,
   MailSyncState,
   ManagedUser,
+  MessageReadReceipt,
   MessageTraceEntry,
+  MobileDevice,
+  QuotaAlertEvent,
+  QuotaAlertingConfig,
+  QuotaThresholdLevel,
   ResourceMailbox,
   RetentionPolicy,
   SearchIndexState,
   SmartFolder,
   TaskItem,
   Tenant,
+  ThemeMode,
   WorkspaceSection,
 } from './types';
 import {
@@ -49,6 +62,7 @@ import {
   INITIAL_CONTACTS,
   INITIAL_CUSTOM_FOLDERS,
   INITIAL_LABELS,
+  INITIAL_MOBILE_DEVICES,
   INITIAL_RULES,
   INITIAL_SIGNATURES,
   INITIAL_SMART_FOLDERS,
@@ -59,6 +73,14 @@ import {
 } from './data/seedData';
 import { buildSearchIndex } from './utils/searchIndex';
 import { runAutoArchiveSweep } from './utils/autoArchiveEngine';
+import { buildMailboxExportArtifact, filterThreadsForExport } from './utils/mailboxExport';
+import {
+  getSeedReceipts,
+  pollReadReceiptBackend,
+  registerReadReceiptTracking,
+  resetReadReceiptBackend,
+  simulateRecipientReadReceipt,
+} from './utils/readReceiptService';
 import { validateExternalHttpsUrl } from './utils/authProviderValidation';
 import { Avatar } from './components/Avatar';
 import { MailView } from './components/MailView';
@@ -99,24 +121,23 @@ function formatUtcTimestamp(): string {
 
 const THEME_STORAGE_KEY = 'meridian.theme';
 
-function loadSavedTheme(): boolean {
-  if (typeof window === 'undefined') return false;
+function loadSavedThemeMode(): ThemeMode {
+  if (typeof window === 'undefined') return 'system';
   try {
     const saved = window.localStorage.getItem(THEME_STORAGE_KEY);
-    if (saved === 'dark') return true;
-    if (saved === 'light') return false;
-    return window.matchMedia?.('(prefers-color-scheme: dark)').matches ?? false;
+    if (saved === 'light' || saved === 'dark' || saved === 'system') return saved;
+    return 'system';
   } catch {
-    return false;
+    return 'system';
   }
 }
 
 export default function App() {
   const [section, setSection] = useState<WorkspaceSection>('mail');
-  const [darkMode, setDarkMode] = useState<boolean>(loadSavedTheme);
+  const [themeMode, setThemeMode] = useState<ThemeMode>(loadSavedThemeMode);
   const [showProfileMenu, setShowProfileMenu] = useState(false);
   const [profileModalTab, setProfileModalTab] = useState<
-    'profile' | 'signatures' | 'autoArchive' | null
+    'profile' | 'signatures' | 'autoArchive' | 'devices' | 'export' | null
   >(null);
 
   // Mail state + In-memory OpenSearch-style full-text search index
@@ -131,6 +152,12 @@ export default function App() {
   const [autoArchiveRules, setAutoArchiveRules] = useState<AutoArchiveRule[]>(
     INITIAL_AUTO_ARCHIVE_RULES
   );
+  const [mobileDevices, setMobileDevices] = useState<MobileDevice[]>(INITIAL_MOBILE_DEVICES);
+  const [exportJobs, setExportJobs] = useState<MailboxExportJob[]>([]);
+  const [readReceipts, setReadReceipts] = useState<Record<string, MessageReadReceipt>>(() =>
+    getSeedReceipts()
+  );
+  const [syncingReceipts, setSyncingReceipts] = useState(false);
   const [syncState, setSyncState] = useState<MailSyncState>({
     enabled: true,
     intervalSeconds: 30,
@@ -165,6 +192,7 @@ export default function App() {
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const [pendingUndo, setPendingUndo] = useState<PendingUndoSend | null>(null);
   const toastTimerRef = useRef<number | null>(null);
+  const exportTimersRef = useRef<number[]>([]);
   const threadsRef = useRef<EmailThread[]>(threads);
   const autoArchiveRulesRef = useRef<AutoArchiveRule[]>(autoArchiveRules);
   const selectedThreadIdRef = useRef<string | null>(selectedThreadId);
@@ -176,13 +204,30 @@ export default function App() {
   activeFolderRef.current = activeFolder;
 
   useEffect(() => {
-    document.documentElement.classList.toggle('dark', darkMode);
+    const media = window.matchMedia?.('(prefers-color-scheme: dark)');
+    const applyTheme = () => {
+      const shouldUseDark =
+        themeMode === 'dark' || (themeMode === 'system' && Boolean(media?.matches));
+      document.documentElement.classList.toggle('dark', shouldUseDark);
+    };
+    applyTheme();
     try {
-      window.localStorage.setItem(THEME_STORAGE_KEY, darkMode ? 'dark' : 'light');
+      window.localStorage.setItem(THEME_STORAGE_KEY, themeMode);
     } catch {
       // Ignore storage quota or private-mode restrictions
     }
-  }, [darkMode]);
+    if (themeMode === 'system' && media) {
+      media.addEventListener('change', applyTheme);
+      return () => media.removeEventListener('change', applyTheme);
+    }
+    return undefined;
+  }, [themeMode]);
+
+  useEffect(() => {
+    return () => {
+      exportTimersRef.current.forEach((id) => window.clearTimeout(id));
+    };
+  }, []);
 
   // Incrementally keep full-text search index synchronized with message threads
   useEffect(() => {
@@ -262,6 +307,24 @@ export default function App() {
     }, intervalMs);
     return () => window.clearInterval(timerId);
   }, [syncState.enabled, syncState.intervalSeconds]);
+
+  // Periodic mock backend polling for RFC 3798 read receipt confirmations
+  useEffect(() => {
+    let active = true;
+    const poll = async () => {
+      const updated = await pollReadReceiptBackend();
+      if (active) {
+        setReadReceipts(updated);
+      }
+    };
+    const timerId = window.setInterval(() => {
+      void poll();
+    }, 8000);
+    return () => {
+      active = false;
+      window.clearInterval(timerId);
+    };
+  }, []);
 
   const unreadInboxCount = threads.filter((t) => t.folder === 'inbox' && t.isUnread).length;
   const archivedCount = threads.filter((t) => t.folder === 'archive').length;
@@ -379,6 +442,35 @@ export default function App() {
     );
   };
 
+  const handleQuickCategorizeThread = (threadId: string, folderName: string) => {
+    const cleaned = folderName.trim().slice(0, 48);
+    if (!cleaned) return;
+
+    const existingMatch = customFolders.find(
+      (f) => f.toLowerCase() === cleaned.toLowerCase()
+    );
+    const targetFolder = existingMatch ?? cleaned;
+    const isNewFolder = !existingMatch;
+
+    if (isNewFolder) {
+      setCustomFolders((prev) => [...prev, targetFolder]);
+    }
+
+    setThreads((prev) =>
+      prev.map((t) => (t.id === threadId ? { ...t, folder: targetFolder } : t))
+    );
+
+    if (selectedThreadId === threadId && activeFolder !== targetFolder) {
+      setSelectedThreadId(null);
+    }
+
+    notify(
+      isNewFolder
+        ? `Created folder "${targetFolder}" and categorized conversation.`
+        : `Categorized conversation into "${targetFolder}".`
+    );
+  };
+
   const handleDeleteThreads = (threadIds: string[]) => {
     const idSet = new Set(threadIds);
     if (activeFolder === 'trash') {
@@ -405,19 +497,39 @@ export default function App() {
       body: prefill?.body ?? '',
       signatureId: prefill?.signatureId ?? defaultSig,
       attachments: prefill?.attachments ?? [],
+      scheduledFor: prefill?.scheduledFor,
       replyToThreadId: prefill?.replyToThreadId,
+      requestReadReceipt: Boolean(prefill?.requestReadReceipt),
     });
   };
 
   const handleSendMessage = (draft: ComposeDraft) => {
-    const newThreadId = `thr-${Date.now()}`;
+    const nowTs = Date.now();
+    const newThreadId = `thr-${nowTs}`;
+    const newMessageId = `msg-${nowTs}`;
     const recipients = draft.to
-      .split(',')
+      .split(/[;,]/)
       .map((s) => s.trim())
       .filter(Boolean)
-      .map((email) => ({ name: email.split('@')[0], email }));
+      .map((email) => {
+        const matched = contacts.find(
+          (c) => c.email.toLowerCase() === email.toLowerCase()
+        );
+        return {
+          name: matched?.name ?? email.split('@')[0],
+          email,
+          avatar: matched?.avatar,
+        };
+      });
     const nowDisplay = formatNowTime();
     const isScheduled = Boolean(draft.scheduledFor);
+    const receiptRecord = draft.requestReadReceipt
+      ? registerReadReceiptTracking(newMessageId, recipients, isScheduled)
+      : undefined;
+
+    if (receiptRecord) {
+      setReadReceipts((prev) => ({ ...prev, [newMessageId]: receiptRecord }));
+    }
 
     const newThread: EmailThread = {
       id: newThreadId,
@@ -431,7 +543,7 @@ export default function App() {
       updatedAt: isScheduled ? draft.scheduledFor! : nowDisplay,
       messages: [
         {
-          id: `msg-${Date.now()}`,
+          id: newMessageId,
           from: {
             name: CURRENT_USER.name,
             email: CURRENT_USER.email,
@@ -451,10 +563,12 @@ export default function App() {
             dmarcPolicy: 'reject',
             tlsVersion: 'TLSv1.3 (TLS_AES_256_GCM_SHA384)',
             mtaSts: 'enforced',
-            messageId: `<${Date.now()}@mx1.acme-corp.com>`,
+            messageId: `<${nowTs}@mx1.acme-corp.com>`,
             returnPath: CURRENT_USER.email,
             sourceIp: '198.51.100.40',
           },
+          readReceiptRequested: Boolean(draft.requestReadReceipt),
+          readReceipt: receiptRecord,
         },
       ],
     };
@@ -569,15 +683,30 @@ export default function App() {
     threadId: string,
     body: string,
     mode: 'reply' | 'replyAll' | 'forward',
-    forwardTo?: string
+    forwardTo?: string,
+    requestReadReceipt = false
   ) => {
     const nowDisplay = formatNowTime();
+    const nowTs = Date.now();
+    const replyInternalId = `msg-${nowTs}`;
     const targetThread = threads.find((t) => t.id === threadId);
-    const replyMsgId = `<${Date.now()}@mx1.acme-corp.com>`;
-    const replyRecipient =
+    const replyMsgId = `<${nowTs}@mx1.acme-corp.com>`;
+    const lastExistingMsg = targetThread?.messages[targetThread.messages.length - 1];
+    const resolvedToList =
       mode === 'forward' && forwardTo
-        ? forwardTo
-        : targetThread?.messages[targetThread.messages.length - 1]?.from.email ?? '';
+        ? [{ name: forwardTo.split('@')[0], email: forwardTo }]
+        : lastExistingMsg
+          ? [lastExistingMsg.from]
+          : [];
+    const replyRecipient = resolvedToList[0]?.email ?? '';
+
+    const receiptRecord =
+      requestReadReceipt && resolvedToList.length > 0
+        ? registerReadReceiptTracking(replyInternalId, resolvedToList, false)
+        : undefined;
+    if (receiptRecord) {
+      setReadReceipts((prev) => ({ ...prev, [replyInternalId]: receiptRecord }));
+    }
 
     setThreads((prev) =>
       prev.map((thread) => {
@@ -594,7 +723,7 @@ export default function App() {
           messages: [
             ...thread.messages,
             {
-              id: `msg-${Date.now()}`,
+              id: replyInternalId,
               from: {
                 name: CURRENT_USER.name,
                 email: CURRENT_USER.email,
@@ -618,6 +747,8 @@ export default function App() {
                 returnPath: CURRENT_USER.email,
                 sourceIp: '198.51.100.40',
               },
+              readReceiptRequested: Boolean(requestReadReceipt),
+              readReceipt: receiptRecord,
             },
           ],
         };
@@ -645,7 +776,37 @@ export default function App() {
       );
     }
 
-    notify(mode === 'forward' ? `Forwarded to ${forwardTo}.` : 'Reply sent via TLS 1.3.');
+    notify(
+      mode === 'forward'
+        ? `Forwarded to ${forwardTo}${requestReadReceipt ? ' (read receipt requested)' : ''}.`
+        : `Reply sent via TLS 1.3${requestReadReceipt ? ' with read receipt tracking' : ''}.`
+    );
+  };
+
+  const handleSyncReadReceipts = async (messageId?: string) => {
+    setSyncingReceipts(true);
+    try {
+      const updated = await pollReadReceiptBackend(messageId ? [messageId] : undefined);
+      setReadReceipts(updated);
+      notify('Synced read receipt status from receipt tracking backend.');
+    } finally {
+      setSyncingReceipts(false);
+    }
+  };
+
+  const handleSimulateRecipientRead = async (messageId: string, recipientEmail?: string) => {
+    setSyncingReceipts(true);
+    try {
+      const updatedRecord = await simulateRecipientReadReceipt(messageId, recipientEmail);
+      if (updatedRecord) {
+        setReadReceipts((prev) => ({ ...prev, [messageId]: updatedRecord }));
+        notify(
+          `Received RFC 3798 read confirmation from ${recipientEmail ?? 'recipient'}.`
+        );
+      }
+    } finally {
+      setSyncingReceipts(false);
+    }
   };
 
   const handleCreateTaskFromThread = (thread: EmailThread) => {
@@ -905,6 +1066,158 @@ export default function App() {
     if (dest) {
       notify(`Dispatched test compliance journal envelope to ${dest}.`);
     }
+  };
+
+  // Storage Quota Alerting Handlers (80%, 90%, 95%)
+  const handleUpdateQuotaAlerting = (tenantId: string, config: QuotaAlertingConfig) => {
+    setTenants((prev) =>
+      prev.map((ten) => {
+        if (ten.id !== tenantId) return ten;
+        const enabledTiers = config.rules
+          .filter((r) => r.enabled)
+          .map((r) => `${r.thresholdPct}%`)
+          .join('/');
+        return {
+          ...ten,
+          quotaAlerting: config,
+          auditLogs: appendAudit(
+            ten,
+            'QUOTA_ALERTING_UPDATED',
+            `${config.enabled ? 'enabled' : 'paused'} (${enabledTiers || 'no tiers'}) · cooldown ${config.cooldownHours}h`
+          ),
+        };
+      })
+    );
+    notify(
+      config.enabled
+        ? 'Saved storage quota alerting policy (automatic notifications active).'
+        : 'Saved storage quota alerting policy (notifications paused).'
+    );
+  };
+
+  const handleRunQuotaAlertSweep = (tenantId: string) => {
+    const targetTenant = tenants.find((t) => t.id === tenantId);
+    if (!targetTenant) return;
+    if (!targetTenant.quotaAlerting.enabled) {
+      notify('Automatic quota notifications are paused for this tenant.');
+      return;
+    }
+
+    const nowStamp = formatUtcTimestamp();
+    const ruleByThreshold = new Map(
+      targetTenant.quotaAlerting.rules.map((r) => [r.thresholdPct, r])
+    );
+    const newEvents: QuotaAlertEvent[] = [];
+
+    targetTenant.users.forEach((user, idx) => {
+      if (user.quotaLimitGb <= 0) return;
+      const pct = Number(((user.quotaUsedGb / user.quotaLimitGb) * 100).toFixed(1));
+      const candidateTiers: QuotaThresholdLevel[] =
+        pct >= 95 ? [95, 90, 80] : pct >= 90 ? [90, 80] : pct >= 80 ? [80] : [];
+      const matchedRule = candidateTiers
+        .map((tier) => ruleByThreshold.get(tier))
+        .find((rule) => rule && rule.enabled);
+
+      if (!matchedRule) return;
+
+      newEvents.push({
+        id: `qa-${Date.now()}-${idx}`,
+        timestamp: nowStamp,
+        recipientName: user.name,
+        recipientEmail: user.email,
+        thresholdPct: matchedRule.thresholdPct,
+        usagePct: pct,
+        usedGb: user.quotaUsedGb,
+        limitGb: user.quotaLimitGb,
+        ccAdmins: matchedRule.ccTenantAdmins,
+        deliveryStatus: 'Sent',
+      });
+    });
+
+    if (newEvents.length === 0) {
+      notify('Quota check complete. No mailboxes currently breach an enabled alert threshold.');
+      return;
+    }
+
+    setTenants((prev) =>
+      prev.map((ten) => {
+        if (ten.id !== tenantId) return ten;
+        return {
+          ...ten,
+          quotaAlerting: {
+            ...ten.quotaAlerting,
+            recentAlerts: [...newEvents, ...ten.quotaAlerting.recentAlerts].slice(0, 25),
+          },
+          auditLogs: appendAudit(
+            ten,
+            'QUOTA_ALERT_SWEEP_DISPATCHED',
+            `${newEvents.length} threshold ${
+              newEvents.length === 1 ? 'notification' : 'notifications'
+            } sent`
+          ),
+        };
+      })
+    );
+
+    notify(
+      `Dispatched ${newEvents.length} storage quota ${
+        newEvents.length === 1 ? 'warning email' : 'warning emails'
+      } to at-risk mailboxes.`
+    );
+  };
+
+  const handleSendTestQuotaAlert = (
+    tenantId: string,
+    thresholdPct: QuotaThresholdLevel
+  ) => {
+    const targetTenant = tenants.find((t) => t.id === tenantId);
+    if (!targetTenant) return;
+
+    const nowStamp = formatUtcTimestamp();
+    const rule = targetTenant.quotaAlerting.rules.find(
+      (r) => r.thresholdPct === thresholdPct
+    );
+    const recipient =
+      targetTenant.users.find(
+        (u) => u.role === 'Tenant Admin' || u.role === 'Super Admin'
+      ) ?? targetTenant.users[0];
+    const targetEmail = recipient?.email ?? targetTenant.quotaAlerting.adminCcAddress;
+    const limitGb = recipient?.quotaLimitGb ?? 50;
+    const simulatedPct = Number((thresholdPct + 1.2).toFixed(1));
+    const simulatedUsedGb = Number(((limitGb * simulatedPct) / 100).toFixed(1));
+
+    const testEvent: QuotaAlertEvent = {
+      id: `qa-test-${Date.now()}`,
+      timestamp: nowStamp,
+      recipientName: recipient?.name ?? 'Tenant Admin',
+      recipientEmail: targetEmail,
+      thresholdPct,
+      usagePct: simulatedPct,
+      usedGb: simulatedUsedGb,
+      limitGb,
+      ccAdmins: Boolean(rule?.ccTenantAdmins),
+      deliveryStatus: 'Test Sent',
+    };
+
+    setTenants((prev) =>
+      prev.map((ten) => {
+        if (ten.id !== tenantId) return ten;
+        return {
+          ...ten,
+          quotaAlerting: {
+            ...ten.quotaAlerting,
+            recentAlerts: [testEvent, ...ten.quotaAlerting.recentAlerts].slice(0, 25),
+          },
+          auditLogs: appendAudit(
+            ten,
+            'QUOTA_ALERT_TEST_SENT',
+            `${thresholdPct}% template -> ${targetEmail}`
+          ),
+        };
+      })
+    );
+
+    notify(`Sent test ${thresholdPct}% quota alert email to ${targetEmail || 'tenant admin'}.`);
   };
 
   const handleAddRetentionPolicy = (
@@ -1312,7 +1625,7 @@ export default function App() {
 
   const handleProvisionUser = (
     tenantId: string,
-    user: Omit<ManagedUser, 'id' | 'lastLogin' | 'quotaUsedGb' | 'aliases'>
+    user: Omit<ManagedUser, 'id' | 'lastLogin' | 'quotaUsedGb'>
   ) => {
     setTenants((prev) =>
       prev.map((ten) => {
@@ -1320,19 +1633,33 @@ export default function App() {
         const created: ManagedUser = {
           ...user,
           id: `usr-${Date.now()}`,
-          lastLogin: 'Never (Invite Sent)',
+          lastLogin: user.welcomeInviteSent
+            ? 'Never (Invite Sent)'
+            : 'Pending First Login',
           quotaUsedGb: 0.0,
-          aliases: [],
+          aliases: user.aliases ?? [],
         };
+        const detailSummary = [
+          `mailbox:${user.email}`,
+          `${user.quotaLimitGb}GB`,
+          user.storageTier ?? 'Standard SSD',
+          user.aliases.length > 0 ? `${user.aliases.length} alias(es)` : null,
+        ]
+          .filter(Boolean)
+          .join(' · ');
         return {
           ...ten,
           seatsUsed: ten.seatsUsed + 1,
           users: [created, ...ten.users],
-          auditLogs: appendAudit(ten, 'MAILBOX_PROVISIONED', `mailbox:${user.email}`),
+          auditLogs: appendAudit(ten, 'MAILBOX_PROVISIONED', detailSummary),
         };
       })
     );
-    notify(`Provisioned mailbox ${user.email}.`);
+    notify(
+      `Provisioned mailbox ${user.email} (${user.quotaLimitGb} GB${
+        user.aliases.length > 0 ? `, ${user.aliases.length} alias${user.aliases.length === 1 ? '' : 'es'}` : ''
+      }).`
+    );
   };
 
   const handleUpdateUserStatus = (
@@ -1584,12 +1911,238 @@ export default function App() {
     notify(`${policyTitle}: ${nextState ? 'Enforced' : 'Disabled'}. Logged to Audit Trail.`);
   };
 
+  // Connected Mobile Device Security Handlers (ActiveSync & IMAP/CalDAV)
+  const recordDeviceAudit = (action: string, target: string) => {
+    setTenants((prev) =>
+      prev.map((ten) =>
+        ten.id === 'ten-acme'
+          ? { ...ten, auditLogs: appendAudit(ten, action, target) }
+          : ten
+      )
+    );
+  };
+
+  const handleRevokeDevice = (deviceId: string) => {
+    const target = mobileDevices.find((d) => d.id === deviceId);
+    if (!target) return;
+    const nowStamp = formatUtcTimestamp();
+    setMobileDevices((prev) =>
+      prev.map((d) =>
+        d.id === deviceId ? { ...d, status: 'Revoked', revokedAt: nowStamp } : d
+      )
+    );
+    recordDeviceAudit('DEVICE_ACCESS_REVOKED', `${target.name} (${target.deviceId})`);
+    notify(`Revoked ${target.protocol} access for "${target.name}".`);
+  };
+
+  const handleRequestDeviceWipe = (deviceId: string, scope: DeviceWipeScope) => {
+    const target = mobileDevices.find((d) => d.id === deviceId);
+    if (!target) return;
+    const nowStamp = formatUtcTimestamp();
+    setMobileDevices((prev) =>
+      prev.map((d) =>
+        d.id === deviceId
+          ? {
+              ...d,
+              status: 'Wipe Pending',
+              wipeScope: scope,
+              wipeRequestedAt: nowStamp,
+            }
+          : d
+      )
+    );
+    recordDeviceAudit(
+      'DEVICE_REMOTE_WIPE_QUEUED',
+      `${target.name} (${target.deviceId} · ${scope === 'full_device' ? 'full_factory' : 'account_only'})`
+    );
+    notify(
+      `Queued remote ${
+        scope === 'full_device' ? 'factory wipe' : 'account data wipe'
+      } for "${target.name}".`
+    );
+  };
+
+  const handleCancelDeviceWipe = (deviceId: string) => {
+    const target = mobileDevices.find((d) => d.id === deviceId);
+    if (!target) return;
+    setMobileDevices((prev) =>
+      prev.map((d) =>
+        d.id === deviceId
+          ? {
+              ...d,
+              status: 'Active',
+              wipeRequestedAt: undefined,
+              wipeScope: undefined,
+            }
+          : d
+      )
+    );
+    recordDeviceAudit('DEVICE_REMOTE_WIPE_CANCELLED', `${target.name} (${target.deviceId})`);
+    notify(`Cancelled pending remote wipe for "${target.name}".`);
+  };
+
+  const handleCompleteDeviceWipe = (deviceId: string) => {
+    const target = mobileDevices.find((d) => d.id === deviceId);
+    if (!target) return;
+    const nowStamp = formatUtcTimestamp();
+    setMobileDevices((prev) =>
+      prev.map((d) =>
+        d.id === deviceId
+          ? {
+              ...d,
+              status: 'Wiped',
+              wipeCompletedAt: nowStamp,
+              revokedAt: nowStamp,
+            }
+          : d
+      )
+    );
+    recordDeviceAudit('DEVICE_REMOTE_WIPE_COMPLETED', `${target.name} (${target.deviceId})`);
+    notify(`Remote wipe acknowledged by "${target.name}". Access permanently revoked.`);
+  };
+
+  const handleRestoreDevice = (deviceId: string) => {
+    const target = mobileDevices.find((d) => d.id === deviceId);
+    if (!target) return;
+    setMobileDevices((prev) =>
+      prev.map((d) =>
+        d.id === deviceId ? { ...d, status: 'Active', revokedAt: undefined } : d
+      )
+    );
+    recordDeviceAudit('DEVICE_ACCESS_RESTORED', `${target.name} (${target.deviceId})`);
+    notify(`Restored ${target.protocol} sync access for "${target.name}".`);
+  };
+
+  const handleRemoveDevice = (deviceId: string) => {
+    const target = mobileDevices.find((d) => d.id === deviceId);
+    setMobileDevices((prev) => prev.filter((d) => d.id !== deviceId));
+    if (target) {
+      recordDeviceAudit('DEVICE_PARTNERSHIP_REMOVED', `${target.name} (${target.deviceId})`);
+      notify(`Removed "${target.name}" from connected devices.`);
+    }
+  };
+
+  const handleStartMailboxExport = (options: {
+    format: MailboxExportFormat;
+    scope: MailboxExportScope;
+    includeAttachmentsMeta: boolean;
+  }) => {
+    const jobId = `exp-${Date.now()}`;
+    const snapshotThreads = [...threadsRef.current];
+    const scoped = filterThreadsForExport(snapshotThreads, options.scope);
+    const messagesCount = scoped.reduce((acc, t) => acc + t.messages.length, 0);
+    const dateSlug = new Date().toISOString().slice(0, 10);
+    const safeEmailSlug = CURRENT_USER.email.replace(/[^a-z0-9._-]/gi, '_');
+    const pendingFilename = `meridian-mailbox-${safeEmailSlug}-${dateSlug}.${options.format}`;
+
+    const queuedJob: MailboxExportJob = {
+      id: jobId,
+      format: options.format,
+      scope: options.scope,
+      includeAttachmentsMeta: options.includeAttachmentsMeta,
+      status: 'queued',
+      progressPct: 12,
+      stageLabel: 'Scanning mailbox folders & metadata...',
+      threadsCount: scoped.length,
+      messagesCount,
+      sizeBytes: 0,
+      filename: pendingFilename,
+      createdAt: formatNowTime(),
+    };
+
+    setExportJobs((prev) => [queuedJob, ...prev]);
+    notify(`Background ${options.format.toUpperCase()} mailbox export started.`);
+
+    const t1 = window.setTimeout(() => {
+      setExportJobs((prev) =>
+        prev.map((j) =>
+          j.id === jobId
+            ? {
+                ...j,
+                status: 'processing',
+                progressPct: 54,
+                stageLabel:
+                  options.format === 'mbox'
+                    ? 'Serializing RFC 4155 MBOX headers & bodies...'
+                    : 'Serializing JSON conversation records...',
+              }
+            : j
+        )
+      );
+    }, 650);
+
+    const t2 = window.setTimeout(() => {
+      setExportJobs((prev) =>
+        prev.map((j) =>
+          j.id === jobId
+            ? {
+                ...j,
+                status: 'processing',
+                progressPct: 86,
+                stageLabel: 'Computing archive integrity digest...',
+              }
+            : j
+        )
+      );
+    }, 1350);
+
+    const t3 = window.setTimeout(() => {
+      const artifact = buildMailboxExportArtifact(
+        snapshotThreads,
+        {
+          name: CURRENT_USER.name,
+          email: CURRENT_USER.email,
+          tenantName: CURRENT_USER.tenantName,
+        },
+        options
+      );
+      setExportJobs((prev) =>
+        prev.map((j) =>
+          j.id === jobId
+            ? {
+                ...j,
+                status: 'ready',
+                progressPct: 100,
+                stageLabel: 'Archive ready for download',
+                threadsCount: artifact.threadsCount,
+                messagesCount: artifact.messagesCount,
+                sizeBytes: artifact.sizeBytes,
+                filename: artifact.filename,
+                sha256Preview: artifact.sha256Preview,
+                completedAt: formatNowTime(),
+                payload: artifact.payload,
+              }
+            : j
+        )
+      );
+      recordDeviceAudit(
+        'MAILBOX_EXPORT_GENERATED',
+        `${artifact.filename} (${artifact.messagesCount} msgs · ${options.format.toUpperCase()})`
+      );
+      notify(`Mailbox export ready: ${artifact.filename} (open Profile Settings → Export Mailbox to download).`);
+    }, 2000);
+
+    exportTimersRef.current.push(t1, t2, t3);
+  };
+
+  const handleDeleteExportJob = (jobId: string) => {
+    setExportJobs((prev) => prev.filter((j) => j.id !== jobId));
+    notify('Removed mailbox export archive record.');
+  };
+
+  const handleCycleThemeMode = () => {
+    setThemeMode((prev) => (prev === 'light' ? 'dark' : prev === 'dark' ? 'system' : 'light'));
+  };
+
   const handleResetDemo = () => {
     setThreads(INITIAL_THREADS);
     setCustomFolders(INITIAL_CUSTOM_FOLDERS);
     setSmartFolders(INITIAL_SMART_FOLDERS);
     setRules(INITIAL_RULES);
     setAutoArchiveRules(INITIAL_AUTO_ARCHIVE_RULES);
+    setMobileDevices(INITIAL_MOBILE_DEVICES);
+    setExportJobs([]);
+    setReadReceipts(resetReadReceiptBackend());
     setSyncState({
       enabled: true,
       intervalSeconds: 30,
@@ -1669,8 +2222,25 @@ export default function App() {
           </span>
         </div>
 
-        {/* Zone 2: Primary Action + Account Profile */}
-        <div className="flex items-center gap-3 shrink-0">
+        {/* Zone 2: Theme Toggle + Primary Action + Account Profile */}
+        <div className="flex items-center gap-2.5 shrink-0">
+          <button
+            type="button"
+            onClick={handleCycleThemeMode}
+            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border border-slate-200 dark:border-slate-800 text-xs font-medium text-slate-600 hover:text-slate-950 hover:bg-slate-100 dark:text-slate-300 dark:hover:text-white dark:hover:bg-slate-900 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            title={`Theme: ${themeMode.charAt(0).toUpperCase() + themeMode.slice(1)} (click to cycle Light / Dark / System)`}
+            aria-label={`Switch theme mode, currently ${themeMode}`}
+          >
+            {themeMode === 'light' ? (
+              <Sun className="w-3.5 h-3.5" />
+            ) : themeMode === 'dark' ? (
+              <Moon className="w-3.5 h-3.5" />
+            ) : (
+              <Monitor className="w-3.5 h-3.5" />
+            )}
+            <span className="hidden sm:inline capitalize">{themeMode}</span>
+          </button>
+
           <button
             type="button"
             onClick={() => handleOpenCompose()}
@@ -1754,16 +2324,69 @@ export default function App() {
                   <button
                     type="button"
                     onClick={() => {
-                      setDarkMode((prev) => !prev);
                       setShowProfileMenu(false);
+                      setProfileModalTab('devices');
                     }}
-                    className="w-full flex items-center justify-between px-4 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                    className="w-full flex items-center justify-between gap-2 px-4 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
                   >
                     <span className="flex items-center gap-2">
-                      {darkMode ? <Sun className="w-3.5 h-3.5" /> : <Moon className="w-3.5 h-3.5" />}
-                      {darkMode ? 'Switch to Light Mode' : 'Switch to Dark Mode'}
+                      <Smartphone className="w-3.5 h-3.5" />
+                      Mobile Devices
+                    </span>
+                    <span className="font-mono tabular-nums text-[11px] text-slate-400">
+                      {mobileDevices.filter((d) => d.status === 'Active').length}
                     </span>
                   </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowProfileMenu(false);
+                      setProfileModalTab('export');
+                    }}
+                    className="w-full flex items-center justify-between gap-2 px-4 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                  >
+                    <span className="flex items-center gap-2">
+                      <Download className="w-3.5 h-3.5" />
+                      Export Mailbox
+                    </span>
+                    {exportJobs.length > 0 && (
+                      <span className="font-mono tabular-nums text-[11px] text-slate-400">
+                        {exportJobs.length}
+                      </span>
+                    )}
+                  </button>
+                  <div className="px-4 py-2 border-t border-slate-100 dark:border-slate-800 mt-1">
+                    <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1.5">
+                      Theme
+                    </div>
+                    <div className="grid grid-cols-3 gap-1 p-0.5 rounded bg-slate-100 dark:bg-slate-800">
+                      {(
+                        [
+                          { id: 'light', label: 'Light', icon: Sun },
+                          { id: 'dark', label: 'Dark', icon: Moon },
+                          { id: 'system', label: 'System', icon: Monitor },
+                        ] as const
+                      ).map((opt) => {
+                        const Icon = opt.icon;
+                        const active = themeMode === opt.id;
+                        return (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            onClick={() => setThemeMode(opt.id)}
+                            className={`inline-flex items-center justify-center gap-1 py-1 rounded text-[11px] font-medium transition-colors cursor-pointer ${
+                              active
+                                ? 'bg-white dark:bg-slate-900 text-slate-950 dark:text-white shadow-xs'
+                                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                            }`}
+                          >
+                            <Icon className="w-3 h-3" />
+                            <span>{opt.label}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
                   <button
                     type="button"
                     onClick={handleResetDemo}
@@ -1854,6 +2477,8 @@ export default function App() {
               syncState={syncState}
               signatures={signatures}
               templates={templates}
+              readReceipts={readReceipts}
+              syncingReceipts={syncingReceipts}
               activeFolder={activeFolder}
               activeLabel={activeLabel}
               activeSmartFolderId={activeSmartFolderId}
@@ -1897,6 +2522,9 @@ export default function App() {
               onOpenAutoArchiveSettings={() => setProfileModalTab('autoArchive')}
               onTriggerSyncNow={() => handleRunDataSync('manual')}
               onRebuildSearchIndex={handleRebuildSearchIndex}
+              onSyncReadReceipts={handleSyncReadReceipts}
+              onSimulateRecipientRead={handleSimulateRecipientRead}
+              onQuickCategorizeThread={handleQuickCategorizeThread}
               onNotify={notify}
             />
           )}
@@ -1995,6 +2623,9 @@ export default function App() {
               onSetDefaultAuthProvider={handleSetDefaultAuthProvider}
               onDeleteAuthProvider={handleDeleteAuthProvider}
               onTestAuthProvider={handleTestAuthProvider}
+              onUpdateQuotaAlerting={handleUpdateQuotaAlerting}
+              onRunQuotaAlertSweep={handleRunQuotaAlertSweep}
+              onSendTestQuotaAlert={handleSendTestQuotaAlert}
               onNotify={notify}
             />
           )}
@@ -2051,6 +2682,8 @@ export default function App() {
           initialDraft={composeDraft}
           signatures={signatures}
           templates={templates}
+          contacts={contacts}
+          threads={threads}
           onClose={() => setComposeDraft(null)}
           onSend={handleSendMessage}
           onSaveDraft={handleSaveDraft}
@@ -2060,17 +2693,19 @@ export default function App() {
         />
       )}
 
-      {/* User Profile Settings, HTML Signatures & Auto-Archive Modal */}
+      {/* User Profile Settings, HTML Signatures, Auto-Archive, Mobile Devices & Export Modal */}
       {profileModalTab && (
         <ProfileSettingsModal
           initialTab={profileModalTab}
-          darkMode={darkMode}
-          onToggleDarkMode={() => setDarkMode((prev) => !prev)}
+          themeMode={themeMode}
+          onChangeThemeMode={setThemeMode}
           signatures={signatures}
           threads={threads}
           labels={labels}
           autoArchiveRules={autoArchiveRules}
           syncState={syncState}
+          mobileDevices={mobileDevices}
+          exportJobs={exportJobs}
           onAddSignature={handleAddSignature}
           onUpdateSignature={handleUpdateSignature}
           onSetDefaultSignature={handleSetDefaultSignature}
@@ -2081,6 +2716,14 @@ export default function App() {
           onDeleteAutoArchiveRule={handleDeleteAutoArchiveRule}
           onUpdateSyncConfig={handleUpdateSyncConfig}
           onRunSyncNow={() => handleRunDataSync('manual')}
+          onRevokeDevice={handleRevokeDevice}
+          onRequestDeviceWipe={handleRequestDeviceWipe}
+          onCancelDeviceWipe={handleCancelDeviceWipe}
+          onCompleteDeviceWipe={handleCompleteDeviceWipe}
+          onRestoreDevice={handleRestoreDevice}
+          onRemoveDevice={handleRemoveDevice}
+          onStartMailboxExport={handleStartMailboxExport}
+          onDeleteExportJob={handleDeleteExportJob}
           onClose={() => setProfileModalTab(null)}
         />
       )}

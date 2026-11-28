@@ -1,4 +1,4 @@
-import { useState, useRef } from 'react';
+import { useMemo, useState, useRef } from 'react';
 import {
   X,
   Paperclip,
@@ -15,20 +15,29 @@ import {
   FileText,
   LayoutTemplate,
   BookmarkPlus,
+  CheckCheck,
+  Globe,
+  ChevronDown,
+  ChevronUp,
 } from 'lucide-react';
 import {
   ComposeDraft,
+  Contact,
   EmailAttachment,
   EmailSignature,
   EmailTemplate,
   EmailTemplateCategory,
+  EmailThread,
 } from '../types';
 import { SafeHtmlSignature, htmlToPlainText } from '../utils/safeHtmlSignature';
+import { computeSmartSendSuggestions } from '../utils/smartSend';
 
 interface ComposeModalProps {
   initialDraft: ComposeDraft;
   signatures: EmailSignature[];
   templates: EmailTemplate[];
+  contacts: Contact[];
+  threads: EmailThread[];
   onClose: () => void;
   onSend: (draft: ComposeDraft) => void;
   onSaveDraft: (draft: ComposeDraft) => void;
@@ -61,6 +70,8 @@ export function ComposeModal({
   initialDraft,
   signatures,
   templates,
+  contacts,
+  threads,
   onClose,
   onSend,
   onSaveDraft,
@@ -68,10 +79,14 @@ export function ComposeModal({
   onSaveAsTemplate,
   onOpenSignatureSettings,
 }: ComposeModalProps) {
-  const [draft, setDraft] = useState<ComposeDraft>(initialDraft);
+  const [draft, setDraft] = useState<ComposeDraft>({
+    ...initialDraft,
+    requestReadReceipt: Boolean(initialDraft.requestReadReceipt),
+  });
   const [showCcBcc, setShowCcBcc] = useState(Boolean(initialDraft.cc || initialDraft.bcc));
   const [expanded, setExpanded] = useState(false);
   const [showScheduleMenu, setShowScheduleMenu] = useState(false);
+  const [showSmartSendSlots, setShowSmartSendSlots] = useState(false);
   const [selectedTemplateId, setSelectedTemplateId] = useState('');
   const [showSaveTemplateBar, setShowSaveTemplateBar] = useState(false);
   const [newTemplateName, setNewTemplateName] = useState('');
@@ -82,6 +97,13 @@ export function ComposeModal({
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const activeSignature = signatures.find((s) => s.id === draft.signatureId);
+
+  const smartSendAnalysis = useMemo(
+    () => computeSmartSendSuggestions(draft.to, contacts, threads),
+    [draft.to, contacts, threads]
+  );
+
+  const topSmartSuggestion = smartSendAnalysis?.suggestions[0] ?? null;
 
   const handleSelectTemplate = (templateId: string) => {
     setSelectedTemplateId(templateId);
@@ -174,7 +196,7 @@ export function ComposeModal({
     }));
   };
 
-  const handleSubmit = (scheduledFor?: string) => {
+  const handleSubmit = (scheduledForOverride?: string) => {
     if (!draft.to.trim()) {
       setValidationError('Enter at least one recipient email address.');
       return;
@@ -190,10 +212,13 @@ export function ComposeModal({
     const finalBody = signaturePlain
       ? `${draft.body.trim()}\n\n--\n${signaturePlain}`
       : draft.body.trim();
+    const effectiveSchedule =
+      scheduledForOverride !== undefined ? scheduledForOverride : draft.scheduledFor;
     onSend({
       ...draft,
       body: finalBody,
-      scheduledFor,
+      scheduledFor: effectiveSchedule,
+      requestReadReceipt: Boolean(draft.requestReadReceipt),
     });
   };
 
@@ -253,11 +278,19 @@ export function ComposeModal({
             <input
               id="compose-to"
               type="text"
+              list="meridian-compose-recipients"
               value={draft.to}
               onChange={(e) => setDraft((prev) => ({ ...prev, to: e.target.value }))}
               placeholder="recipient@acme-corp.com"
               className="flex-1 bg-transparent text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none text-sm"
             />
+            <datalist id="meridian-compose-recipients">
+              {contacts.map((c) => (
+                <option key={c.id} value={c.email}>
+                  {c.name} · {c.location}
+                </option>
+              ))}
+            </datalist>
             {!showCcBcc && (
               <button
                 type="button"
@@ -314,6 +347,118 @@ export function ComposeModal({
             />
           </div>
         </div>
+
+        {/* Smart Send Time Suggestion Bar */}
+        {smartSendAnalysis && topSmartSuggestion && (
+          <div className="px-4 py-2 border-t border-slate-100 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/70 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 min-w-0">
+                <span className="inline-flex items-center gap-1.5 font-semibold text-blue-700 dark:text-blue-400 whitespace-nowrap">
+                  <Globe className="w-3.5 h-3.5 shrink-0" />
+                  Smart Send
+                </span>
+                <span className="text-slate-700 dark:text-slate-200 font-medium truncate">
+                  {smartSendAnalysis.recipientName}
+                </span>
+                <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">·</span>
+                <span className="text-slate-500 dark:text-slate-400 font-mono tabular-nums whitespace-nowrap">
+                  {smartSendAnalysis.timezoneCity} ({smartSendAnalysis.recipientCurrentLocalTime})
+                </span>
+                <span aria-hidden="true" className="hidden sm:inline text-slate-300 dark:text-slate-700">·</span>
+                <span className="hidden sm:inline text-slate-500 dark:text-slate-400 tabular-nums">
+                  {smartSendAnalysis.hasHistoricalData
+                    ? `Peak replies ${smartSendAnalysis.peakWindowLabel} (median ${smartSendAnalysis.medianReplyMinutes}m)`
+                    : `Estimated peak ${smartSendAnalysis.peakWindowLabel}`}
+                </span>
+              </div>
+
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const nextVal =
+                      draft.scheduledFor === topSmartSuggestion.scheduledFor
+                        ? undefined
+                        : topSmartSuggestion.scheduledFor;
+                    setDraft((prev) => ({ ...prev, scheduledFor: nextVal }));
+                  }}
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded text-[11px] font-medium border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    draft.scheduledFor === topSmartSuggestion.scheduledFor
+                      ? 'border-blue-600 bg-blue-50 text-blue-800 dark:border-blue-500 dark:bg-blue-950/60 dark:text-blue-200'
+                      : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-700'
+                  }`}
+                  title={topSmartSuggestion.rationale}
+                >
+                  <Clock className="w-3 h-3" />
+                  <span className="tabular-nums">
+                    {draft.scheduledFor === topSmartSuggestion.scheduledFor
+                      ? `Selected · ${topSmartSuggestion.senderLocalLabel}`
+                      : `Use ${topSmartSuggestion.senderLocalLabel}`}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowSmartSendSlots((prev) => !prev)}
+                  className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100 whitespace-nowrap shrink-0 cursor-pointer"
+                  aria-expanded={showSmartSendSlots}
+                >
+                  <span>{showSmartSendSlots ? 'Hide slots' : 'All slots'}</span>
+                  {showSmartSendSlots ? (
+                    <ChevronUp className="w-3 h-3" />
+                  ) : (
+                    <ChevronDown className="w-3 h-3" />
+                  )}
+                </button>
+              </div>
+            </div>
+
+            {showSmartSendSlots && (
+              <div className="mt-2 pt-2 border-t border-slate-200/80 dark:border-slate-800 grid grid-cols-1 sm:grid-cols-3 gap-2">
+                {smartSendAnalysis.suggestions.map((slot) => {
+                  const isSelected = draft.scheduledFor === slot.scheduledFor;
+                  return (
+                    <button
+                      key={slot.id}
+                      type="button"
+                      onClick={() => {
+                        setDraft((prev) => ({
+                          ...prev,
+                          scheduledFor: isSelected ? undefined : slot.scheduledFor,
+                        }));
+                        setShowSmartSendSlots(false);
+                      }}
+                      className={`text-left p-2.5 rounded border transition-colors cursor-pointer ${
+                        isSelected
+                          ? 'border-blue-600 bg-blue-50/70 dark:border-blue-500 dark:bg-blue-950/50'
+                          : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 hover:border-slate-300 dark:hover:border-slate-700'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[11px] font-semibold text-slate-900 dark:text-slate-100 truncate">
+                          {slot.label}
+                        </span>
+                        {isSelected && (
+                          <span className="text-[10px] font-semibold text-blue-700 dark:text-blue-400 shrink-0">
+                            Selected
+                          </span>
+                        )}
+                      </div>
+                      <div className="mt-1 text-xs font-mono tabular-nums text-slate-800 dark:text-slate-200">
+                        {slot.senderLocalLabel}
+                      </div>
+                      <div className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                        Recipient: {slot.recipientLocalLabel}
+                      </div>
+                      <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400 leading-snug">
+                        {slot.rationale}
+                      </p>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
 
         {/* Formatting, Template & Signature Toolbar */}
         <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-1.5 border-y border-slate-100 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/60">
@@ -521,16 +666,41 @@ export function ComposeModal({
           </form>
         )}
 
+        {/* Scheduled Send Confirmation Strip */}
+        {draft.scheduledFor && (
+          <div className="px-4 py-1.5 border-t border-slate-200 dark:border-slate-800 bg-blue-50/70 dark:bg-blue-950/40 flex items-center justify-between gap-2 text-xs">
+            <span className="text-blue-900 dark:text-blue-200 font-medium tabular-nums truncate">
+              Queued for Smart Send · {draft.scheduledFor}
+            </span>
+            <button
+              type="button"
+              onClick={() => setDraft((prev) => ({ ...prev, scheduledFor: undefined }))}
+              className="text-blue-700 dark:text-blue-300 hover:underline font-medium whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              Send immediately instead
+            </button>
+          </div>
+        )}
+
         {/* Footer Actions */}
         <div className="relative flex flex-wrap items-center justify-between gap-3 px-4 py-3 border-t border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-900">
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
               onClick={() => handleSubmit()}
               className="inline-flex items-center gap-2 px-4 py-2 rounded-md bg-blue-700 hover:bg-blue-800 text-white text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
-              <Send className="w-3.5 h-3.5" />
-              Send
+              {draft.scheduledFor ? (
+                <>
+                  <Clock className="w-3.5 h-3.5" />
+                  Schedule Send
+                </>
+              ) : (
+                <>
+                  <Send className="w-3.5 h-3.5" />
+                  Send
+                </>
+              )}
             </button>
 
             <div className="relative">
@@ -540,13 +710,53 @@ export function ComposeModal({
                 className="inline-flex items-center gap-1.5 px-3 py-2 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <Clock className="w-3.5 h-3.5" />
-                Schedule
+                Smart Schedule
               </button>
 
               {showScheduleMenu && (
-                <div className="absolute bottom-full left-0 mb-2 w-60 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-lg py-1 z-20">
-                  <div className="px-3 py-1.5 text-[11px] font-medium text-slate-500 dark:text-slate-400 border-b border-slate-100 dark:border-slate-800">
-                    Schedule outbound delivery
+                <div className="absolute bottom-full left-0 mb-2 w-72 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-lg py-1 z-20">
+                  {smartSendAnalysis && (
+                    <>
+                      <div className="px-3 py-1.5 text-[11px] font-semibold text-blue-700 dark:text-blue-400 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between gap-2">
+                        <span>Smart Send · {smartSendAnalysis.timezoneAbbr}</span>
+                        <span className="font-mono font-normal text-slate-500 dark:text-slate-400 tabular-nums">
+                          {smartSendAnalysis.hasHistoricalData
+                            ? `~${smartSendAnalysis.medianReplyMinutes}m median`
+                            : 'Timezone fit'}
+                        </span>
+                      </div>
+                      {smartSendAnalysis.suggestions.map((slot) => (
+                        <button
+                          key={slot.id}
+                          type="button"
+                          onClick={() => {
+                            setShowScheduleMenu(false);
+                            if (draft.subject.trim()) {
+                              handleSubmit(slot.scheduledFor);
+                            } else {
+                              setDraft((prev) => ({
+                                ...prev,
+                                scheduledFor: slot.scheduledFor,
+                              }));
+                            }
+                          }}
+                          className="w-full text-left px-3 py-2 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors cursor-pointer border-b border-slate-100/70 dark:border-slate-800/70 last:border-b-0"
+                        >
+                          <div className="text-xs font-medium text-slate-900 dark:text-slate-100">
+                            {slot.label}
+                          </div>
+                          <div className="text-[11px] text-slate-600 dark:text-slate-300 font-mono tabular-nums">
+                            {slot.senderLocalLabel}
+                          </div>
+                          <div className="text-[10px] text-slate-500 dark:text-slate-400 font-mono tabular-nums">
+                            Recipient: {slot.recipientLocalLabel}
+                          </div>
+                        </button>
+                      ))}
+                    </>
+                  )}
+                  <div className="px-3 py-1.5 text-[11px] font-medium text-slate-500 dark:text-slate-400 border-y border-slate-100 dark:border-slate-800">
+                    Standard delivery presets
                   </div>
                   {SCHEDULE_PRESETS.map((preset) => (
                     <button
@@ -554,7 +764,11 @@ export function ComposeModal({
                       type="button"
                       onClick={() => {
                         setShowScheduleMenu(false);
-                        handleSubmit(preset.value);
+                        if (draft.subject.trim()) {
+                          handleSubmit(preset.value);
+                        } else {
+                          setDraft((prev) => ({ ...prev, scheduledFor: preset.value }));
+                        }
                       }}
                       className="w-full text-left px-3 py-2 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors cursor-pointer"
                     >
@@ -569,6 +783,37 @@ export function ComposeModal({
                 </div>
               )}
             </div>
+
+            {/* Request Read Receipt Toggle */}
+            <button
+              type="button"
+              role="switch"
+              aria-checked={Boolean(draft.requestReadReceipt)}
+              onClick={() =>
+                setDraft((prev) => ({
+                  ...prev,
+                  requestReadReceipt: !prev.requestReadReceipt,
+                }))
+              }
+              className={`inline-flex items-center gap-1.5 px-2.5 py-2 rounded-md border text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                draft.requestReadReceipt
+                  ? 'border-blue-600 bg-blue-50 text-blue-800 dark:border-blue-500 dark:bg-blue-950/60 dark:text-blue-200'
+                  : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700'
+              }`}
+              title="Attach RFC 3798 Disposition-Notification-To read receipt request"
+            >
+              <CheckCheck className="w-3.5 h-3.5 shrink-0" />
+              <span>Read Receipt</span>
+              <span
+                className={`text-[10px] font-semibold ${
+                  draft.requestReadReceipt
+                    ? 'text-blue-700 dark:text-blue-300'
+                    : 'text-slate-400 dark:text-slate-500'
+                }`}
+              >
+                {draft.requestReadReceipt ? 'On' : 'Off'}
+              </span>
+            </button>
 
             <input
               ref={fileInputRef}
@@ -589,7 +834,7 @@ export function ComposeModal({
             <button
               type="button"
               onClick={handleAttachSampleSpec}
-              className="hidden sm:inline-flex items-center px-2.5 py-1.5 rounded text-xs font-medium text-slate-600 hover:text-slate-900 hover:bg-slate-200/70 dark:text-slate-400 dark:hover:text-slate-100 dark:hover:bg-slate-800 transition-colors whitespace-nowrap cursor-pointer"
+              className="hidden xl:inline-flex items-center px-2.5 py-1.5 rounded text-xs font-medium text-slate-600 hover:text-slate-900 hover:bg-slate-200/70 dark:text-slate-400 dark:hover:text-slate-100 dark:hover:bg-slate-800 transition-colors whitespace-nowrap cursor-pointer"
             >
               Attach sample PDF
             </button>

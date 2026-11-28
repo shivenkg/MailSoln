@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Inbox,
   Star,
@@ -32,6 +32,11 @@ import {
   LayoutTemplate,
   Copy,
   PenSquare,
+  Check,
+  CheckCheck,
+  FolderTree,
+  Loader2,
+  AlertCircle,
 } from 'lucide-react';
 import {
   AutoArchiveRule,
@@ -43,6 +48,8 @@ import {
   FolderId,
   MailRule,
   MailSyncState,
+  MessageReadReceipt,
+  QuickCategoryResult,
   SearchIndexState,
   SmartFolder,
   SmartFolderCondition,
@@ -53,7 +60,12 @@ import { Avatar } from './Avatar';
 import { CURRENT_USER } from '../data/seedData';
 import { querySearchIndex } from '../utils/searchIndex';
 import { describeSmartFolder, evaluateSmartFolder } from '../utils/smartFolders';
+import { getThreadLatestDate } from '../utils/autoArchiveEngine';
 import { SafeHtmlSignature, htmlToPlainText } from '../utils/safeHtmlSignature';
+import {
+  fetchQuickCategorySuggestions,
+  getCachedQuickCategory,
+} from '../utils/quickCategoryClient';
 
 const TEMPLATE_CATEGORIES: EmailTemplateCategory[] = [
   'Operations',
@@ -74,6 +86,8 @@ interface MailViewProps {
   syncState: MailSyncState;
   signatures: EmailSignature[];
   templates: EmailTemplate[];
+  readReceipts: Record<string, MessageReadReceipt>;
+  syncingReceipts?: boolean;
   activeFolder: FolderId;
   activeLabel: string | null;
   activeSmartFolderId: string | null;
@@ -92,7 +106,13 @@ interface MailViewProps {
   onUpdateSmartFolder: (folder: SmartFolder) => void;
   onDeleteSmartFolder: (id: string) => void;
   onOpenCompose: (prefill?: Partial<ComposeDraft>) => void;
-  onInlineReply: (threadId: string, body: string, mode: 'reply' | 'replyAll' | 'forward', forwardTo?: string) => void;
+  onInlineReply: (
+    threadId: string,
+    body: string,
+    mode: 'reply' | 'replyAll' | 'forward',
+    forwardTo?: string,
+    requestReadReceipt?: boolean
+  ) => void;
   onCreateTaskFromThread: (thread: EmailThread) => void;
   onToggleRule: (ruleId: string) => void;
   onAddRule: (rule: Omit<MailRule, 'id'>) => void;
@@ -105,25 +125,35 @@ interface MailViewProps {
   onOpenAutoArchiveSettings: () => void;
   onTriggerSyncNow: () => void;
   onRebuildSearchIndex: () => void;
+  onSyncReadReceipts: (messageId?: string) => void;
+  onSimulateRecipientRead: (messageId: string, recipientEmail?: string) => void;
+  onQuickCategorizeThread: (threadId: string, folderName: string) => void;
   onNotify: (message: string) => void;
 }
 
 type MailFilter = 'all' | 'unread' | 'starred' | 'attachments';
 type SearchScope = 'folder' | 'all';
+type SearchDatePreset = 'any' | '7d' | '30d' | '90d' | 'custom';
 
-function renderHighlightedText(text: string, query: string) {
+function renderHighlightedText(text: string, query: string, fallbackTerm?: string) {
   const q = query.trim();
-  if (!q) return text;
   const lower = text.toLowerCase();
-  const idx = lower.indexOf(q.toLowerCase());
-  if (idx === -1) return text;
+  let needle = q;
+  let idx = q ? lower.indexOf(q.toLowerCase()) : -1;
+
+  if (idx === -1 && fallbackTerm && fallbackTerm.trim()) {
+    needle = fallbackTerm.trim();
+    idx = lower.indexOf(needle.toLowerCase());
+  }
+
+  if (idx === -1 || !needle) return text;
   return (
     <>
       {text.slice(0, idx)}
       <mark className="bg-blue-100 text-blue-950 dark:bg-blue-900/70 dark:text-blue-100 rounded-xs px-0.5">
-        {text.slice(idx, idx + q.length)}
+        {text.slice(idx, idx + needle.length)}
       </mark>
-      {text.slice(idx + q.length)}
+      {text.slice(idx + needle.length)}
     </>
   );
 }
@@ -145,6 +175,8 @@ export function MailView({
   syncState,
   signatures,
   templates,
+  readReceipts,
+  syncingReceipts = false,
   activeFolder,
   activeLabel,
   activeSmartFolderId,
@@ -176,6 +208,9 @@ export function MailView({
   onOpenAutoArchiveSettings,
   onTriggerSyncNow,
   onRebuildSearchIndex,
+  onSyncReadReceipts,
+  onSimulateRecipientRead,
+  onQuickCategorizeThread,
   onNotify,
 }: MailViewProps) {
   const [activeMailMode, setActiveMailMode] = useState<'threads' | 'templates'>('threads');
@@ -186,20 +221,35 @@ export function MailView({
   }, [activeFolder, activeLabel, activeSmartFolderId]);
   const [searchQuery, setSearchQuery] = useState('');
   const [searchScope, setSearchScope] = useState<SearchScope>('all');
+  const [showSearchFilterMenu, setShowSearchFilterMenu] = useState(false);
+  const [searchDatePreset, setSearchDatePreset] = useState<SearchDatePreset>('any');
+  const [searchDateStart, setSearchDateStart] = useState('');
+  const [searchDateEnd, setSearchDateEnd] = useState('');
+  const [searchSenderFilter, setSearchSenderFilter] = useState('all');
   const [filterMode, setFilterMode] = useState<MailFilter>('all');
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
   const [checkedIds, setCheckedIds] = useState<string[]>([]);
   const [creatingFolder, setCreatingFolder] = useState(false);
   const [newFolderName, setNewFolderName] = useState('');
   const [expandedAuthId, setExpandedAuthId] = useState<string | null>(null);
+  const [expandedReceiptId, setExpandedReceiptId] = useState<string | null>(null);
   const [replyMode, setReplyMode] = useState<'reply' | 'replyAll' | 'forward' | null>(null);
   const [replyText, setReplyText] = useState('');
   const [forwardTo, setForwardTo] = useState('');
+  const [inlineReadReceipt, setInlineReadReceipt] = useState(false);
   const [showSettingsModal, setShowSettingsModal] = useState(false);
   const [settingsTab, setSettingsTab] = useState<'rules' | 'smartFolders' | 'signatures'>('rules');
   const [newRuleName, setNewRuleName] = useState('');
   const [newRuleField, setNewRuleField] = useState<'from' | 'subject' | 'to'>('from');
   const [newRuleValue, setNewRuleValue] = useState('');
   const [newRuleActionTarget, setNewRuleActionTarget] = useState(customFolders[0] ?? 'archive');
+
+  // AI Quick Category state
+  const [quickCatResult, setQuickCatResult] = useState<QuickCategoryResult | null>(null);
+  const [quickCatLoading, setQuickCatLoading] = useState(false);
+  const [quickCatError, setQuickCatError] = useState<string | null>(null);
+  const [quickCatDismissedForId, setQuickCatDismissedForId] = useState<string | null>(null);
+  const quickCatAbortRef = useRef<AbortController | null>(null);
 
   // Templates Module State
   const [templateSearch, setTemplateSearch] = useState('');
@@ -364,17 +414,38 @@ export function MailView({
     return map;
   }, [threads]);
 
+  const availableSenders = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const thread of threads) {
+      for (const msg of thread.messages) {
+        if (msg.from.email && !map.has(msg.from.email)) {
+          map.set(msg.from.email, msg.from.name);
+        }
+      }
+    }
+    return Array.from(map.entries())
+      .map(([email, name]) => ({ email, name }))
+      .sort((a, b) => a.name.localeCompare(b.name));
+  }, [threads]);
+
   const searchMatches = useMemo(
     () => querySearchIndex(searchIndex, searchQuery),
     [searchIndex, searchQuery]
   );
 
   const hasActiveSearch = searchQuery.trim().length > 0;
+  const hasDateFilter =
+    searchDatePreset !== 'any' &&
+    (searchDatePreset !== 'custom' || Boolean(searchDateStart || searchDateEnd));
+  const hasSenderFilter = searchSenderFilter !== 'all';
+  const activeSearchFilterCount = (hasDateFilter ? 1 : 0) + (hasSenderFilter ? 1 : 0);
+  const hasAnySearchCriteria = hasActiveSearch || activeSearchFilterCount > 0;
 
   const filteredThreads = useMemo(() => {
-    return threads.filter((thread) => {
-      // When searching across 'all' mailboxes, include all non-trash folders
-      if (hasActiveSearch && searchScope === 'all') {
+    const now = new Date();
+    const matched = threads.filter((thread) => {
+      // When searching or applying search filters across 'all' mailboxes, include all non-trash folders
+      if (hasAnySearchCriteria && searchScope === 'all') {
         if (thread.folder === 'trash') return false;
       } else if (activeSmartFolder) {
         if (!evaluateSmartFolder(thread, activeSmartFolder)) return false;
@@ -395,9 +466,43 @@ export function MailView({
         return false;
       }
 
+      if (hasSenderFilter) {
+        const senderMatch = thread.messages.some(
+          (m) => m.from.email.toLowerCase() === searchSenderFilter.toLowerCase()
+        );
+        if (!senderMatch) return false;
+      }
+
+      if (hasDateFilter) {
+        const latestDate = getThreadLatestDate(thread);
+        if (!latestDate) return false;
+        if (searchDatePreset === '7d' || searchDatePreset === '30d' || searchDatePreset === '90d') {
+          const daysLimit =
+            searchDatePreset === '7d' ? 7 : searchDatePreset === '30d' ? 30 : 90;
+          const cutoffMs = now.getTime() - daysLimit * 24 * 60 * 60 * 1000;
+          if (latestDate.getTime() < cutoffMs) return false;
+        } else if (searchDatePreset === 'custom') {
+          if (searchDateStart) {
+            const startMs = new Date(`${searchDateStart}T00:00:00`).getTime();
+            if (!Number.isNaN(startMs) && latestDate.getTime() < startMs) return false;
+          }
+          if (searchDateEnd) {
+            const endMs = new Date(`${searchDateEnd}T23:59:59.999`).getTime();
+            if (!Number.isNaN(endMs) && latestDate.getTime() > endMs) return false;
+          }
+        }
+      }
+
       if (!hasActiveSearch) return true;
       return Boolean(searchMatches[thread.id]);
     });
+
+    if (hasActiveSearch) {
+      return [...matched].sort(
+        (a, b) => (searchMatches[b.id]?.score ?? 0) - (searchMatches[a.id]?.score ?? 0)
+      );
+    }
+    return matched;
   }, [
     threads,
     activeFolder,
@@ -405,6 +510,13 @@ export function MailView({
     activeSmartFolder,
     filterMode,
     hasActiveSearch,
+    hasAnySearchCriteria,
+    hasSenderFilter,
+    searchSenderFilter,
+    hasDateFilter,
+    searchDatePreset,
+    searchDateStart,
+    searchDateEnd,
     searchScope,
     searchMatches,
   ]);
@@ -413,6 +525,77 @@ export function MailView({
     () => threads.find((t) => t.id === selectedThreadId) ?? null,
     [threads, selectedThreadId]
   );
+
+  const isSelectedThreadIncoming = useMemo(() => {
+    if (!selectedThread) return false;
+    if (
+      selectedThread.folder === 'sent' ||
+      selectedThread.folder === 'drafts' ||
+      selectedThread.folder === 'scheduled' ||
+      selectedThread.folder === 'trash'
+    ) {
+      return false;
+    }
+    const firstSender = selectedThread.messages[0]?.from.email.toLowerCase();
+    return Boolean(firstSender && firstSender !== CURRENT_USER.email.toLowerCase());
+  }, [selectedThread]);
+
+  // Sync cached Quick Category suggestions when switching selected threads
+  useEffect(() => {
+    quickCatAbortRef.current?.abort();
+    quickCatAbortRef.current = null;
+    setQuickCatLoading(false);
+    setQuickCatError(null);
+
+    if (!selectedThreadId) {
+      setQuickCatResult(null);
+      return;
+    }
+
+    const cached = getCachedQuickCategory(selectedThreadId);
+    setQuickCatResult(cached);
+    if (quickCatDismissedForId && quickCatDismissedForId !== selectedThreadId) {
+      setQuickCatDismissedForId(null);
+    }
+  }, [selectedThreadId]);
+
+  useEffect(() => {
+    return () => {
+      quickCatAbortRef.current?.abort();
+    };
+  }, []);
+
+  const handleAnalyzeQuickCategory = async (forceRefresh = false) => {
+    if (!selectedThread) return;
+    quickCatAbortRef.current?.abort();
+    const controller = new AbortController();
+    quickCatAbortRef.current = controller;
+
+    setQuickCatDismissedForId(null);
+    setQuickCatError(null);
+    setQuickCatLoading(true);
+
+    try {
+      const result = await fetchQuickCategorySuggestions(selectedThread, customFolders, {
+        forceRefresh,
+        signal: controller.signal,
+      });
+      if (!controller.signal.aborted) {
+        setQuickCatResult(result);
+      }
+    } catch (err: unknown) {
+      if ((err as { name?: string })?.name === 'AbortError') return;
+      const message =
+        err instanceof Error && err.message
+          ? err.message
+          : 'Unable to fetch AI folder suggestions right now.';
+      setQuickCatError(message);
+    } finally {
+      if (!controller.signal.aborted) {
+        setQuickCatLoading(false);
+      }
+    }
+  };
 
   const toggleCheck = (id: string) => {
     setCheckedIds((prev) =>
@@ -450,9 +633,16 @@ export function MailView({
       onNotify('Enter a recipient email address to forward this thread.');
       return;
     }
-    onInlineReply(selectedThread.id, replyText.trim(), replyMode, forwardTo.trim());
+    onInlineReply(
+      selectedThread.id,
+      replyText.trim(),
+      replyMode,
+      forwardTo.trim(),
+      inlineReadReceipt
+    );
     setReplyText('');
     setForwardTo('');
+    setInlineReadReceipt(false);
     setReplyMode(null);
   };
 
@@ -573,18 +763,33 @@ export function MailView({
     <div className="flex flex-1 min-h-0 overflow-hidden bg-white dark:bg-slate-950">
       {/* Column 1: Mailbox Folders & Labels */}
       <aside className="hidden lg:flex w-60 shrink-0 flex-col border-r border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-900/40">
-        <div className="p-3 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
+        <div className="p-3 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2">
           <span className="text-xs font-semibold text-slate-600 dark:text-slate-300">
             Mailbox
           </span>
-          <button
-            type="button"
-            onClick={() => setShowSettingsModal(true)}
-            className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100 transition-colors cursor-pointer"
-          >
-            <SlidersHorizontal className="w-3.5 h-3.5" />
-            Rules
-          </button>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                setActiveMailMode('threads');
+                setShowSearchFilterMenu(false);
+                requestAnimationFrame(() => searchInputRef.current?.focus());
+              }}
+              className="p-1 rounded text-slate-600 hover:text-slate-900 hover:bg-slate-200/60 dark:text-slate-400 dark:hover:text-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+              title="Focus mailbox fuzzy search"
+              aria-label="Search mailbox"
+            >
+              <Search className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowSettingsModal(true)}
+              className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100 transition-colors cursor-pointer"
+            >
+              <SlidersHorizontal className="w-3.5 h-3.5" />
+              Rules
+            </button>
+          </div>
         </div>
 
         <div className="flex-1 overflow-y-auto p-2 space-y-5">
@@ -1329,33 +1534,184 @@ export function MailView({
               </button>
             </div>
 
-        {/* Full-Text Search Bar & Filter Segmented Controls */}
-        <div className="p-3 border-b border-slate-200 dark:border-slate-800 space-y-2">
-          <div className="relative">
-            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-            <input
-              type="text"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Full-text search: subject, sender, body, files..."
-              className="w-full pl-9 pr-8 py-1.5 text-sm rounded-md border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:bg-white dark:focus:bg-slate-900 focus:border-blue-600 transition-colors"
-            />
-            {hasActiveSearch && (
+        {/* Full-Text Fuzzy Search Bar & Filter Dropdown in Search Results Pane */}
+        <div className="p-3 border-b border-slate-200 dark:border-slate-800 space-y-2 relative">
+          <div className="flex items-center gap-1.5">
+            <div className="relative flex-1 min-w-0">
               <button
                 type="button"
-                onClick={() => setSearchQuery('')}
-                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
-                aria-label="Clear search"
+                onClick={() => searchInputRef.current?.focus()}
+                className="absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
+                aria-label="Focus search input"
+                title="Fuzzy search subjects, senders, and bodies"
               >
-                <X className="w-3.5 h-3.5" />
+                <Search className="w-4 h-4" />
               </button>
-            )}
+              <input
+                ref={searchInputRef}
+                type="text"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Fuzzy search: subject, sender, body..."
+                className="w-full pl-9 pr-8 py-1.5 text-sm rounded-md border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:bg-white dark:focus:bg-slate-900 focus:border-blue-600 transition-colors"
+              />
+              {hasActiveSearch && (
+                <button
+                  type="button"
+                  onClick={() => setSearchQuery('')}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
+                  aria-label="Clear search"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
+
+            {/* Search Filter Dropdown Trigger (Date Range & Sender) */}
+            <button
+              type="button"
+              onClick={() => setShowSearchFilterMenu((prev) => !prev)}
+              aria-expanded={showSearchFilterMenu}
+              aria-label="Filter search results by date range or sender"
+              className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md border text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                showSearchFilterMenu || activeSearchFilterCount > 0
+                  ? 'border-blue-600 bg-blue-50 text-blue-800 dark:bg-blue-950/60 dark:text-blue-200'
+                  : 'border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+              }`}
+            >
+              <SlidersHorizontal className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">Filter</span>
+              {activeSearchFilterCount > 0 && (
+                <span className="font-mono tabular-nums text-[11px]">
+                  ({activeSearchFilterCount})
+                </span>
+              )}
+              <ChevronDown className="w-3 h-3" />
+            </button>
           </div>
+
+          {/* Search Results Dropdown Menu: Date Range & Sender Filters */}
+          {showSearchFilterMenu && (
+            <div
+              role="region"
+              aria-label="Search filter options"
+              className="p-3 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-lg space-y-3 text-xs z-30"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-semibold text-slate-800 dark:text-slate-200">
+                  Search Result Filters
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSearchDatePreset('any');
+                    setSearchDateStart('');
+                    setSearchDateEnd('');
+                    setSearchSenderFilter('all');
+                  }}
+                  className="text-[11px] font-medium text-blue-700 dark:text-blue-400 hover:underline cursor-pointer"
+                >
+                  Reset
+                </button>
+              </div>
+
+              <div className="space-y-1">
+                <label
+                  htmlFor="search-sender-select"
+                  className="block text-[11px] font-medium text-slate-600 dark:text-slate-400"
+                >
+                  Sender
+                </label>
+                <select
+                  id="search-sender-select"
+                  value={searchSenderFilter}
+                  onChange={(e) => setSearchSenderFilter(e.target.value)}
+                  className="w-full px-2.5 py-1.5 text-xs rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 focus:outline-none focus:border-blue-600"
+                >
+                  <option value="all">All senders</option>
+                  {availableSenders.map((sender) => (
+                    <option key={sender.email} value={sender.email}>
+                      {sender.name} ({sender.email})
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="space-y-1">
+                <label
+                  htmlFor="search-date-select"
+                  className="block text-[11px] font-medium text-slate-600 dark:text-slate-400"
+                >
+                  Date Range
+                </label>
+                <select
+                  id="search-date-select"
+                  value={searchDatePreset}
+                  onChange={(e) => setSearchDatePreset(e.target.value as SearchDatePreset)}
+                  className="w-full px-2.5 py-1.5 text-xs rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 focus:outline-none focus:border-blue-600"
+                >
+                  <option value="any">Any time</option>
+                  <option value="7d">Last 7 days</option>
+                  <option value="30d">Last 30 days</option>
+                  <option value="90d">Last 90 days</option>
+                  <option value="custom">Custom date range</option>
+                </select>
+              </div>
+
+              {searchDatePreset === 'custom' && (
+                <div className="grid grid-cols-2 gap-2">
+                  <div>
+                    <label
+                      htmlFor="search-date-start"
+                      className="block text-[11px] text-slate-500 dark:text-slate-400 mb-0.5"
+                    >
+                      From
+                    </label>
+                    <input
+                      id="search-date-start"
+                      type="date"
+                      value={searchDateStart}
+                      onChange={(e) => setSearchDateStart(e.target.value)}
+                      className="w-full px-2 py-1 text-xs font-mono rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
+                    />
+                  </div>
+                  <div>
+                    <label
+                      htmlFor="search-date-end"
+                      className="block text-[11px] text-slate-500 dark:text-slate-400 mb-0.5"
+                    >
+                      To
+                    </label>
+                    <input
+                      id="search-date-end"
+                      type="date"
+                      value={searchDateEnd}
+                      onChange={(e) => setSearchDateEnd(e.target.value)}
+                      className="w-full px-2 py-1 text-xs font-mono rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
+                    />
+                  </div>
+                </div>
+              )}
+
+              <div className="flex items-center justify-between pt-1 border-t border-slate-100 dark:border-slate-800">
+                <span className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                  {filteredThreads.length} {filteredThreads.length === 1 ? 'result' : 'results'}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setShowSearchFilterMenu(false)}
+                  className="px-2.5 py-1 rounded bg-blue-700 hover:bg-blue-800 text-white text-[11px] font-semibold cursor-pointer"
+                >
+                  Done
+                </button>
+              </div>
+            </div>
+          )}
 
           <div className="flex items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400">
             <div className="flex items-center gap-2 truncate tabular-nums">
-              {hasActiveSearch ? (
-                <span>
+              {hasAnySearchCriteria ? (
+                <span className="truncate">
                   {filteredThreads.length} {filteredThreads.length === 1 ? 'match' : 'matches'} ·{' '}
                   <button
                     type="button"
@@ -1368,23 +1724,55 @@ export function MailView({
                       ? 'All Mail'
                       : `In ${activeSmartFolder ? activeSmartFolder.name : activeLabel ?? activeFolder}`}
                   </button>
+                  {hasSenderFilter && (
+                    <span>
+                      {' '}
+                      · From{' '}
+                      {availableSenders.find((s) => s.email === searchSenderFilter)?.name ??
+                        searchSenderFilter}
+                    </span>
+                  )}
+                  {hasDateFilter && (
+                    <span>
+                      {' '}
+                      ·{' '}
+                      {searchDatePreset === 'custom'
+                        ? `${searchDateStart || '…'} to ${searchDateEnd || '…'}`
+                        : `Last ${searchDatePreset}`}
+                    </span>
+                  )}
                 </span>
               ) : (
                 <span>
-                  Index: {searchIndex.totalMessagesIndexed} msgs ·{' '}
+                  Fuzzy Index: {searchIndex.totalMessagesIndexed} msgs ·{' '}
                   {searchIndex.totalTokens.toLocaleString()} terms
                 </span>
               )}
             </div>
-            <button
-              type="button"
-              onClick={onRebuildSearchIndex}
-              className="inline-flex items-center gap-1 text-[11px] text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100 whitespace-nowrap shrink-0 cursor-pointer"
-              title={`Last indexed at ${searchIndex.lastIndexedAt}`}
-            >
-              <RefreshCw className="w-3 h-3" />
-              Reindex
-            </button>
+            {activeSearchFilterCount > 0 ? (
+              <button
+                type="button"
+                onClick={() => {
+                  setSearchDatePreset('any');
+                  setSearchDateStart('');
+                  setSearchDateEnd('');
+                  setSearchSenderFilter('all');
+                }}
+                className="text-[11px] font-medium text-blue-700 dark:text-blue-400 hover:underline whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                Clear filters
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={onRebuildSearchIndex}
+                className="inline-flex items-center gap-1 text-[11px] text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100 whitespace-nowrap shrink-0 cursor-pointer"
+                title={`Last indexed at ${searchIndex.lastIndexedAt}`}
+              >
+                <RefreshCw className="w-3 h-3" />
+                Reindex
+              </button>
+            )}
           </div>
 
           {activeSmartFolder && (
@@ -1527,6 +1915,16 @@ export function MailView({
               const match = hasActiveSearch ? searchMatches[thread.id] : undefined;
               const previewText = match?.bodyExcerpt ?? thread.snippet;
 
+              const latestReceipt =
+                latest.from.email.toLowerCase() === CURRENT_USER.email.toLowerCase()
+                  ? readReceipts[latest.id] ?? latest.readReceipt
+                  : undefined;
+              const latestReadCount = latestReceipt
+                ? latestReceipt.recipients.filter((r) => r.status === 'read').length
+                : 0;
+              const latestTotalRecipients = latestReceipt?.recipients.length ?? 0;
+              const hasReceiptMeta = Boolean(latestReceipt?.requested && latestTotalRecipients > 0);
+
               return (
                 <div
                   key={thread.id}
@@ -1595,7 +1993,7 @@ export function MailView({
                         }`}
                       >
                         {hasActiveSearch
-                          ? renderHighlightedText(latest.from.name, searchQuery)
+                          ? renderHighlightedText(latest.from.name, searchQuery, match?.matchedTerm)
                           : latest.from.name}
                         {thread.messages.length > 1 && (
                           <span className="ml-1.5 text-xs font-mono tabular-nums text-slate-400">
@@ -1616,17 +2014,18 @@ export function MailView({
                       }`}
                     >
                       {hasActiveSearch
-                        ? renderHighlightedText(thread.subject, searchQuery)
+                        ? renderHighlightedText(thread.subject, searchQuery, match?.matchedTerm)
                         : thread.subject}
                     </div>
 
                     <p className="text-xs text-slate-500 dark:text-slate-400 line-clamp-1 mt-0.5">
                       {hasActiveSearch
-                        ? renderHighlightedText(previewText, searchQuery)
+                        ? renderHighlightedText(previewText, searchQuery, match?.matchedTerm)
                         : previewText}
                     </p>
 
                     {(match ||
+                      hasReceiptMeta ||
                       thread.labels.length > 0 ||
                       hasAttachments ||
                       thread.scheduledFor ||
@@ -1635,25 +2034,55 @@ export function MailView({
                       <div className="flex items-center gap-1.5 mt-1.5 text-[11px] text-slate-500 dark:text-slate-400 truncate">
                         {match && (
                           <span className="text-blue-700 dark:text-blue-400 font-medium">
-                            Matched {match.matchedFields.join(', ')}
+                            {match.isFuzzy ? 'Fuzzy match' : 'Matched'}{' '}
+                            {match.matchedFields.join(', ')}
                             {searchScope === 'all' ? ` · ${thread.folder}` : ''}
+                          </span>
+                        )}
+                        {hasReceiptMeta && (
+                          <span
+                            className={`inline-flex items-center gap-1 font-medium ${
+                              latestReadCount > 0
+                                ? 'text-blue-700 dark:text-blue-400'
+                                : 'text-slate-500 dark:text-slate-400'
+                            }`}
+                          >
+                            {match && <span aria-hidden="true">· </span>}
+                            {latestReadCount > 0 ? (
+                              <CheckCheck className="w-3 h-3 shrink-0" />
+                            ) : (
+                              <Check className="w-3 h-3 shrink-0" />
+                            )}
+                            <span className="tabular-nums">
+                              {latestReadCount === latestTotalRecipients
+                                ? 'Read'
+                                : latestReadCount > 0
+                                  ? `Read ${latestReadCount}/${latestTotalRecipients}`
+                                  : thread.folder === 'scheduled'
+                                    ? 'Receipt on send'
+                                    : 'Delivered'}
+                            </span>
                           </span>
                         )}
                         {thread.isFlagged && (
                           <span className="text-orange-700 dark:text-orange-400 font-medium">
-                            {match && <span aria-hidden="true">· </span>}
+                            {(match || hasReceiptMeta) && <span aria-hidden="true">· </span>}
                             Flagged
                           </span>
                         )}
                         {thread.folder === 'archive' && thread.archivedByRuleName && (
                           <span className="text-slate-600 dark:text-slate-300 font-medium truncate">
-                            {(match || thread.isFlagged) && <span aria-hidden="true">· </span>}
+                            {(match || hasReceiptMeta || thread.isFlagged) && (
+                              <span aria-hidden="true">· </span>
+                            )}
                             Auto-archived · {thread.archivedByRuleName}
                           </span>
                         )}
                         {thread.scheduledFor && (
                           <span className="text-blue-700 dark:text-blue-400 font-medium">
-                            {(match || thread.isFlagged) && <span aria-hidden="true">· </span>}
+                            {(match || hasReceiptMeta || thread.isFlagged) && (
+                              <span aria-hidden="true">· </span>
+                            )}
                             Scheduled {thread.scheduledFor}
                           </span>
                         )}
@@ -1661,6 +2090,7 @@ export function MailView({
                           thread.labels.map((lbl, idx) => (
                             <span key={lbl} className="inline-flex items-center gap-1.5">
                               {(idx > 0 ||
+                                hasReceiptMeta ||
                                 thread.scheduledFor ||
                                 thread.isFlagged ||
                                 (thread.folder === 'archive' && thread.archivedByRuleName)) && (
@@ -1672,6 +2102,7 @@ export function MailView({
                         {hasAttachments && (
                           <span className="inline-flex items-center gap-1">
                             {(match ||
+                              hasReceiptMeta ||
                               thread.labels.length > 0 ||
                               thread.scheduledFor ||
                               thread.isFlagged ||
@@ -1754,14 +2185,32 @@ export function MailView({
                 </button>
               </div>
 
-              <button
-                type="button"
-                onClick={() => onCreateTaskFromThread(selectedThread)}
-                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-medium text-slate-700 dark:text-slate-200 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-              >
-                <CheckSquare className="w-3.5 h-3.5" />
-                Add to Tasks
-              </button>
+              <div className="flex items-center gap-2 shrink-0">
+                {selectedThread.folder !== 'drafts' && selectedThread.folder !== 'scheduled' && (
+                  <button
+                    type="button"
+                    onClick={() => void handleAnalyzeQuickCategory(Boolean(quickCatResult))}
+                    disabled={quickCatLoading}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded border border-blue-200 dark:border-blue-800/80 bg-blue-50/70 dark:bg-blue-950/40 hover:bg-blue-100/70 dark:hover:bg-blue-950/70 disabled:opacity-60 text-xs font-medium text-blue-800 dark:text-blue-200 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                    title="Analyze subject and sender with AI to suggest top-level folders"
+                  >
+                    {quickCatLoading ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <FolderTree className="w-3.5 h-3.5" />
+                    )}
+                    Quick Category
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => onCreateTaskFromThread(selectedThread)}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-medium text-slate-700 dark:text-slate-200 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <CheckSquare className="w-3.5 h-3.5" />
+                  Add to Tasks
+                </button>
+              </div>
             </div>
 
             {/* Thread Content */}
@@ -1855,21 +2304,165 @@ export function MailView({
                 </div>
               </div>
 
+              {/* AI Quick Category Panel for Incoming Threads */}
+              {(isSelectedThreadIncoming || quickCatLoading || quickCatResult || quickCatError) &&
+                quickCatDismissedForId !== selectedThread.id && (
+                  <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/50 px-4 py-3 space-y-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <FolderTree className="w-3.5 h-3.5 text-blue-700 dark:text-blue-400 shrink-0" />
+                        <span className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                          Quick Category
+                        </span>
+                        <span className="text-xs text-slate-500 dark:text-slate-400 truncate">
+                          {quickCatLoading
+                            ? 'Analyzing subject & sender...'
+                            : quickCatResult
+                              ? quickCatResult.rationale
+                              : 'AI top-level folder suggestions from subject & sender'}
+                        </span>
+                      </div>
+
+                      <div className="flex items-center gap-2 shrink-0">
+                        {!quickCatResult && !quickCatLoading && (
+                          <button
+                            type="button"
+                            onClick={() => void handleAnalyzeQuickCategory(false)}
+                            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-blue-700 hover:bg-blue-800 text-white text-xs font-medium whitespace-nowrap cursor-pointer"
+                          >
+                            Suggest Folders
+                          </button>
+                        )}
+                        {quickCatResult && !quickCatLoading && (
+                          <button
+                            type="button"
+                            onClick={() => void handleAnalyzeQuickCategory(true)}
+                            className="inline-flex items-center gap-1 text-xs font-medium text-slate-600 hover:text-slate-950 dark:text-slate-400 dark:hover:text-slate-100 cursor-pointer"
+                            title="Re-run folder analysis"
+                          >
+                            <RefreshCw className="w-3 h-3" />
+                            Refresh
+                          </button>
+                        )}
+                        {(quickCatResult || quickCatError) && (
+                          <button
+                            type="button"
+                            onClick={() => setQuickCatDismissedForId(selectedThread.id)}
+                            className="p-0.5 rounded text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
+                            aria-label="Dismiss Quick Category suggestions"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    {quickCatLoading && (
+                      <div className="flex items-center gap-2 text-xs text-slate-600 dark:text-slate-300 py-1">
+                        <Loader2 className="w-3.5 h-3.5 animate-spin text-blue-700 dark:text-blue-400 shrink-0" />
+                        <span>
+                          Inspecting subject line and sender domain to recommend top-level folders...
+                        </span>
+                      </div>
+                    )}
+
+                    {quickCatError && !quickCatLoading && (
+                      <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-red-200 dark:border-red-900/70 bg-red-50/70 dark:bg-red-950/30 px-3 py-2 text-xs text-red-800 dark:text-red-300">
+                        <span className="flex items-center gap-2">
+                          <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                          <span>{quickCatError}</span>
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => void handleAnalyzeQuickCategory(true)}
+                          className="font-semibold underline hover:no-underline whitespace-nowrap cursor-pointer"
+                        >
+                          Retry
+                        </button>
+                      </div>
+                    )}
+
+                    {quickCatResult && !quickCatLoading && (
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-0.5">
+                        {quickCatResult.suggestions.map((item, idx) => {
+                          const alreadyInFolder =
+                            selectedThread.folder.toLowerCase() === item.folder.toLowerCase();
+                          const existsInCustom = customFolders.some(
+                            (f) => f.toLowerCase() === item.folder.toLowerCase()
+                          );
+                          return (
+                            <button
+                              key={item.folder}
+                              type="button"
+                              disabled={alreadyInFolder}
+                              onClick={() =>
+                                onQuickCategorizeThread(selectedThread.id, item.folder)
+                              }
+                              className={`text-left p-2.5 rounded-md border transition-colors ${
+                                alreadyInFolder
+                                  ? 'border-slate-200 dark:border-slate-800 bg-slate-100/70 dark:bg-slate-900/40 opacity-70 cursor-default'
+                                  : idx === 0
+                                    ? 'border-blue-300 dark:border-blue-800 bg-white dark:bg-slate-900 hover:bg-blue-50/70 dark:hover:bg-blue-950/40 cursor-pointer'
+                                    : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800/70 cursor-pointer'
+                              }`}
+                            >
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-950 dark:text-white truncate">
+                                  {existsInCustom ? (
+                                    <Folder className="w-3.5 h-3.5 text-blue-700 dark:text-blue-400 shrink-0" />
+                                  ) : (
+                                    <FolderPlus className="w-3.5 h-3.5 text-blue-700 dark:text-blue-400 shrink-0" />
+                                  )}
+                                  <span className="truncate">{item.folder}</span>
+                                </span>
+                                <span className="text-[10px] font-medium text-slate-500 dark:text-slate-400 whitespace-nowrap shrink-0">
+                                  {alreadyInFolder
+                                    ? 'Current'
+                                    : existsInCustom
+                                      ? 'Move'
+                                      : 'Create & Move'}
+                                </span>
+                              </div>
+                              <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1 line-clamp-2 leading-snug">
+                                {item.reason}
+                              </p>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                )}
+
               {/* Messages in Thread */}
               <div className="space-y-6">
                 {selectedThread.messages.map((msg) => {
                   const authOpen = expandedAuthId === msg.id;
+                  const receiptOpen = expandedReceiptId === msg.id;
                   const authVerified =
                     msg.auth.spf === 'pass' &&
                     msg.auth.dkim === 'pass' &&
                     msg.auth.dmarc === 'pass';
+                  const isSentByMe =
+                    msg.from.email.toLowerCase() === CURRENT_USER.email.toLowerCase();
+                  const receipt = isSentByMe
+                    ? readReceipts[msg.id] ?? msg.readReceipt
+                    : undefined;
+                  const totalTracked = receipt?.recipients.length ?? 0;
+                  const readRecipients = receipt
+                    ? receipt.recipients.filter((r) => r.status === 'read')
+                    : [];
+                  const allRead = totalTracked > 0 && readRecipients.length === totalTracked;
+                  const someRead = readRecipients.length > 0 && !allRead;
+                  const isScheduledReceipt =
+                    totalTracked > 0 && receipt?.recipients.every((r) => r.status === 'pending');
 
                   return (
                     <article
                       key={msg.id}
                       className="pb-6 border-b border-slate-100 dark:border-slate-800/80 last:border-b-0"
                     >
-                      <div className="flex items-start justify-between gap-4">
+                      <div className="flex flex-wrap items-start justify-between gap-3">
                         <div className="flex items-start gap-3 min-w-0">
                           <Avatar name={msg.from.name} src={msg.from.avatar} size="md" />
                           <div className="min-w-0">
@@ -1888,10 +2481,51 @@ export function MailView({
                           </div>
                         </div>
 
-                        <div className="flex items-center gap-3 shrink-0">
+                        <div className="flex flex-wrap items-center gap-3 shrink-0">
                           <span className="text-xs font-mono tabular-nums text-slate-500 dark:text-slate-400">
                             {msg.displayTime}
                           </span>
+
+                          {/* Read Status Indicator for Sent Messages with Receipt Tracking */}
+                          {isSentByMe && receipt?.requested && totalTracked > 0 && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setExpandedReceiptId(receiptOpen ? null : msg.id)
+                              }
+                              className={`inline-flex items-center gap-1 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                                allRead || someRead
+                                  ? 'text-blue-700 dark:text-blue-400 hover:underline'
+                                  : 'text-slate-600 dark:text-slate-400 hover:underline'
+                              }`}
+                              title="Inspect read receipt delivery and open confirmations"
+                            >
+                              {allRead || someRead ? (
+                                <CheckCheck className="w-3.5 h-3.5 shrink-0" />
+                              ) : isScheduledReceipt ? (
+                                <Clock className="w-3.5 h-3.5 shrink-0" />
+                              ) : (
+                                <Check className="w-3.5 h-3.5 shrink-0" />
+                              )}
+                              <span className="tabular-nums">
+                                {allRead
+                                  ? totalTracked === 1 && readRecipients[0].displayReadTime
+                                    ? `Read · ${readRecipients[0].displayReadTime}`
+                                    : `Read (${readRecipients.length}/${totalTracked})`
+                                  : someRead
+                                    ? `Read (${readRecipients.length}/${totalTracked})`
+                                    : isScheduledReceipt
+                                      ? 'Receipt on send'
+                                      : 'Delivered · Unread'}
+                              </span>
+                              {receiptOpen ? (
+                                <ChevronUp className="w-3 h-3" />
+                              ) : (
+                                <ChevronDown className="w-3 h-3" />
+                              )}
+                            </button>
+                          )}
+
                           <button
                             type="button"
                             onClick={() => setExpandedAuthId(authOpen ? null : msg.id)}
@@ -1911,6 +2545,111 @@ export function MailView({
                           </button>
                         </div>
                       </div>
+
+                      {/* Expandable Read Receipt Tracking Inspector */}
+                      {receiptOpen && receipt && (
+                        <div className="mt-3 ml-0 sm:ml-12 p-3.5 rounded-md border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/70 text-xs space-y-2.5">
+                          <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-200 dark:border-slate-800">
+                            <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                              <span className="font-semibold text-slate-900 dark:text-slate-100">
+                                Read Receipt Tracking
+                              </span>
+                              <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">·</span>
+                              <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400">
+                                {receipt.trackingId}
+                              </span>
+                              <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">·</span>
+                              <span className="font-mono text-[11px] tabular-nums text-slate-500 dark:text-slate-400">
+                                Synced {receipt.lastSyncedAt}
+                              </span>
+                            </div>
+
+                            <button
+                              type="button"
+                              onClick={() => onSyncReadReceipts(msg.id)}
+                              disabled={syncingReceipts}
+                              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-[11px] font-medium text-slate-700 dark:text-slate-200 transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-60"
+                            >
+                              <RefreshCw
+                                className={`w-3 h-3 ${syncingReceipts ? 'animate-spin' : ''}`}
+                              />
+                              Check Status
+                            </button>
+                          </div>
+
+                          <div className="divide-y divide-slate-200/70 dark:divide-slate-800">
+                            {receipt.recipients.map((rec) => (
+                              <div
+                                key={rec.recipientEmail}
+                                className="py-2 first:pt-0 last:pb-0 flex flex-wrap items-center justify-between gap-2"
+                              >
+                                <div className="min-w-0">
+                                  <div className="flex flex-wrap items-center gap-x-2">
+                                    <span className="font-medium text-slate-900 dark:text-slate-100">
+                                      {rec.recipientName}
+                                    </span>
+                                    <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400">
+                                      {rec.recipientEmail}
+                                    </span>
+                                  </div>
+                                  <div className="text-[11px] text-slate-500 dark:text-slate-400 font-mono tabular-nums mt-0.5">
+                                    {rec.status === 'read' ? (
+                                      <>
+                                        Opened {rec.readAt ?? rec.displayReadTime}
+                                        {rec.method ? ` · ${rec.method}` : ''}
+                                        {rec.clientAgent ? ` · ${rec.clientAgent}` : ''}
+                                      </>
+                                    ) : rec.status === 'pending' ? (
+                                      'Awaiting scheduled outbound dispatch'
+                                    ) : (
+                                      <>
+                                        Delivered {rec.deliveredAt ?? 'just now'} · Awaiting MDN confirmation
+                                      </>
+                                    )}
+                                  </div>
+                                </div>
+
+                                <div className="flex items-center gap-2.5 shrink-0">
+                                  <span
+                                    className={`inline-flex items-center gap-1 font-medium ${
+                                      rec.status === 'read'
+                                        ? 'text-blue-700 dark:text-blue-400'
+                                        : 'text-slate-600 dark:text-slate-400'
+                                    }`}
+                                  >
+                                    {rec.status === 'read' ? (
+                                      <CheckCheck className="w-3.5 h-3.5" />
+                                    ) : rec.status === 'pending' ? (
+                                      <Clock className="w-3.5 h-3.5" />
+                                    ) : (
+                                      <Check className="w-3.5 h-3.5" />
+                                    )}
+                                    <span>
+                                      {rec.status === 'read'
+                                        ? 'Read'
+                                        : rec.status === 'pending'
+                                          ? 'Scheduled'
+                                          : 'Delivered'}
+                                    </span>
+                                  </span>
+
+                                  {rec.status === 'delivered' && (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        onSimulateRecipientRead(msg.id, rec.recipientEmail)
+                                      }
+                                      className="px-2 py-1 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-[11px] font-medium text-blue-700 dark:text-blue-400 whitespace-nowrap shrink-0 cursor-pointer"
+                                    >
+                                      Simulate Open
+                                    </button>
+                                  )}
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      )}
 
                       {/* Expandable SMTP / SPF / DKIM / DMARC Inspector */}
                       {authOpen && (
@@ -2095,21 +2834,32 @@ export function MailView({
                     className="w-full p-3 text-sm rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 focus:outline-none focus:border-blue-600 resize-none"
                   />
 
-                  <div className="flex items-center justify-end gap-2">
-                    <button
-                      type="button"
-                      onClick={() => setReplyMode(null)}
-                      className="px-3 py-1.5 rounded text-xs font-medium text-slate-600 hover:bg-slate-200/70 dark:text-slate-300 dark:hover:bg-slate-800 cursor-pointer"
-                    >
-                      Cancel
-                    </button>
-                    <button
-                      type="submit"
-                      className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded bg-blue-700 hover:bg-blue-800 text-white text-xs font-semibold transition-colors cursor-pointer"
-                    >
-                      <Send className="w-3.5 h-3.5" />
-                      Send
-                    </button>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <label className="inline-flex items-center gap-2 text-xs text-slate-600 dark:text-slate-300 cursor-pointer select-none">
+                      <input
+                        type="checkbox"
+                        checked={inlineReadReceipt}
+                        onChange={(e) => setInlineReadReceipt(e.target.checked)}
+                        className="h-3.5 w-3.5 rounded border-slate-300 text-blue-700 focus:ring-blue-600 cursor-pointer"
+                      />
+                      <span>Request read receipt</span>
+                    </label>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setReplyMode(null)}
+                        className="px-3 py-1.5 rounded text-xs font-medium text-slate-600 hover:bg-slate-200/70 dark:text-slate-300 dark:hover:bg-slate-800 cursor-pointer"
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        type="submit"
+                        className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded bg-blue-700 hover:bg-blue-800 text-white text-xs font-semibold transition-colors cursor-pointer"
+                      >
+                        <Send className="w-3.5 h-3.5" />
+                        Send
+                      </button>
+                    </div>
                   </div>
                 </form>
               )}

@@ -4,14 +4,17 @@ import {
   Bold,
   Check,
   Copy,
+  Download,
   FileCode2,
   Italic,
   Link2,
   Minus,
+  Monitor,
   Moon,
   Plus,
   RefreshCw,
   ShieldCheck,
+  Smartphone,
   Sun,
   Trash2,
   Underline,
@@ -21,12 +24,20 @@ import {
 import {
   AutoArchiveRule,
   AutoArchiveSourceFolder,
+  DeviceWipeScope,
   EmailSignature,
   EmailThread,
+  MailboxExportFormat,
+  MailboxExportJob,
+  MailboxExportScope,
   MailSyncState,
+  MobileDevice,
+  ThemeMode,
 } from '../types';
 import { CURRENT_USER } from '../data/seedData';
 import { Avatar } from './Avatar';
+import { MobileDevicesPanel } from './MobileDevicesPanel';
+import { MailboxExportPanel } from './MailboxExportPanel';
 import { SafeHtmlSignature, htmlToPlainText } from '../utils/safeHtmlSignature';
 import {
   countMatchingThreadsForRule,
@@ -34,14 +45,16 @@ import {
 } from '../utils/autoArchiveEngine';
 
 interface ProfileSettingsModalProps {
-  initialTab: 'profile' | 'signatures' | 'autoArchive';
-  darkMode: boolean;
-  onToggleDarkMode: () => void;
+  initialTab: 'profile' | 'signatures' | 'autoArchive' | 'devices' | 'export';
+  themeMode: ThemeMode;
+  onChangeThemeMode: (mode: ThemeMode) => void;
   signatures: EmailSignature[];
   threads: EmailThread[];
   labels: string[];
   autoArchiveRules: AutoArchiveRule[];
   syncState: MailSyncState;
+  mobileDevices: MobileDevice[];
+  exportJobs: MailboxExportJob[];
   onAddSignature: (sig: Omit<EmailSignature, 'id' | 'updatedAt'>) => void;
   onUpdateSignature: (sig: EmailSignature) => void;
   onSetDefaultSignature: (id: string) => void;
@@ -54,6 +67,18 @@ interface ProfileSettingsModalProps {
   onDeleteAutoArchiveRule: (ruleId: string) => void;
   onUpdateSyncConfig: (patch: Partial<Pick<MailSyncState, 'enabled' | 'intervalSeconds'>>) => void;
   onRunSyncNow: () => void;
+  onRevokeDevice: (deviceId: string) => void;
+  onRequestDeviceWipe: (deviceId: string, scope: DeviceWipeScope) => void;
+  onCancelDeviceWipe: (deviceId: string) => void;
+  onCompleteDeviceWipe: (deviceId: string) => void;
+  onRestoreDevice: (deviceId: string) => void;
+  onRemoveDevice: (deviceId: string) => void;
+  onStartMailboxExport: (options: {
+    format: MailboxExportFormat;
+    scope: MailboxExportScope;
+    includeAttachmentsMeta: boolean;
+  }) => void;
+  onDeleteExportJob: (jobId: string) => void;
   onClose: () => void;
 }
 
@@ -76,13 +101,15 @@ const AGE_PRESET_DAYS = [7, 14, 30, 60, 90];
 
 export function ProfileSettingsModal({
   initialTab,
-  darkMode,
-  onToggleDarkMode,
+  themeMode,
+  onChangeThemeMode,
   signatures,
   threads,
   labels,
   autoArchiveRules,
   syncState,
+  mobileDevices,
+  exportJobs,
   onAddSignature,
   onUpdateSignature,
   onSetDefaultSignature,
@@ -93,9 +120,19 @@ export function ProfileSettingsModal({
   onDeleteAutoArchiveRule,
   onUpdateSyncConfig,
   onRunSyncNow,
+  onRevokeDevice,
+  onRequestDeviceWipe,
+  onCancelDeviceWipe,
+  onCompleteDeviceWipe,
+  onRestoreDevice,
+  onRemoveDevice,
+  onStartMailboxExport,
+  onDeleteExportJob,
   onClose,
 }: ProfileSettingsModalProps) {
-  const [activeTab, setActiveTab] = useState<'profile' | 'signatures' | 'autoArchive'>(initialTab);
+  const [activeTab, setActiveTab] = useState<
+    'profile' | 'signatures' | 'autoArchive' | 'devices' | 'export'
+  >(initialTab);
   const [selectedId, setSelectedId] = useState<string | 'new'>(
     signatures[0]?.id ?? 'new'
   );
@@ -393,13 +430,14 @@ export function ProfileSettingsModal({
   };
 
   const activeAutoArchiveRulesCount = autoArchiveRules.filter((r) => r.enabled).length;
+  const activeDevicesCount = mobileDevices.filter((d) => d.status === 'Active').length;
 
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/45 p-3 sm:p-6"
       role="dialog"
       aria-modal="true"
-      aria-label="User Profile Settings and HTML Signatures"
+      aria-label="User Profile Settings"
     >
       <div className="w-full max-w-4xl max-h-[88vh] flex flex-col rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-xl overflow-hidden">
         {/* Modal Header */}
@@ -409,7 +447,7 @@ export function ProfileSettingsModal({
               User Profile Settings
             </h2>
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-              Account identity, appearance, HTML email signatures, and automated archiving
+              Account identity, signatures, automated archiving, and connected mobile clients
             </p>
           </div>
           <button
@@ -465,6 +503,38 @@ export function ProfileSettingsModal({
             <span className="text-xs font-mono tabular-nums text-slate-400">
               ({activeAutoArchiveRulesCount}/{autoArchiveRules.length})
             </span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('devices')}
+            className={`pb-2.5 inline-flex items-center gap-2 font-medium border-b-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              activeTab === 'devices'
+                ? 'border-blue-700 text-blue-700 dark:border-blue-400 dark:text-blue-400'
+                : 'border-transparent text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
+            }`}
+          >
+            <Smartphone className="w-3.5 h-3.5" />
+            <span>Mobile Devices</span>
+            <span className="text-xs font-mono tabular-nums text-slate-400">
+              ({activeDevicesCount}/{mobileDevices.length})
+            </span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('export')}
+            className={`pb-2.5 inline-flex items-center gap-2 font-medium border-b-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              activeTab === 'export'
+                ? 'border-blue-700 text-blue-700 dark:border-blue-400 dark:text-blue-400'
+                : 'border-transparent text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
+            }`}
+          >
+            <Download className="w-3.5 h-3.5" />
+            <span>Export Mailbox</span>
+            {exportJobs.length > 0 && (
+              <span className="text-xs font-mono tabular-nums text-slate-400">
+                ({exportJobs.length})
+              </span>
+            )}
           </button>
         </div>
 
@@ -542,37 +612,34 @@ export function ProfileSettingsModal({
                     Workspace Appearance
                   </h3>
                   <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-                    Theme preference is persisted automatically in this browser.
+                    Choose Light, Dark, or follow your operating system automatically.
                   </p>
-                  <div className="mt-3 flex gap-2">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        if (darkMode) onToggleDarkMode();
-                      }}
-                      className={`flex-1 inline-flex items-center justify-center gap-2 px-3 py-2 rounded-md border text-xs font-medium transition-colors cursor-pointer ${
-                        !darkMode
-                          ? 'border-blue-600 bg-blue-50 text-blue-800 dark:bg-blue-950/50 dark:text-blue-200'
-                          : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800'
-                      }`}
-                    >
-                      <Sun className="w-3.5 h-3.5" />
-                      Light Mode
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        if (!darkMode) onToggleDarkMode();
-                      }}
-                      className={`flex-1 inline-flex items-center justify-center gap-2 px-3 py-2 rounded-md border text-xs font-medium transition-colors cursor-pointer ${
-                        darkMode
-                          ? 'border-blue-500 bg-blue-950/50 text-blue-200'
-                          : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800'
-                      }`}
-                    >
-                      <Moon className="w-3.5 h-3.5" />
-                      Dark Mode
-                    </button>
+                  <div className="mt-3 grid grid-cols-3 gap-2">
+                    {(
+                      [
+                        { id: 'light', label: 'Light', icon: Sun },
+                        { id: 'dark', label: 'Dark', icon: Moon },
+                        { id: 'system', label: 'System', icon: Monitor },
+                      ] as const
+                    ).map((opt) => {
+                      const Icon = opt.icon;
+                      const active = themeMode === opt.id;
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => onChangeThemeMode(opt.id)}
+                          className={`inline-flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-md border text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
+                            active
+                              ? 'border-blue-600 bg-blue-50 text-blue-800 dark:border-blue-500 dark:bg-blue-950/60 dark:text-blue-200'
+                              : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800'
+                          }`}
+                        >
+                          <Icon className="w-3.5 h-3.5 shrink-0" />
+                          <span>{opt.label}</span>
+                        </button>
+                      );
+                    })}
                   </div>
                 </div>
 
@@ -614,6 +681,44 @@ export function ProfileSettingsModal({
                     className="px-3 py-1.5 rounded-md border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-200 text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer"
                   >
                     Configure Rules
+                  </button>
+                </div>
+
+                <div className="pt-3 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between gap-3">
+                  <div>
+                    <div className="text-xs font-semibold text-slate-800 dark:text-slate-200">
+                      Connected Mobile Devices
+                    </div>
+                    <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 tabular-nums">
+                      {activeDevicesCount} active{' '}
+                      {activeDevicesCount === 1 ? 'client' : 'clients'} (ActiveSync &amp;
+                      IMAP/CalDAV)
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('devices')}
+                    className="px-3 py-1.5 rounded-md border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-200 text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    Manage Devices
+                  </button>
+                </div>
+
+                <div className="pt-3 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between gap-3">
+                  <div>
+                    <div className="text-xs font-semibold text-slate-800 dark:text-slate-200">
+                      Export Mailbox Archive
+                    </div>
+                    <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 tabular-nums">
+                      Download all messages in JSON or RFC 4155 MBOX format
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('export')}
+                    className="px-3 py-1.5 rounded-md border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-200 text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    Export Data
                   </button>
                 </div>
               </div>
@@ -1308,6 +1413,31 @@ export function ProfileSettingsModal({
               </form>
             </div>
           </div>
+        )}
+
+        {/* Tab 4: Mobile Devices Management */}
+        {activeTab === 'devices' && (
+          <MobileDevicesPanel
+            devices={mobileDevices}
+            onRevokeDevice={onRevokeDevice}
+            onRequestDeviceWipe={onRequestDeviceWipe}
+            onCancelDeviceWipe={onCancelDeviceWipe}
+            onCompleteDeviceWipe={onCompleteDeviceWipe}
+            onRestoreDevice={onRestoreDevice}
+            onRemoveDevice={onRemoveDevice}
+            onClose={onClose}
+          />
+        )}
+
+        {/* Tab 5: Export Mailbox Archive */}
+        {activeTab === 'export' && (
+          <MailboxExportPanel
+            threads={threads}
+            exportJobs={exportJobs}
+            onStartExport={onStartMailboxExport}
+            onDeleteExportJob={onDeleteExportJob}
+            onClose={onClose}
+          />
         )}
       </div>
     </div>

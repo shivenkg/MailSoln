@@ -1,3 +1,5 @@
+export type ThemeMode = 'light' | 'dark' | 'system';
+
 export type WorkspaceSection =
   | 'mail'
   | 'calendar'
@@ -46,6 +48,28 @@ export interface EmailParticipant {
   title?: string;
 }
 
+export type ReadReceiptStatus = 'pending' | 'delivered' | 'read' | 'declined';
+
+export interface RecipientReadReceipt {
+  recipientEmail: string;
+  recipientName: string;
+  status: ReadReceiptStatus;
+  deliveredAt?: string;
+  readAt?: string;
+  displayReadTime?: string;
+  clientAgent?: string;
+  method?: 'RFC 3798 MDN' | 'IMAP SEEN Sync' | 'Tracking Pixel';
+}
+
+export interface MessageReadReceipt {
+  messageId: string;
+  trackingId: string;
+  requested: boolean;
+  requestedAt: string;
+  lastSyncedAt: string;
+  recipients: RecipientReadReceipt[];
+}
+
 export interface EmailMessage {
   id: string;
   from: EmailParticipant;
@@ -57,6 +81,8 @@ export interface EmailMessage {
   bodyParagraphs: string[];
   attachments: EmailAttachment[];
   auth: AuthVerification;
+  readReceiptRequested?: boolean;
+  readReceipt?: MessageReadReceipt;
 }
 
 export interface EmailThread {
@@ -112,6 +138,64 @@ export interface MailSyncState {
   syncCount: number;
   lastRunArchivedCount: number;
   totalAutoArchived: number;
+}
+
+export type DeviceProtocol =
+  | 'ActiveSync (EAS 16.1)'
+  | 'IMAP / CalDAV / CardDAV'
+  | 'IMAP / SMTP';
+
+export type DevicePlatform = 'iOS' | 'iPadOS' | 'Android' | 'macOS';
+
+export type DeviceAccessStatus = 'Active' | 'Wipe Pending' | 'Wiped' | 'Revoked';
+
+export type DeviceWipeScope = 'account_only' | 'full_device';
+
+export interface MobileDevice {
+  id: string;
+  name: string;
+  model: string;
+  platform: DevicePlatform;
+  osVersion: string;
+  clientApp: string;
+  protocol: DeviceProtocol;
+  deviceId: string;
+  syncScopes: Array<'Mail' | 'Calendar' | 'Contacts' | 'Tasks'>;
+  status: DeviceAccessStatus;
+  supportsFullDeviceWipe: boolean;
+  encrypted: boolean;
+  lastSyncAt: string;
+  firstPairedAt: string;
+  lastIp: string;
+  lastLocation: string;
+  wipeScope?: DeviceWipeScope;
+  wipeRequestedAt?: string;
+  wipeCompletedAt?: string;
+  revokedAt?: string;
+}
+
+export type MailboxExportFormat = 'json' | 'mbox';
+
+export type MailboxExportScope = 'all' | 'exclude_spam_trash';
+
+export type MailboxExportStatus = 'queued' | 'processing' | 'ready' | 'failed';
+
+export interface MailboxExportJob {
+  id: string;
+  format: MailboxExportFormat;
+  scope: MailboxExportScope;
+  includeAttachmentsMeta: boolean;
+  status: MailboxExportStatus;
+  progressPct: number;
+  stageLabel: string;
+  threadsCount: number;
+  messagesCount: number;
+  sizeBytes: number;
+  filename: string;
+  sha256Preview?: string;
+  createdAt: string;
+  completedAt?: string;
+  payload?: string;
 }
 
 export type SmartFolderField =
@@ -235,6 +319,9 @@ export interface SearchMatchResult {
   threadId: string;
   matchedFields: Array<'subject' | 'sender' | 'body' | 'attachment'>;
   bodyExcerpt?: string;
+  isFuzzy?: boolean;
+  matchedTerm?: string;
+  score?: number;
 }
 
 export interface Contact {
@@ -285,12 +372,18 @@ export interface CustomDomain {
   records: DnsRecord[];
 }
 
+export type MailboxProtocolOption = 'Webmail' | 'IMAP' | 'ActiveSync' | 'SMTP Auth' | 'POP3';
+
+export type MailboxStorageTier = 'Standard SSD' | 'Sovereign Encrypted' | 'Archive Cold';
+
 export interface ManagedUser {
   id: string;
   name: string;
   email: string;
+  title?: string;
   role: 'Super Admin' | 'Tenant Admin' | 'Security Auditor' | 'Member';
   department: string;
+  location?: string;
   mfaMethod: 'Passkey / FIDO2' | 'TOTP App' | 'Enrolling';
   quotaUsedGb: number;
   quotaLimitGb: number;
@@ -298,6 +391,13 @@ export interface ManagedUser {
   lastLogin: string;
   aliases: string[];
   avatar?: string;
+  storageTier?: MailboxStorageTier;
+  retentionLabel?: string;
+  protocols?: MailboxProtocolOption[];
+  welcomeInviteSent?: boolean;
+  forcePasswordReset?: boolean;
+  recoveryEmail?: string;
+  managerEmail?: string;
 }
 
 export type TraceHopStatus = 'passed' | 'warning' | 'blocked' | 'skipped';
@@ -462,6 +562,53 @@ export interface AuthProvider {
   createdAt: string;
 }
 
+export interface QuickCategorySuggestion {
+  folder: string;
+  isExisting: boolean;
+  reason: string;
+}
+
+export interface QuickCategoryResult {
+  model: string;
+  primaryFolder: string;
+  rationale: string;
+  suggestions: QuickCategorySuggestion[];
+}
+
+export type QuotaThresholdLevel = 80 | 90 | 95;
+
+export interface QuotaAlertRule {
+  thresholdPct: QuotaThresholdLevel;
+  severity: 'Warning' | 'High Usage' | 'Critical';
+  enabled: boolean;
+  subjectTemplate: string;
+  bodyTemplate: string;
+  ccTenantAdmins: boolean;
+  includeCleanupGuide: boolean;
+}
+
+export interface QuotaAlertEvent {
+  id: string;
+  timestamp: string;
+  recipientName: string;
+  recipientEmail: string;
+  thresholdPct: QuotaThresholdLevel;
+  usagePct: number;
+  usedGb: number;
+  limitGb: number;
+  ccAdmins: boolean;
+  deliveryStatus: 'Sent' | 'Test Sent';
+}
+
+export interface QuotaAlertingConfig {
+  enabled: boolean;
+  senderAddress: string;
+  adminCcAddress: string;
+  cooldownHours: number;
+  rules: QuotaAlertRule[];
+  recentAlerts: QuotaAlertEvent[];
+}
+
 export interface Tenant {
   id: string;
   name: string;
@@ -480,6 +627,7 @@ export interface Tenant {
   journaling: JournalingConfig;
   retentionPolicies: RetentionPolicy[];
   authProviders: AuthProvider[];
+  quotaAlerting: QuotaAlertingConfig;
   traces: MessageTraceEntry[];
   policies: SecurityPolicy[];
   auditLogs: AuditLogEntry[];
@@ -496,4 +644,5 @@ export interface ComposeDraft {
   attachments: EmailAttachment[];
   scheduledFor?: string;
   replyToThreadId?: string;
+  requestReadReceipt?: boolean;
 }

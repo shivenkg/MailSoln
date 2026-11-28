@@ -31,6 +31,8 @@ import {
   JournalingConfig,
   ManagedUser,
   MessageTraceEntry,
+  QuotaAlertingConfig,
+  QuotaThresholdLevel,
   ResourceMailbox,
   RetentionAction,
   RetentionPolicy,
@@ -40,6 +42,7 @@ import {
 } from '../types';
 import { Avatar } from './Avatar';
 import { AuthProvidersSection, NewAuthProviderInput } from './AuthProvidersSection';
+import { MailboxAnalyticsSection } from './MailboxAnalyticsSection';
 import { buildMessageTracePipeline, formatRetentionDays } from '../utils/tracePipeline';
 
 interface AdminConsoleViewProps {
@@ -51,7 +54,7 @@ interface AdminConsoleViewProps {
   onVerifyDomainDns: (tenantId: string, domainId: string) => void;
   onProvisionUser: (
     tenantId: string,
-    user: Omit<ManagedUser, 'id' | 'lastLogin' | 'quotaUsedGb' | 'aliases'>
+    user: Omit<ManagedUser, 'id' | 'lastLogin' | 'quotaUsedGb'>
   ) => void;
   onUpdateUserStatus: (
     tenantId: string,
@@ -87,11 +90,15 @@ interface AdminConsoleViewProps {
   onSetDefaultAuthProvider: (tenantId: string, providerId: string) => void;
   onDeleteAuthProvider: (tenantId: string, providerId: string) => void;
   onTestAuthProvider: (tenantId: string, providerId: string) => void;
+  onUpdateQuotaAlerting: (tenantId: string, config: QuotaAlertingConfig) => void;
+  onRunQuotaAlertSweep: (tenantId: string) => void;
+  onSendTestQuotaAlert: (tenantId: string, thresholdPct: QuotaThresholdLevel) => void;
   onNotify: (message: string) => void;
 }
 
 type AdminTab =
   | 'overview'
+  | 'analytics'
   | 'domains'
   | 'users'
   | 'resources'
@@ -130,6 +137,9 @@ export function AdminConsoleView({
   onSetDefaultAuthProvider,
   onDeleteAuthProvider,
   onTestAuthProvider,
+  onUpdateQuotaAlerting,
+  onRunQuotaAlertSweep,
+  onSendTestQuotaAlert,
   onNotify,
 }: AdminConsoleViewProps) {
   const [activeTab, setActiveTab] = useState<AdminTab>('overview');
@@ -148,10 +158,27 @@ export function AdminConsoleView({
   const [newDomainFqdn, setNewDomainFqdn] = useState('');
   const [showProvisionModal, setShowProvisionModal] = useState(false);
   const [newUserName, setNewUserName] = useState('');
+  const [newUserTitle, setNewUserTitle] = useState('');
   const [newUserLocalPart, setNewUserLocalPart] = useState('');
+  const [newUserDomain, setNewUserDomain] = useState('');
+  const [newUserAliases, setNewUserAliases] = useState('');
   const [newUserRole, setNewUserRole] = useState<ManagedUser['role']>('Member');
   const [newUserDept, setNewUserDept] = useState('Engineering');
+  const [newUserLocation, setNewUserLocation] = useState('San Francisco HQ');
+  const [newUserManager, setNewUserManager] = useState('');
+  const [newUserRecoveryEmail, setNewUserRecoveryEmail] = useState('');
+  const [newUserMfa, setNewUserMfa] = useState<ManagedUser['mfaMethod']>('Passkey / FIDO2');
+  const [newUserStatus, setNewUserStatus] = useState<'Active' | 'Legal Hold'>('Active');
   const [newUserQuota, setNewUserQuota] = useState(50);
+  const [newUserStorageTier, setNewUserStorageTier] = useState<
+    NonNullable<ManagedUser['storageTier']>
+  >('Standard SSD');
+  const [newUserRetentionLabel, setNewUserRetentionLabel] = useState('Tenant Default');
+  const [newUserProtocols, setNewUserProtocols] = useState<
+    NonNullable<ManagedUser['protocols']>
+  >(['Webmail', 'IMAP', 'ActiveSync', 'SMTP Auth']);
+  const [newUserSendInvite, setNewUserSendInvite] = useState(true);
+  const [newUserForceReset, setNewUserForceReset] = useState(true);
 
   // Retention Policy Add/Edit Modal State
   const [showRetentionModal, setShowRetentionModal] = useState(false);
@@ -472,21 +499,58 @@ export function AdminConsoleView({
     setShowAddDomainModal(false);
   };
 
+  const toggleNewUserProtocol = (
+    proto: NonNullable<ManagedUser['protocols']>[number]
+  ) => {
+    setNewUserProtocols((prev) =>
+      prev.includes(proto) ? prev.filter((p) => p !== proto) : [...prev, proto]
+    );
+  };
+
   const handleProvisionSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!newUserName.trim() || !newUserLocalPart.trim()) return;
     const local = newUserLocalPart.trim().toLowerCase().replace(/[^a-z0-9._-]/g, '');
+    const selectedDomain = newUserDomain || primaryDomain;
+    const parsedAliases = newUserAliases
+      .split(',')
+      .map((a) => a.trim().toLowerCase())
+      .filter(Boolean)
+      .map((a) => (a.includes('@') ? a : `${a.replace(/[^a-z0-9._-]/g, '')}@${selectedDomain}`));
+
     onProvisionUser(tenant.id, {
       name: newUserName.trim(),
-      email: `${local}@${primaryDomain}`,
+      title: newUserTitle.trim() || undefined,
+      email: `${local}@${selectedDomain}`,
+      aliases: parsedAliases,
       role: newUserRole,
       department: newUserDept.trim() || 'Operations',
-      mfaMethod: 'Enrolling',
+      location: newUserLocation.trim() || undefined,
+      managerEmail: newUserManager.trim() || undefined,
+      recoveryEmail: newUserRecoveryEmail.trim() || undefined,
+      mfaMethod: newUserMfa,
       quotaLimitGb: newUserQuota,
-      status: 'Active',
+      status: newUserStatus,
+      storageTier: newUserStorageTier,
+      retentionLabel: newUserRetentionLabel,
+      protocols: newUserProtocols.length > 0 ? newUserProtocols : ['Webmail'],
+      welcomeInviteSent: newUserSendInvite,
+      forcePasswordReset: newUserForceReset,
     });
     setNewUserName('');
+    setNewUserTitle('');
     setNewUserLocalPart('');
+    setNewUserDomain('');
+    setNewUserAliases('');
+    setNewUserManager('');
+    setNewUserRecoveryEmail('');
+    setNewUserMfa('Passkey / FIDO2');
+    setNewUserStatus('Active');
+    setNewUserStorageTier('Standard SSD');
+    setNewUserRetentionLabel('Tenant Default');
+    setNewUserProtocols(['Webmail', 'IMAP', 'ActiveSync', 'SMTP Auth']);
+    setNewUserSendInvite(true);
+    setNewUserForceReset(true);
     setShowProvisionModal(false);
   };
 
@@ -546,6 +610,7 @@ export function AdminConsoleView({
           {(
             [
               { id: 'overview', label: 'Overview' },
+              { id: 'analytics', label: 'Mailbox Analytics' },
               { id: 'domains', label: `Domains & DNS (${tenant.domains.length})` },
               { id: 'users', label: `Users & Mailboxes (${tenant.users.length})` },
               { id: 'resources', label: `Resources (${tenant.resources.length})` },
@@ -578,6 +643,17 @@ export function AdminConsoleView({
       {/* Main Scrollable Admin Content */}
       <div className="flex-1 overflow-y-auto">
         <div className="max-w-7xl mx-auto px-6 py-6 space-y-8">
+          {/* TAB: MAILBOX ANALYTICS */}
+          {activeTab === 'analytics' && (
+            <MailboxAnalyticsSection
+              tenant={tenant}
+              onUpdateQuotaAlerting={onUpdateQuotaAlerting}
+              onRunQuotaAlertSweep={onRunQuotaAlertSweep}
+              onSendTestQuotaAlert={onSendTestQuotaAlert}
+              onNotify={onNotify}
+            />
+          )}
+
           {/* TAB 1: OVERVIEW */}
           {activeTab === 'overview' && (
             <>
@@ -928,15 +1004,35 @@ export function AdminConsoleView({
                               <div>
                                 <div className="font-medium text-slate-900 dark:text-slate-100">
                                   {user.name}
+                                  {user.title && (
+                                    <span className="font-normal text-slate-500 dark:text-slate-400">
+                                      {' '}
+                                      · {user.title}
+                                    </span>
+                                  )}
                                 </div>
                                 <div className="font-mono text-[11px] text-slate-500 dark:text-slate-400">
                                   {user.email}
+                                  {user.aliases.length > 0 && ` (+${user.aliases.length} alias${user.aliases.length === 1 ? '' : 'es'})`}
+                                </div>
+                                <div className="text-[11px] text-slate-400 dark:text-slate-500 mt-0.5">
+                                  {user.department}
+                                  {user.location ? ` · ${user.location}` : ''}
+                                  {user.storageTier ? ` · ${user.storageTier}` : ''}
+                                  {user.protocols && user.protocols.length > 0
+                                    ? ` · ${user.protocols.join('/')}`
+                                    : ''}
                                 </div>
                               </div>
                             </div>
                           </td>
                           <td className="py-3 px-3 text-slate-700 dark:text-slate-300 whitespace-nowrap">
-                            {user.role}
+                            <div>{user.role}</div>
+                            {user.retentionLabel && (
+                              <div className="text-[11px] text-slate-400 dark:text-slate-500">
+                                {user.retentionLabel}
+                              </div>
+                            )}
                           </td>
                           <td className="py-3 px-3 text-slate-600 dark:text-slate-400 whitespace-nowrap">
                             {user.mfaMethod}
@@ -2323,118 +2419,339 @@ export function AdminConsoleView({
       {/* Provision Mailbox Modal */}
       {showProvisionModal && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/40 p-4"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/45 p-3 sm:p-6"
           role="dialog"
           aria-modal="true"
           aria-label="Provision New Mailbox"
         >
           <form
             onSubmit={handleProvisionSubmit}
-            className="w-full max-w-md rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-xl overflow-hidden"
+            className="w-full max-w-2xl max-h-[88vh] flex flex-col rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-xl overflow-hidden"
           >
-            <div className="flex items-center justify-between px-5 py-3.5 border-b border-slate-200 dark:border-slate-800">
-              <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-                Provision Enterprise Mailbox
-              </h2>
+            <div className="flex items-center justify-between px-5 py-3.5 border-b border-slate-200 dark:border-slate-800 shrink-0">
+              <div>
+                <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                  Provision Enterprise Mailbox
+                </h2>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                  Configure identity, domain aliases, storage quota, client protocols, and security onboarding
+                </p>
+              </div>
               <button
                 type="button"
                 onClick={() => setShowProvisionModal(false)}
-                className="p-1 text-slate-400 hover:text-slate-700 cursor-pointer"
+                className="p-1 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
                 aria-label="Close modal"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
-            <div className="p-5 space-y-3 text-sm">
-              <div>
-                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-                  Display Name
-                </label>
-                <input
-                  type="text"
-                  required
-                  value={newUserName}
-                  onChange={(e) => setNewUserName(e.target.value)}
-                  placeholder="Devon Patel"
-                  className="w-full px-3 py-2 text-xs rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-                  Email Address
-                </label>
-                <div className="flex items-center rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 overflow-hidden">
-                  <input
-                    type="text"
-                    required
-                    value={newUserLocalPart}
-                    onChange={(e) => setNewUserLocalPart(e.target.value)}
-                    placeholder="devon.patel"
-                    className="flex-1 px-3 py-2 text-xs font-mono bg-transparent text-slate-900 dark:text-slate-100 focus:outline-none"
-                  />
-                  <span className="px-3 py-2 text-xs font-mono bg-slate-50 dark:bg-slate-900 text-slate-500 border-l border-slate-200 dark:border-slate-700">
-                    @{primaryDomain}
-                  </span>
+
+            <div className="flex-1 overflow-y-auto p-5 space-y-5 text-sm">
+              {/* Section 1: Identity & Primary Address */}
+              <div className="space-y-3">
+                <div className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+                  Identity &amp; Addressing
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                      Display Name
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      value={newUserName}
+                      onChange={(e) => setNewUserName(e.target.value)}
+                      placeholder="Devon Patel"
+                      className="w-full px-3 py-2 text-xs rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                      Job Title
+                    </label>
+                    <input
+                      type="text"
+                      value={newUserTitle}
+                      onChange={(e) => setNewUserTitle(e.target.value)}
+                      placeholder="Staff Security Engineer"
+                      className="w-full px-3 py-2 text-xs rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                      Primary Email Address
+                    </label>
+                    <div className="flex items-center rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 overflow-hidden">
+                      <input
+                        type="text"
+                        required
+                        value={newUserLocalPart}
+                        onChange={(e) => setNewUserLocalPart(e.target.value)}
+                        placeholder="devon.patel"
+                        className="flex-1 min-w-0 px-3 py-2 text-xs font-mono bg-transparent text-slate-900 dark:text-slate-100 focus:outline-none"
+                      />
+                      <select
+                        aria-label="Select domain"
+                        value={newUserDomain || primaryDomain}
+                        onChange={(e) => setNewUserDomain(e.target.value)}
+                        className="px-2.5 py-2 text-xs font-mono bg-slate-50 dark:bg-slate-900 text-slate-700 dark:text-slate-300 border-l border-slate-200 dark:border-slate-700 focus:outline-none"
+                      >
+                        {tenant.domains.map((dom) => (
+                          <option key={dom.id} value={dom.domain}>
+                            @{dom.domain}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                      Email Aliases (comma-separated)
+                    </label>
+                    <input
+                      type="text"
+                      value={newUserAliases}
+                      onChange={(e) => setNewUserAliases(e.target.value)}
+                      placeholder="d.patel, security-oncall"
+                      className="w-full px-3 py-2 text-xs font-mono rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
+                    />
+                  </div>
                 </div>
               </div>
-              <div className="grid grid-cols-2 gap-2">
+
+              {/* Section 2: Organizational Directory */}
+              <div className="pt-4 border-t border-slate-100 dark:border-slate-800 space-y-3">
+                <div className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+                  Directory &amp; Reporting
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                      Department / OU
+                    </label>
+                    <input
+                      type="text"
+                      value={newUserDept}
+                      onChange={(e) => setNewUserDept(e.target.value)}
+                      className="w-full px-3 py-2 text-xs rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                      Office / Location
+                    </label>
+                    <input
+                      type="text"
+                      value={newUserLocation}
+                      onChange={(e) => setNewUserLocation(e.target.value)}
+                      placeholder="San Francisco HQ"
+                      className="w-full px-3 py-2 text-xs rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                      RBAC Role
+                    </label>
+                    <select
+                      value={newUserRole}
+                      onChange={(e) => setNewUserRole(e.target.value as ManagedUser['role'])}
+                      className="w-full px-2.5 py-2 text-xs rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
+                    >
+                      <option value="Member">Member</option>
+                      <option value="Tenant Admin">Tenant Admin</option>
+                      <option value="Security Auditor">Security Auditor</option>
+                      <option value="Super Admin">Super Admin</option>
+                    </select>
+                  </div>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                      Manager Email (optional)
+                    </label>
+                    <input
+                      type="email"
+                      value={newUserManager}
+                      onChange={(e) => setNewUserManager(e.target.value)}
+                      placeholder={`claire.vance@${primaryDomain}`}
+                      className="w-full px-3 py-2 text-xs font-mono rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                      External Recovery Email (optional)
+                    </label>
+                    <input
+                      type="email"
+                      value={newUserRecoveryEmail}
+                      onChange={(e) => setNewUserRecoveryEmail(e.target.value)}
+                      placeholder="devon.patel.personal@example.com"
+                      className="w-full px-3 py-2 text-xs font-mono rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
+                    />
+                  </div>
+                </div>
+              </div>
+
+              {/* Section 3: Storage, Governance & Security */}
+              <div className="pt-4 border-t border-slate-100 dark:border-slate-800 space-y-3">
+                <div className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+                  Mailbox Storage, MFA &amp; Compliance
+                </div>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                      Quota Limit
+                    </label>
+                    <select
+                      value={newUserQuota}
+                      onChange={(e) => setNewUserQuota(Number(e.target.value))}
+                      className="w-full px-2.5 py-2 text-xs font-mono rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
+                    >
+                      <option value={25}>25 GB</option>
+                      <option value={50}>50 GB</option>
+                      <option value={100}>100 GB</option>
+                      <option value={250}>250 GB</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                      Storage Tier
+                    </label>
+                    <select
+                      value={newUserStorageTier}
+                      onChange={(e) =>
+                        setNewUserStorageTier(
+                          e.target.value as NonNullable<ManagedUser['storageTier']>
+                        )
+                      }
+                      className="w-full px-2.5 py-2 text-xs rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
+                    >
+                      <option value="Standard SSD">Standard SSD</option>
+                      <option value="Sovereign Encrypted">Sovereign Encrypted</option>
+                      <option value="Archive Cold">Archive Cold</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                      MFA Policy
+                    </label>
+                    <select
+                      value={newUserMfa}
+                      onChange={(e) =>
+                        setNewUserMfa(e.target.value as ManagedUser['mfaMethod'])
+                      }
+                      className="w-full px-2.5 py-2 text-xs rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
+                    >
+                      <option value="Passkey / FIDO2">Passkey / FIDO2</option>
+                      <option value="TOTP App">TOTP App</option>
+                      <option value="Enrolling">Enrolling on First Login</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                      Initial Status
+                    </label>
+                    <select
+                      value={newUserStatus}
+                      onChange={(e) =>
+                        setNewUserStatus(e.target.value as 'Active' | 'Legal Hold')
+                      }
+                      className="w-full px-2.5 py-2 text-xs rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
+                    >
+                      <option value="Active">Active</option>
+                      <option value="Legal Hold">Active (Legal Hold)</option>
+                    </select>
+                  </div>
+                </div>
+
                 <div>
                   <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-                    RBAC Role
+                    Retention Policy Assignment
                   </label>
                   <select
-                    value={newUserRole}
-                    onChange={(e) => setNewUserRole(e.target.value as ManagedUser['role'])}
+                    value={newUserRetentionLabel}
+                    onChange={(e) => setNewUserRetentionLabel(e.target.value)}
                     className="w-full px-2.5 py-2 text-xs rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
                   >
-                    <option value="Member">Member</option>
-                    <option value="Tenant Admin">Tenant Admin</option>
-                    <option value="Security Auditor">Security Auditor</option>
-                    <option value="Super Admin">Super Admin</option>
+                    <option value="Tenant Default">Tenant Default Retention</option>
+                    {tenant.retentionPolicies.map((pol) => (
+                      <option key={pol.id} value={pol.name}>
+                        {pol.name} ({pol.retentionDays}d)
+                      </option>
+                    ))}
                   </select>
                 </div>
+
+                {/* Allowed Mail Protocols */}
                 <div>
-                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-                    Quota Limit (GB)
-                  </label>
-                  <select
-                    value={newUserQuota}
-                    onChange={(e) => setNewUserQuota(Number(e.target.value))}
-                    className="w-full px-2.5 py-2 text-xs font-mono rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
-                  >
-                    <option value={25}>25 GB</option>
-                    <option value={50}>50 GB</option>
-                    <option value={100}>100 GB</option>
-                    <option value={250}>250 GB</option>
-                  </select>
+                  <span className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
+                    Enabled Client Protocols
+                  </span>
+                  <div className="flex flex-wrap items-center gap-3 text-xs text-slate-700 dark:text-slate-300">
+                    {(
+                      ['Webmail', 'IMAP', 'ActiveSync', 'SMTP Auth', 'POP3'] as const
+                    ).map((proto) => (
+                      <label key={proto} className="inline-flex items-center gap-1.5 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={newUserProtocols.includes(proto)}
+                          onChange={() => toggleNewUserProtocol(proto)}
+                          className="rounded border-slate-300 dark:border-slate-700"
+                        />
+                        <span>{proto}</span>
+                      </label>
+                    ))}
+                  </div>
                 </div>
-              </div>
-              <div>
-                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-                  Department / OU
-                </label>
-                <input
-                  type="text"
-                  value={newUserDept}
-                  onChange={(e) => setNewUserDept(e.target.value)}
-                  className="w-full px-3 py-2 text-xs rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
-                />
+
+                {/* Onboarding Options */}
+                <div className="flex flex-wrap items-center gap-5 pt-1 text-xs text-slate-700 dark:text-slate-300">
+                  <label className="inline-flex items-center gap-2 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={newUserSendInvite}
+                      onChange={(e) => setNewUserSendInvite(e.target.checked)}
+                      className="rounded border-slate-300 dark:border-slate-700"
+                    />
+                    Send welcome onboarding invite &amp; setup guide
+                  </label>
+                  <label className="inline-flex items-center gap-2 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={newUserForceReset}
+                      onChange={(e) => setNewUserForceReset(e.target.checked)}
+                      className="rounded border-slate-300 dark:border-slate-700"
+                    />
+                    Require password &amp; MFA enrollment on first sign-in
+                  </label>
+                </div>
               </div>
             </div>
-            <div className="flex justify-end gap-2 px-5 py-3 border-t border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900">
-              <button
-                type="button"
-                onClick={() => setShowProvisionModal(false)}
-                className="px-3 py-1.5 text-xs font-medium text-slate-600 rounded hover:bg-slate-200/70 cursor-pointer"
-              >
-                Cancel
-              </button>
-              <button
-                type="submit"
-                className="px-4 py-1.5 text-xs font-semibold bg-blue-700 hover:bg-blue-800 text-white rounded cursor-pointer"
-              >
-                Provision Account
-              </button>
+
+            <div className="flex items-center justify-between gap-3 px-5 py-3 border-t border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 shrink-0">
+              <span className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                Seat {tenant.seatsUsed + 1} of {tenant.seatsAllocated} · Region {tenant.region}
+              </span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setShowProvisionModal(false)}
+                  className="px-3 py-1.5 text-xs font-medium text-slate-600 dark:text-slate-300 rounded hover:bg-slate-200/70 dark:hover:bg-slate-800 cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  className="px-4 py-1.5 text-xs font-semibold bg-blue-700 hover:bg-blue-800 text-white rounded cursor-pointer whitespace-nowrap"
+                >
+                  Provision Account
+                </button>
+              </div>
             </div>
           </form>
         </div>

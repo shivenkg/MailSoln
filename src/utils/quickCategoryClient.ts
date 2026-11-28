@@ -1,0 +1,70 @@
+import { EmailThread, QuickCategoryResult } from '../types';
+
+const suggestionCache = new Map<string, QuickCategoryResult>();
+
+export function getCachedQuickCategory(threadId: string): QuickCategoryResult | null {
+  return suggestionCache.get(threadId) ?? null;
+}
+
+export function clearQuickCategoryCache(threadId?: string): void {
+  if (threadId) {
+    suggestionCache.delete(threadId);
+  } else {
+    suggestionCache.clear();
+  }
+}
+
+export async function fetchQuickCategorySuggestions(
+  thread: EmailThread,
+  existingFolders: string[],
+  options?: { forceRefresh?: boolean; signal?: AbortSignal }
+): Promise<QuickCategoryResult> {
+  if (!options?.forceRefresh) {
+    const cached = suggestionCache.get(thread.id);
+    if (cached) {
+      return cached;
+    }
+  }
+
+  const primaryMsg = thread.messages[0] ?? thread.messages[thread.messages.length - 1];
+  const response = await fetch('/api/ai/quick-category', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+    },
+    signal: options?.signal,
+    body: JSON.stringify({
+      subject: thread.subject,
+      senderName: primaryMsg?.from.name ?? '',
+      senderEmail: primaryMsg?.from.email ?? '',
+      snippet: thread.snippet,
+      existingFolders,
+    }),
+  });
+
+  let payload: unknown = null;
+  try {
+    payload = await response.json();
+  } catch {
+    payload = null;
+  }
+
+  if (!response.ok) {
+    const errMessage =
+      payload &&
+      typeof payload === 'object' &&
+      'error' in payload &&
+      typeof (payload as { error?: unknown }).error === 'string'
+        ? (payload as { error: string }).error
+        : `Quick Category request failed (HTTP ${response.status}).`;
+    throw new Error(errMessage);
+  }
+
+  const data = payload as QuickCategoryResult;
+  if (!data || !Array.isArray(data.suggestions) || data.suggestions.length === 0) {
+    throw new Error('Quick Category returned an unexpected response format.');
+  }
+
+  suggestionCache.set(thread.id, data);
+  return data;
+}
