@@ -1,4 +1,4 @@
-import { AuthStatusResponse, AuthenticatedMailboxUser } from '../types';
+import { AuthStatusResponse, AuthenticatedMailboxUser, ForgotPasswordResponse } from '../types';
 
 // Session Bearer token is held exclusively in JS memory (never localStorage or sessionStorage).
 let activeBearerToken: string | null = null;
@@ -92,6 +92,62 @@ export async function registerMailboxAccount(payload: {
   const result = (await response.json()) as AuthSessionResult;
   setAuthToken(result.token);
   return result;
+}
+
+export async function requestPasswordReset(email: string): Promise<ForgotPasswordResponse> {
+  const response = await fetch('/api/auth/forgot-password', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email }),
+  });
+  if (!response.ok) {
+    throw new Error(await parseErrorMessage(response, 'Unable to send password recovery email.'));
+  }
+  return (await response.json()) as ForgotPasswordResponse;
+}
+
+export async function completePasswordReset(payload: {
+  email: string;
+  token: string;
+  newPassword: string;
+}): Promise<{ ok: boolean; email: string; message: string }> {
+  const response = await fetch('/api/auth/reset-password', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  if (!response.ok) {
+    throw new Error(await parseErrorMessage(response, 'Unable to reset password.'));
+  }
+  return (await response.json()) as { ok: boolean; email: string; message: string };
+}
+
+export async function provisionDirectoryUser(payload: {
+  name: string;
+  email: string;
+  role: 'Super Admin' | 'Tenant Admin' | 'Security Auditor' | 'Member';
+  department: string;
+  title?: string;
+  tenantId?: string;
+  tenantName?: string;
+  quotaLimitGb?: number;
+  aliases?: string[];
+}): Promise<boolean> {
+  const token = getAuthToken();
+  if (!token) return false;
+  try {
+    const response = await fetch('/api/auth/provision-user', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify(payload),
+    });
+    return response.ok;
+  } catch {
+    return false;
+  }
 }
 
 export async function logoutFromMailbox(): Promise<void> {

@@ -1266,6 +1266,14 @@ export const INITIAL_CONTACTS: Contact[] = [
   },
 ];
 
+export const INITIAL_TASK_CATEGORIES: string[] = [
+  'Work',
+  'Personal',
+  'Urgent',
+  'Security',
+  'Compliance',
+];
+
 export const INITIAL_TASKS: TaskItem[] = [
   {
     id: 'tsk-1',
@@ -1277,6 +1285,30 @@ export const INITIAL_TASKS: TaskItem[] = [
     linkedThreadId: 'thr-101',
     linkedSubject: 'Q4 Mail Relay Cutover — Postfix MX & MTA-STS Enforcement Readiness',
     assignee: 'Claire Vance',
+    categories: ['Work', 'Urgent', 'Security'],
+    subTasks: [
+      {
+        id: 'sub-101',
+        title: 'Publish updated mta-sts.txt with mode: enforce and max_age: 604800',
+        completed: true,
+        dueDate: '2026-11-26',
+        assignee: 'David Okafor',
+      },
+      {
+        id: 'sub-102',
+        title: 'Rotate _mta-sts DNS TXT policy ID and verify propagation across resolvers',
+        completed: false,
+        dueDate: '2026-11-27',
+        assignee: 'Claire Vance',
+      },
+      {
+        id: 'sub-103',
+        title: 'Confirm TLS-RPT JSON webhook delivery into S3 compliance bucket',
+        completed: false,
+        dueDate: '2026-11-27',
+        assignee: 'Marcus Chen',
+      },
+    ],
   },
   {
     id: 'tsk-2',
@@ -1288,6 +1320,23 @@ export const INITIAL_TASKS: TaskItem[] = [
     linkedThreadId: 'thr-102',
     linkedSubject: 'FY27 Sovereign Cloud Budget & Seat Licensing Consolidation',
     assignee: 'Claire Vance',
+    categories: ['Work', 'Urgent'],
+    subTasks: [
+      {
+        id: 'sub-201',
+        title: 'Export current WORM vault growth rate across us-east-1 and eu-central-1',
+        completed: true,
+        dueDate: '2026-11-28',
+        assignee: 'Claire Vance',
+      },
+      {
+        id: 'sub-202',
+        title: 'Attach 7-year Glacier Instant Retrieval cost breakdown to CFO thread',
+        completed: false,
+        dueDate: '2026-11-29',
+        assignee: 'Claire Vance',
+      },
+    ],
   },
   {
     id: 'tsk-3',
@@ -1299,6 +1348,23 @@ export const INITIAL_TASKS: TaskItem[] = [
     linkedThreadId: 'thr-103',
     linkedSubject: 'Legal Hold Activation Notice — Case #LH-2026-089 (Vendor Dispute)',
     assignee: 'Claire Vance',
+    categories: ['Work', 'Compliance'],
+    subTasks: [
+      {
+        id: 'sub-301',
+        title: 'Verify custodial scope limited to Jordan Mercer and Procurement aliases',
+        completed: false,
+        dueDate: '2026-11-28',
+        assignee: 'Hannah Lindholm',
+      },
+      {
+        id: 'sub-302',
+        title: 'Enable dual-approval audit log alerts for all PST/MBOX exports',
+        completed: false,
+        dueDate: '2026-11-28',
+        assignee: 'Marcus Chen',
+      },
+    ],
   },
   {
     id: 'tsk-4',
@@ -1310,6 +1376,34 @@ export const INITIAL_TASKS: TaskItem[] = [
     linkedThreadId: 'thr-105',
     linkedSubject: 'External: SOC 2 Type II Evidence Package Request — Mail Security Controls',
     assignee: 'Marcus Chen',
+    categories: ['Work', 'Compliance', 'Security'],
+    subTasks: [],
+  },
+  {
+    id: 'tsk-6',
+    title: 'Complete annual benefits enrollment & HSA contribution elections',
+    notes: 'Confirm dependent coverage selections and update emergency contact details before open enrollment closes.',
+    dueDate: '2026-12-02',
+    priority: 'normal',
+    completed: false,
+    assignee: 'Claire Vance',
+    categories: ['Personal'],
+    subTasks: [
+      {
+        id: 'sub-601',
+        title: 'Review medical and dental plan summaries for next calendar year',
+        completed: true,
+        dueDate: '2026-11-28',
+        assignee: 'Claire Vance',
+      },
+      {
+        id: 'sub-602',
+        title: 'Submit updated 2027 HSA payroll contribution elections',
+        completed: false,
+        dueDate: '2026-12-02',
+        assignee: 'Claire Vance',
+      },
+    ],
   },
   {
     id: 'tsk-5',
@@ -1321,6 +1415,23 @@ export const INITIAL_TASKS: TaskItem[] = [
     linkedThreadId: 'thr-104',
     linkedSubject: 'SCIM 2.0 Provisioning Sync with Microsoft Entra ID — Production Verified',
     assignee: 'Priya Subramanian',
+    categories: ['Work', 'Security'],
+    subTasks: [
+      {
+        id: 'sub-501',
+        title: 'Run 100-user batch suspension replay from Entra ID sandbox',
+        completed: true,
+        dueDate: '2026-11-25',
+        assignee: 'Priya Subramanian',
+      },
+      {
+        id: 'sub-502',
+        title: 'Verify p99 IMAP IDLE disconnect latency remains under 2.0 seconds',
+        completed: true,
+        dueDate: '2026-11-26',
+        assignee: 'Priya Subramanian',
+      },
+    ],
   },
 ];
 

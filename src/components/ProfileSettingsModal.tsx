@@ -516,7 +516,7 @@ export function ProfileSettingsModal({
       aria-label="User Profile Settings"
     >
       <div
-        className="w-full max-w-4xl flex flex-col rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-xl overflow-hidden transition-[width,height] duration-150"
+        className="w-full max-w-5xl flex flex-col rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-xl overflow-hidden transition-[width,height] duration-150"
         style={{ maxHeight: restoredMaxHeight }}
       >
         {/* Modal Header */}
@@ -526,7 +526,7 @@ export function ProfileSettingsModal({
               User Profile &amp; Mail Settings
             </h2>
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-              Reading pane, accent colors, mailbox preferences, signatures, auto-archive, and devices
+              Layout, compose defaults, message handling, automatic replies, junk mail, forwarding, signatures, and devices
             </p>
           </div>
           <div className="flex items-center gap-1 shrink-0">

@@ -11,21 +11,110 @@ export type AccentColorId =
   | 'rose'
   | 'slate';
 
-export type MailDensity = 'comfortable' | 'compact';
+export type MailDensity = 'comfortable' | 'cozy' | 'compact';
+
+export type MailTextSize = 'small' | 'medium' | 'large';
+
+export type ComposeFormat = 'html' | 'plain';
+
+export type ComposeFontFamily = 'sans' | 'serif' | 'mono' | 'system';
+
+export type ComposeFontSize = '13px' | '14px' | '16px';
+
+export type AfterDeleteAction = 'next' | 'previous' | 'list';
+
+export type ReadReceiptResponsePolicy = 'ask' | 'always' | 'never';
 
 export type AutoMarkReadMode = 'immediate' | 'after_2s' | 'manual';
 
+export interface AutoReplySettings {
+  enabled: boolean;
+  scheduled: boolean;
+  startDate: string;
+  endDate: string;
+  blockCalendar: boolean;
+  declineNewInvites: boolean;
+  internalMessage: string;
+  sendExternal: boolean;
+  externalScope: 'contacts' | 'everyone';
+  externalMessage: string;
+}
+
+export interface JunkMailSettings {
+  safeSenders: string[];
+  blockedSenders: string[];
+  trustContacts: boolean;
+  strictExternalBlocking: boolean;
+  warnUnauthenticatedSenders: boolean;
+}
+
+export interface ForwardingSettings {
+  enabled: boolean;
+  forwardTo: string;
+  keepCopy: boolean;
+}
+
+export interface SyncAccessSettings {
+  imapEnabled: boolean;
+  popEnabled: boolean;
+  popDeleteAfterDownload: boolean;
+}
+
+export interface MailNotificationSettings {
+  desktopAlerts: boolean;
+  playSound: boolean;
+  focusedOnly: boolean;
+  showUnreadBadge: boolean;
+}
+
+export interface QuickActionsSettings {
+  archive: boolean;
+  delete: boolean;
+  markRead: boolean;
+  flag: boolean;
+  pin: boolean;
+}
+
 export interface UserMailSettings {
+  // Layout & Appearance
   readingPanePosition: ReadingPanePosition;
   accentColor: AccentColorId;
   density: MailDensity;
+  textSize: MailTextSize;
+  focusedInboxEnabled: boolean;
+  conversationView: boolean;
+  showSenderImages: boolean;
   showSnippets: boolean;
   showQuickViewHover: boolean;
   newestMessagesFirst: boolean;
-  autoMarkReadMode: AutoMarkReadMode;
+  afterDeleteAction: AfterDeleteAction;
+  // Compose & Reply
+  composeFormat: ComposeFormat;
+  composeFontFamily: ComposeFontFamily;
+  composeFontSize: ComposeFontSize;
   defaultReplyMode: 'reply' | 'replyAll';
-  undoSendSeconds: 0 | 5 | 10 | 20;
+  alwaysShowBcc: boolean;
+  alwaysRequestReadReceipt: boolean;
   autoIncludeSignature: boolean;
+  includeSignatureOnReplies: boolean;
+  undoSendSeconds: 0 | 5 | 10 | 20;
+  showLinkPreviews: boolean;
+  showSmartSuggestions: boolean;
+  // Message Handling
+  autoMarkReadMode: AutoMarkReadMode;
+  readReceiptResponsePolicy: ReadReceiptResponsePolicy;
+  blockExternalImages: boolean;
+  emptyTrashOnSignOut: boolean;
+  quickActions: QuickActionsSettings;
+  // Automatic Replies (Out of Office)
+  autoReply: AutoReplySettings;
+  // Junk Email
+  junk: JunkMailSettings;
+  // Forwarding & IMAP/POP
+  forwarding: ForwardingSettings;
+  syncAccess: SyncAccessSettings;
+  // Notifications
+  notifications: MailNotificationSettings;
 }
 
 export type WorkspaceSection =
@@ -380,6 +469,20 @@ export interface Contact {
   aliases?: string[];
 }
 
+export interface SubTaskItem {
+  id: string;
+  title: string;
+  completed: boolean;
+  dueDate?: string;
+  assignee?: string;
+}
+
+export interface TaskReminder {
+  remindAt: string; // ISO 8601 timestamp
+  status: 'scheduled' | 'triggered' | 'dismissed';
+  triggeredAt?: string;
+}
+
 export interface TaskItem {
   id: string;
   title: string;
@@ -390,6 +493,9 @@ export interface TaskItem {
   linkedThreadId?: string;
   linkedSubject?: string;
   assignee: string;
+  categories?: string[];
+  subTasks?: SubTaskItem[];
+  reminder?: TaskReminder;
 }
 
 export interface DnsRecord {
@@ -417,12 +523,14 @@ export type MailboxProtocolOption = 'Webmail' | 'IMAP' | 'ActiveSync' | 'SMTP Au
 
 export type MailboxStorageTier = 'Standard SSD' | 'Sovereign Encrypted' | 'Archive Cold';
 
+export type MailboxUserRole = 'Super Admin' | 'Tenant Admin' | 'Security Auditor' | 'Member';
+
 export interface ManagedUser {
   id: string;
   name: string;
   email: string;
   title?: string;
-  role: 'Super Admin' | 'Tenant Admin' | 'Security Auditor' | 'Member';
+  role: MailboxUserRole;
   department: string;
   location?: string;
   mfaMethod: 'Passkey / FIDO2' | 'TOTP App' | 'Enrolling';
@@ -695,7 +803,7 @@ export interface AuthenticatedMailboxUser {
   department: string;
   tenantId: string;
   tenantName: string;
-  role: 'Super Admin' | 'Tenant Admin' | 'Member';
+  role: MailboxUserRole;
   avatar?: string;
   quotaUsedGb: number;
   quotaLimitGb: number;
@@ -709,7 +817,7 @@ export interface DirectoryAccountPreview {
   title: string;
   department: string;
   tenantName: string;
-  role: 'Super Admin' | 'Tenant Admin' | 'Member';
+  role: MailboxUserRole;
   avatar?: string;
 }
 
@@ -718,4 +826,27 @@ export interface AuthStatusResponse {
   envPasscodeConfigured: boolean;
   directoryAccounts: DirectoryAccountPreview[];
 }
+
+export interface SimulatedRecoveryEmail {
+  messageId: string;
+  from: string;
+  to: string;
+  accountEmail: string;
+  recipientName: string;
+  subject: string;
+  sentAt: string;
+  expiresAt: string;
+  tlsCipher: string;
+  dkimStatus: string;
+  resetToken: string;
+}
+
+export interface ForgotPasswordResponse {
+  ok: boolean;
+  message: string;
+  maskedRecoveryEmail?: string;
+  expiresInMinutes: number;
+  simulatedEmail?: SimulatedRecoveryEmail;
+}
+
 

@@ -35,14 +35,24 @@ const SESSION_SIGNING_SECRET =
   process.env.SESSION_SECRET?.trim() || crypto.randomBytes(32).toString('hex');
 const SESSION_TTL_MS = 1000 * 60 * 60 * 12; // 12 hours
 
+type MailboxUserRole = 'Super Admin' | 'Tenant Admin' | 'Security Auditor' | 'Member';
+
+const ALLOWED_ROLES = new Set<MailboxUserRole>([
+  'Super Admin',
+  'Tenant Admin',
+  'Security Auditor',
+  'Member',
+]);
+
 interface DirectoryMailboxAccount {
   name: string;
   email: string;
+  aliases?: string[];
   title: string;
   department: string;
   tenantId: string;
   tenantName: string;
-  role: 'Super Admin' | 'Tenant Admin' | 'Member';
+  role: MailboxUserRole;
   avatar?: string;
   quotaUsedGb: number;
   quotaLimitGb: number;
@@ -59,7 +69,7 @@ interface SessionTokenPayload {
   department: string;
   tenantId: string;
   tenantName: string;
-  role: 'Super Admin' | 'Tenant Admin' | 'Member';
+  role: MailboxUserRole;
   avatar?: string;
   quotaUsedGb: number;
   quotaLimitGb: number;
@@ -78,6 +88,7 @@ const DIRECTORY_ACCOUNTS: DirectoryMailboxAccount[] = [
   {
     name: 'Claire Vance',
     email: 'claire.vance@acme-corp.com',
+    aliases: ['cvance@acme-corp.com'],
     title: 'VP of Infrastructure & Mail Platform',
     department: 'Platform Engineering',
     tenantId: 'ten-acme',
@@ -90,37 +101,133 @@ const DIRECTORY_ACCOUNTS: DirectoryMailboxAccount[] = [
   {
     name: 'Marcus Chen',
     email: 'marcus.chen@acme-corp.com',
+    aliases: ['ciso@acme-corp.com'],
     title: 'Principal Security Architect',
-    department: 'Security Engineering',
+    department: 'Information Security',
     tenantId: 'ten-acme',
     tenantName: 'Acme Global Corp',
-    role: 'Tenant Admin',
+    role: 'Security Auditor',
     avatar: '/src/assets/images/avatar_marcus_chen_1795810756390.jpg',
     quotaUsedGb: 22.8,
     quotaLimitGb: 50,
   },
   {
     name: 'Elena Rostova',
-    email: 'elena.rostova@northstar-fin.com',
-    title: 'Chief Information Officer',
-    department: 'Executive IT',
-    tenantId: 'ten-northstar',
-    tenantName: 'Northstar Financial',
+    email: 'elena.rostova@acme-corp.com',
+    aliases: ['cfo@acme-corp.com'],
+    title: 'Chief Financial Officer',
+    department: 'Finance & Treasury',
+    tenantId: 'ten-acme',
+    tenantName: 'Acme Global Corp',
     role: 'Tenant Admin',
     avatar: '/src/assets/images/avatar_elena_rostova_1795810756780.jpg',
-    quotaUsedGb: 31.5,
+    quotaUsedGb: 38.6,
     quotaLimitGb: 100,
   },
   {
     name: 'David Okafor',
-    email: 'david.okafor@kestrel-bio.eu',
-    title: 'Director of IT & Compliance',
-    department: 'Clinical Systems',
+    email: 'david.okafor@acme-corp.com',
+    aliases: ['postmaster@acme-corp.com'],
+    title: 'Principal Messaging Architect',
+    department: 'Platform Engineering',
+    tenantId: 'ten-acme',
+    tenantName: 'Acme Global Corp',
+    role: 'Tenant Admin',
+    avatar: '/src/assets/images/avatar_david_okafor_1795810756919.jpg',
+    quotaUsedGb: 19.4,
+    quotaLimitGb: 50,
+  },
+  {
+    name: 'Jordan Mercer',
+    email: 'jordan.mercer@acme-corp.com',
+    aliases: ['j.mercer@acme-corp.com'],
+    title: 'Vendor Procurement Lead',
+    department: 'Procurement',
+    tenantId: 'ten-acme',
+    tenantName: 'Acme Global Corp',
+    role: 'Member',
+    quotaUsedGb: 41.2,
+    quotaLimitGb: 50,
+  },
+  {
+    name: 'Samira Al-Mansoor',
+    email: 'samira.almansoor@acme-corp.com',
+    title: 'Enterprise Account Executive',
+    department: 'Enterprise Sales',
+    tenantId: 'ten-acme',
+    tenantName: 'Acme Global Corp',
+    role: 'Member',
+    quotaUsedGb: 6.1,
+    quotaLimitGb: 50,
+  },
+  {
+    name: 'Priya Subramanian',
+    email: 'priya.s@acme-corp.com',
+    aliases: ['iam-lead@acme-corp.com'],
+    title: 'IAM Engineering Lead',
+    department: 'Identity & Access',
+    tenantId: 'ten-acme',
+    tenantName: 'Acme Global Corp',
+    role: 'Member',
+    quotaUsedGb: 45.6,
+    quotaLimitGb: 50,
+  },
+  {
+    name: 'Hannah Lindholm',
+    email: 'hannah.lindholm@acme-corp.com',
+    aliases: ['counsel@acme-corp.com'],
+    title: 'Deputy General Counsel',
+    department: 'Legal & Compliance',
+    tenantId: 'ten-acme',
+    tenantName: 'Acme Global Corp',
+    role: 'Member',
+    quotaUsedGb: 96.4,
+    quotaLimitGb: 100,
+  },
+  {
+    name: 'Arthur Pendelton',
+    email: 'a.pendelton@northstarfin.com',
+    aliases: ['compliance@northstarfin.com'],
+    title: 'VP of Compliance & IT',
+    department: 'Compliance & IT',
+    tenantId: 'ten-northstar',
+    tenantName: 'Northstar Financial',
+    role: 'Tenant Admin',
+    quotaUsedGb: 29.4,
+    quotaLimitGb: 100,
+  },
+  {
+    name: 'Nadia Benali',
+    email: 'n.benali@northstarfin.com',
+    title: 'Managing Director',
+    department: 'Institutional Equities',
+    tenantId: 'ten-northstar',
+    tenantName: 'Northstar Financial',
+    role: 'Member',
+    quotaUsedGb: 44.1,
+    quotaLimitGb: 100,
+  },
+  {
+    name: 'Malcolm Vance-Hayes',
+    email: 'm.vancehayes@northstarfin.com',
+    title: 'Senior Fixed Income Trader',
+    department: 'Fixed Income Desk',
+    tenantId: 'ten-northstar',
+    tenantName: 'Northstar Financial',
+    role: 'Member',
+    quotaUsedGb: 91.8,
+    quotaLimitGb: 100,
+  },
+  {
+    name: 'Dr. Lukas Weber',
+    email: 'l.weber@kestrelbio.eu',
+    aliases: ['clinical-ops@kestrelbio.eu'],
+    title: 'Head of Clinical Data Systems',
+    department: 'Clinical Data Systems',
     tenantId: 'ten-kestrel',
     tenantName: 'Kestrel BioLabs',
-    role: 'Member',
-    avatar: '/src/assets/images/avatar_david_okafor_1795810756919.jpg',
-    quotaUsedGb: 18.4,
+    role: 'Tenant Admin',
+    quotaUsedGb: 18.7,
     quotaLimitGb: 50,
   },
 ];
@@ -128,8 +235,43 @@ const DIRECTORY_ACCOUNTS: DirectoryMailboxAccount[] = [
 let claimedWorkspacePasswordHash: string | null = null;
 let isClaimingInitialSetup = false;
 const registeredAccounts = new Map<string, StoredRegisteredAccount>();
+const userPasswordHashes = new Map<string, string>();
 const revokedTokenJtis = new Map<string, number>();
 const authAttemptsByIp = new Map<string, number[]>();
+
+interface StoredResetToken {
+  tokenHash: string;
+  accountEmail: string;
+  recoveryEmail: string;
+  expiresAt: number;
+  createdAt: number;
+}
+
+const passwordResetTokens = new Map<string, StoredResetToken>();
+const RESET_TOKEN_TTL_MS = 1000 * 60 * 15; // 15 minutes
+
+function getPrimaryRecoveryEmail(email: string): string {
+  const normalized = email.trim().toLowerCase();
+  const [localPart = 'user', domain = 'alphanova-mail.net'] = normalized.split('@');
+  const domainRoot = domain.split('.')[0] || 'enterprise';
+  return `${localPart}.recovery@${domainRoot}-vault.net`;
+}
+
+function maskEmailAddress(email: string): string {
+  const [localPart = '', domain = ''] = email.split('@');
+  if (!domain) return '***';
+  const visible = localPart.slice(0, Math.min(2, localPart.length));
+  return `${visible}${'*'.repeat(Math.max(3, Math.min(6, localPart.length - visible.length)))}@${domain}`;
+}
+
+function findDirectoryAccountByEmail(email: string): DirectoryMailboxAccount | undefined {
+  const normalized = email.trim().toLowerCase();
+  return DIRECTORY_ACCOUNTS.find(
+    (acct) =>
+      acct.email.toLowerCase() === normalized ||
+      acct.aliases?.some((alias) => alias.toLowerCase() === normalized)
+  );
+}
 
 function getConfiguredEnvPassword(): string {
   return process.env.ALPHANOVA_MAILBOX_PASSWORD?.trim() || '';
@@ -372,6 +514,12 @@ function createGeminiClient(): GoogleGenAI | null {
 }
 
 async function startServer() {
+  // Initialize default scrypt password hash for all provisioned user profiles
+  // (overridden whenever ALPHANOVA_MAILBOX_PASSWORD is configured in environment secrets)
+  if (!isEnvPasswordConfigured() && claimedWorkspacePasswordHash === null) {
+    claimedWorkspacePasswordHash = await hashPasswordScrypt('admin321');
+  }
+
   const app = express();
   app.disable('x-powered-by');
   app.use(express.json({ limit: '32kb' }));
@@ -468,16 +616,19 @@ async function startServer() {
       return;
     }
 
-    // 2. Check provisioned enterprise directory accounts
-    const directoryAccount = DIRECTORY_ACCOUNTS.find((a) => a.email.toLowerCase() === email);
+    // 2. Check provisioned enterprise directory accounts (primary email or alias)
+    const directoryAccount = findDirectoryAccountByEmail(email);
     if (!directoryAccount) {
       res.status(401).json({ error: 'Invalid email or password.' });
       return;
     }
 
     const envPassword = getConfiguredEnvPassword();
+    const customUserHash = userPasswordHashes.get(directoryAccount.email.toLowerCase());
     let passwordMatches = false;
-    if (envPassword.length > 0) {
+    if (customUserHash) {
+      passwordMatches = await verifyPasswordScrypt(password, customUserHash);
+    } else if (envPassword.length > 0) {
       // Configured environment passcode always overrides claimed fallback hash
       passwordMatches = verifyConstantTimeString(password, envPassword);
     } else if (claimedWorkspacePasswordHash !== null) {
@@ -495,6 +646,152 @@ async function startServer() {
     }
 
     res.json(buildSessionResponse(directoryAccount, 'Password'));
+  });
+
+  app.post('/api/auth/forgot-password', (req: Request, res: Response) => {
+    res.setHeader('Cache-Control', 'no-store');
+    if (isRateLimited(req)) {
+      res.status(429).json({ error: 'Too many recovery requests. Wait a few minutes and try again.' });
+      return;
+    }
+
+    const body = (req.body ?? {}) as { email?: unknown };
+    const requestedEmail = sanitizeSingleLine(body.email, 254).toLowerCase();
+
+    if (!isValidEmailFormat(requestedEmail)) {
+      res.status(400).json({ error: 'Enter a valid mailbox email address.' });
+      return;
+    }
+
+    const registered = registeredAccounts.get(requestedEmail);
+    const directoryAccount = registered ? undefined : findDirectoryAccountByEmail(requestedEmail);
+    const matchedAccount = registered ?? directoryAccount;
+
+    const now = Date.now();
+    // Prune expired reset tokens
+    for (const [key, entry] of passwordResetTokens.entries()) {
+      if (entry.expiresAt <= now) {
+        passwordResetTokens.delete(key);
+      }
+    }
+
+    if (!matchedAccount) {
+      res.json({
+        ok: true,
+        message:
+          'If an active AlphaNova mailbox matches that address, a one-time recovery token email has been dispatched to its primary recovery address.',
+        expiresInMinutes: 15,
+      });
+      return;
+    }
+
+    const canonicalEmail = matchedAccount.email.toLowerCase();
+    const recoveryEmail = getPrimaryRecoveryEmail(canonicalEmail);
+    const maskedRecoveryEmail = maskEmailAddress(recoveryEmail);
+    const rawToken = `ANR-${crypto.randomBytes(12).toString('hex').toUpperCase()}`;
+    const tokenHash = crypto.createHash('sha256').update(rawToken).digest('hex');
+    const expiresAt = now + RESET_TOKEN_TTL_MS;
+
+    passwordResetTokens.set(canonicalEmail, {
+      tokenHash,
+      accountEmail: canonicalEmail,
+      recoveryEmail,
+      expiresAt,
+      createdAt: now,
+    });
+
+    res.json({
+      ok: true,
+      message: `A one-time secure recovery token has been dispatched to ${maskedRecoveryEmail}.`,
+      maskedRecoveryEmail,
+      expiresInMinutes: 15,
+      simulatedEmail: {
+        messageId: `<reset-${crypto.randomBytes(6).toString('hex')}@security.alphanova-mail.net>`,
+        from: 'AlphaNova Security <security-noreply@alphanova-mail.net>',
+        to: recoveryEmail,
+        accountEmail: canonicalEmail,
+        recipientName: matchedAccount.name,
+        subject: 'AlphaNova Mail — One-Time Password Recovery Token (Expires in 15 min)',
+        sentAt: new Date(now).toISOString(),
+        expiresAt: new Date(expiresAt).toISOString(),
+        tlsCipher: 'TLSv1.3 (TLS_AES_256_GCM_SHA384)',
+        dkimStatus: 'pass (d=alphanova-mail.net s=sec2026)',
+        resetToken: rawToken,
+      },
+    });
+  });
+
+  app.post('/api/auth/reset-password', async (req: Request, res: Response) => {
+    res.setHeader('Cache-Control', 'no-store');
+    if (isRateLimited(req)) {
+      res.status(429).json({ error: 'Too many password reset attempts. Please try again later.' });
+      return;
+    }
+
+    const body = (req.body ?? {}) as {
+      email?: unknown;
+      token?: unknown;
+      newPassword?: unknown;
+    };
+    const requestedEmail = sanitizeSingleLine(body.email, 254).toLowerCase();
+    const rawToken = sanitizeSingleLine(body.token, 128);
+    const newPassword = typeof body.newPassword === 'string' ? body.newPassword : '';
+
+    if (!isValidEmailFormat(requestedEmail)) {
+      res.status(400).json({ error: 'Enter a valid mailbox email address.' });
+      return;
+    }
+    if (!rawToken || rawToken.length < 12) {
+      res.status(400).json({ error: 'Enter the recovery token sent to your primary recovery address.' });
+      return;
+    }
+    if (newPassword.length < 8 || newPassword.length > 128) {
+      res.status(400).json({ error: 'New password must be between 8 and 128 characters.' });
+      return;
+    }
+
+    const registered = registeredAccounts.get(requestedEmail);
+    const directoryAccount = registered ? undefined : findDirectoryAccountByEmail(requestedEmail);
+    const canonicalEmail = (registered ?? directoryAccount)?.email.toLowerCase();
+
+    if (!canonicalEmail) {
+      res.status(400).json({ error: 'Invalid or expired recovery token.' });
+      return;
+    }
+
+    const stored = passwordResetTokens.get(canonicalEmail);
+    if (!stored || stored.expiresAt <= Date.now()) {
+      passwordResetTokens.delete(canonicalEmail);
+      res.status(400).json({ error: 'Recovery token is invalid or has expired. Request a new token.' });
+      return;
+    }
+
+    const candidateHash = crypto.createHash('sha256').update(rawToken).digest('hex');
+    const a = Buffer.from(candidateHash, 'hex');
+    const b = Buffer.from(stored.tokenHash, 'hex');
+    if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+      res.status(400).json({ error: 'Recovery token does not match. Check the token and try again.' });
+      return;
+    }
+
+    try {
+      const hashedPassword = await hashPasswordScrypt(newPassword);
+      if (registered) {
+        registered.passwordHash = hashedPassword;
+      } else {
+        userPasswordHashes.set(canonicalEmail, hashedPassword);
+      }
+      // Single-use token: delete immediately upon successful reset
+      passwordResetTokens.delete(canonicalEmail);
+
+      res.json({
+        ok: true,
+        email: canonicalEmail,
+        message: `Password updated for ${canonicalEmail}. You can now sign in with your new password.`,
+      });
+    } catch {
+      res.status(500).json({ error: 'Unable to update mailbox password right now.' });
+    }
   });
 
   app.post('/api/auth/register', async (req: Request, res: Response) => {
@@ -530,10 +827,7 @@ async function startServer() {
       res.status(400).json({ error: 'Password must be between 8 and 128 characters.' });
       return;
     }
-    if (
-      registeredAccounts.has(email) ||
-      DIRECTORY_ACCOUNTS.some((a) => a.email.toLowerCase() === email)
-    ) {
+    if (registeredAccounts.has(email) || Boolean(findDirectoryAccountByEmail(email))) {
       res.status(409).json({ error: 'An account with this mailbox address already exists.' });
       return;
     }
@@ -557,6 +851,81 @@ async function startServer() {
     } catch {
       res.status(500).json({ error: 'Unable to create mailbox account right now.' });
     }
+  });
+
+  // Admin-only user provisioning: adds a mailbox of any role type so it can sign in
+  // using the workspace demo password (or ALPHANOVA_MAILBOX_PASSWORD if configured).
+  app.post('/api/auth/provision-user', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const actor = req.authSession!;
+    if (actor.role !== 'Super Admin' && actor.role !== 'Tenant Admin') {
+      res.status(403).json({ error: 'Only Super Admin or Tenant Admin accounts can provision mailboxes.' });
+      return;
+    }
+
+    const body = (req.body ?? {}) as {
+      name?: unknown;
+      email?: unknown;
+      role?: unknown;
+      department?: unknown;
+      title?: unknown;
+      tenantId?: unknown;
+      tenantName?: unknown;
+      quotaLimitGb?: unknown;
+      aliases?: unknown;
+    };
+
+    const name = sanitizeSingleLine(body.name, 80);
+    const email = sanitizeSingleLine(body.email, 254).toLowerCase();
+    const requestedRole = sanitizeSingleLine(body.role, 32) as MailboxUserRole;
+    const role: MailboxUserRole = ALLOWED_ROLES.has(requestedRole) ? requestedRole : 'Member';
+    const department = sanitizeSingleLine(body.department, 60) || 'Operations';
+    const title = sanitizeSingleLine(body.title, 80) || `${role} Mailbox`;
+    const tenantId = sanitizeSingleLine(body.tenantId, 48) || actor.tenantId;
+    const tenantName = sanitizeSingleLine(body.tenantName, 80) || actor.tenantName;
+    const rawQuota = typeof body.quotaLimitGb === 'number' ? body.quotaLimitGb : 50;
+    const quotaLimitGb = Number.isFinite(rawQuota) ? Math.min(Math.max(rawQuota, 1), 1000) : 50;
+    const aliases = Array.isArray(body.aliases)
+      ? body.aliases
+          .map((a) => sanitizeSingleLine(a, 254).toLowerCase())
+          .filter((a) => isValidEmailFormat(a))
+          .slice(0, 10)
+      : [];
+
+    if (name.length < 2 || !isValidEmailFormat(email)) {
+      res.status(400).json({ error: 'Provide a valid full name and mailbox email address.' });
+      return;
+    }
+    if (registeredAccounts.has(email) || Boolean(findDirectoryAccountByEmail(email))) {
+      res.status(409).json({ error: 'A mailbox with this email address already exists.' });
+      return;
+    }
+
+    const created: DirectoryMailboxAccount = {
+      name,
+      email,
+      aliases,
+      title,
+      department,
+      tenantId,
+      tenantName,
+      role,
+      quotaUsedGb: 0,
+      quotaLimitGb,
+    };
+    DIRECTORY_ACCOUNTS.push(created);
+
+    res.status(201).json({
+      ok: true,
+      account: {
+        name: created.name,
+        email: created.email,
+        title: created.title,
+        department: created.department,
+        tenantName: created.tenantName,
+        role: created.role,
+      },
+    });
   });
 
   app.get('/api/auth/me', requireAuth, (req: AuthenticatedRequest, res: Response) => {

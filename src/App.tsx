@@ -1,14 +1,19 @@
 import { useEffect, useRef, useState } from 'react';
 import {
   Archive,
+  BellRing,
   BookOpen,
   Calendar as CalendarIcon,
+  Check,
   CheckSquare,
+  Clock,
+  Compass,
   Download,
   FileCode2,
   LogOut,
   Mail,
   Maximize2,
+  Menu,
   Minimize2,
   Monitor,
   Moon,
@@ -73,6 +78,7 @@ import {
   INITIAL_RULES,
   INITIAL_SIGNATURES,
   INITIAL_SMART_FOLDERS,
+  INITIAL_TASK_CATEGORIES,
   INITIAL_TASKS,
   INITIAL_TEMPLATES,
   INITIAL_TENANTS,
@@ -94,15 +100,20 @@ import { validateExternalHttpsUrl } from './utils/authProviderValidation';
 import {
   fetchAuthStatus,
   logoutFromMailbox,
+  provisionDirectoryUser,
   type AuthSessionResult,
 } from './utils/authClient';
 import { clearQuickCategoryCache } from './utils/quickCategoryClient';
 import { Avatar } from './components/Avatar';
 import { MailboxAuthScreen } from './components/MailboxAuthScreen';
+import { OnboardingTour } from './components/OnboardingTour';
 import { MailView } from './components/MailView';
 import { ComposeModal } from './components/ComposeModal';
 import { ProfileSettingsModal } from './components/ProfileSettingsModal';
-import { DEFAULT_USER_MAIL_SETTINGS } from './components/MailSettingsPanel';
+import {
+  DEFAULT_USER_MAIL_SETTINGS,
+  mergeUserMailSettings,
+} from './components/MailSettingsPanel';
 import { useAdaptiveWindowSize } from './hooks/useAdaptiveWindowSize';
 import { CalendarView } from './components/CalendarView';
 import { ContactsView } from './components/ContactsView';
@@ -139,6 +150,31 @@ function formatUtcTimestamp(): string {
 
 const THEME_STORAGE_KEY = 'alphanova.theme';
 const MAIL_SETTINGS_STORAGE_KEY = 'alphanova.userMailSettings.v1';
+const ONBOARDING_STORAGE_KEY = 'alphanova.onboardingCompleted.v1';
+
+function hasCompletedOnboarding(email: string): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    const raw = window.localStorage.getItem(ONBOARDING_STORAGE_KEY);
+    if (!raw) return false;
+    const parsed = JSON.parse(raw) as Record<string, boolean>;
+    return Boolean(parsed && parsed[email.trim().toLowerCase()]);
+  } catch {
+    return false;
+  }
+}
+
+function markOnboardingCompleted(email: string): void {
+  if (typeof window === 'undefined') return;
+  try {
+    const raw = window.localStorage.getItem(ONBOARDING_STORAGE_KEY);
+    const parsed = raw ? (JSON.parse(raw) as Record<string, boolean>) : {};
+    parsed[email.trim().toLowerCase()] = true;
+    window.localStorage.setItem(ONBOARDING_STORAGE_KEY, JSON.stringify(parsed));
+  } catch {
+    // Ignore storage quota or private-mode restrictions
+  }
+}
 
 function loadSavedThemeMode(): ThemeMode {
   if (typeof window === 'undefined') return 'system';
@@ -152,14 +188,14 @@ function loadSavedThemeMode(): ThemeMode {
 }
 
 function loadSavedMailSettings(): UserMailSettings {
-  if (typeof window === 'undefined') return { ...DEFAULT_USER_MAIL_SETTINGS };
+  if (typeof window === 'undefined') return mergeUserMailSettings();
   try {
     const raw = window.localStorage.getItem(MAIL_SETTINGS_STORAGE_KEY);
-    if (!raw) return { ...DEFAULT_USER_MAIL_SETTINGS };
+    if (!raw) return mergeUserMailSettings();
     const parsed = JSON.parse(raw) as Partial<UserMailSettings>;
-    return { ...DEFAULT_USER_MAIL_SETTINGS, ...parsed };
+    return mergeUserMailSettings(parsed);
   } catch {
-    return { ...DEFAULT_USER_MAIL_SETTINGS };
+    return mergeUserMailSettings();
   }
 }
 
@@ -169,6 +205,7 @@ export default function App() {
   const [loadingAuthStatus, setLoadingAuthStatus] = useState(true);
   const [authStatusError, setAuthStatusError] = useState<string | null>(null);
   const [signedOutNotice, setSignedOutNotice] = useState<string | null>(null);
+  const [showOnboardingTour, setShowOnboardingTour] = useState(false);
 
   const activeUser: AuthenticatedMailboxUser = authenticatedUser ?? {
     ...CURRENT_USER,
@@ -181,6 +218,7 @@ export default function App() {
   const [section, setSection] = useState<WorkspaceSection>('mail');
   const [themeMode, setThemeMode] = useState<ThemeMode>(loadSavedThemeMode);
   const [mailSettings, setMailSettings] = useState<UserMailSettings>(loadSavedMailSettings);
+  const [isSideMenuOpen, setIsSideMenuOpen] = useState(true);
   const [workspaceMinimized, setWorkspaceMinimized] = useState(false);
   const { getMinimizedWorkspaceFrame } = useAdaptiveWindowSize();
   const [showProfileMenu, setShowProfileMenu] = useState(false);
@@ -231,6 +269,8 @@ export default function App() {
   const [calendarEvents, setCalendarEvents] = useState<CalendarEvent[]>(INITIAL_CALENDAR_EVENTS);
   const [contacts, setContacts] = useState<Contact[]>(INITIAL_CONTACTS);
   const [tasks, setTasks] = useState<TaskItem[]>(INITIAL_TASKS);
+  const [taskCategories, setTaskCategories] = useState<string[]>(INITIAL_TASK_CATEGORIES);
+  const [activeReminderTaskIds, setActiveReminderTaskIds] = useState<string[]>([]);
 
   // Multi-Tenant Admin state
   const [tenants, setTenants] = useState<Tenant[]>(INITIAL_TENANTS);
@@ -251,6 +291,72 @@ export default function App() {
   autoArchiveRulesRef.current = autoArchiveRules;
   selectedThreadIdRef.current = selectedThreadId;
   activeFolderRef.current = activeFolder;
+
+  const tasksRef = useRef<TaskItem[]>(tasks);
+  tasksRef.current = tasks;
+
+  const hasScheduledTaskReminders = tasks.some(
+    (t) => !t.completed && t.reminder?.status === 'scheduled'
+  );
+
+  useEffect(() => {
+    if (!hasScheduledTaskReminders) return;
+    const checkDueReminders = () => {
+      const now = Date.now();
+      const dueTasks = tasksRef.current.filter(
+        (t) =>
+          !t.completed &&
+          t.reminder?.status === 'scheduled' &&
+          new Date(t.reminder.remindAt).getTime() <= now
+      );
+      if (dueTasks.length === 0) return;
+
+      const dueIds = new Set(dueTasks.map((t) => t.id));
+      const triggeredIso = new Date(now).toISOString();
+
+      setTasks((prev) =>
+        prev.map((t) =>
+          dueIds.has(t.id) && t.reminder
+            ? {
+                ...t,
+                reminder: {
+                  ...t.reminder,
+                  status: 'triggered',
+                  triggeredAt: triggeredIso,
+                },
+              }
+            : t
+        )
+      );
+
+      setActiveReminderTaskIds((prev) => {
+        const next = [...prev];
+        for (const task of dueTasks) {
+          if (!next.includes(task.id)) {
+            next.unshift(task.id);
+          }
+        }
+        return next;
+      });
+
+      // Optionally trigger a native browser notification if permission is already granted
+      try {
+        if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+          for (const task of dueTasks) {
+            new Notification('AlphaNova Task Reminder', {
+              body: task.title,
+            });
+          }
+        }
+      } catch {
+        // Ignore browser notification restrictions inside iframes
+      }
+    };
+
+    checkDueReminders();
+    const timer = window.setInterval(checkDueReminders, 1000);
+    return () => window.clearInterval(timer);
+  }, [hasScheduledTaskReminders]);
 
   useEffect(() => {
     const media = window.matchMedia?.('(prefers-color-scheme: dark)');
@@ -440,12 +546,12 @@ export default function App() {
   };
 
   const handleUpdateMailSettings = (patch: Partial<UserMailSettings>) => {
-    setMailSettings((prev) => ({ ...prev, ...patch }));
+    setMailSettings((prev) => mergeUserMailSettings({ ...prev, ...patch }));
   };
 
   const handleResetMailSettings = () => {
-    setMailSettings({ ...DEFAULT_USER_MAIL_SETTINGS });
-    notify('Mail and display settings restored to defaults.');
+    setMailSettings(mergeUserMailSettings(DEFAULT_USER_MAIL_SETTINGS));
+    notify('All mail and display settings restored to Outlook defaults.');
   };
 
   const handleToggleStar = (threadId: string) => {
@@ -868,7 +974,11 @@ export default function App() {
   };
 
   const handleOpenCompose = (prefill?: Partial<ComposeDraft>) => {
-    const defaultSig = mailSettings.autoIncludeSignature
+    const isReply = Boolean(prefill?.replyToThreadId);
+    const shouldIncludeSig = isReply
+      ? mailSettings.includeSignatureOnReplies
+      : mailSettings.autoIncludeSignature;
+    const defaultSig = shouldIncludeSig
       ? signatures.find((s) => s.isDefault)?.id ?? ''
       : '';
     setComposeDraft({
@@ -881,7 +991,10 @@ export default function App() {
       attachments: prefill?.attachments ?? [],
       scheduledFor: prefill?.scheduledFor,
       replyToThreadId: prefill?.replyToThreadId,
-      requestReadReceipt: Boolean(prefill?.requestReadReceipt),
+      requestReadReceipt:
+        prefill?.requestReadReceipt !== undefined
+          ? Boolean(prefill.requestReadReceipt)
+          : Boolean(mailSettings.alwaysRequestReadReceipt),
     });
   };
 
@@ -1247,11 +1360,13 @@ export default function App() {
       title: `Follow up: ${thread.subject}`,
       notes: thread.snippet,
       dueDate: '2026-11-30',
-      priority: 'normal',
+      priority: thread.importance === 'high' ? 'high' : 'normal',
       completed: false,
       linkedThreadId: thread.id,
       linkedSubject: thread.subject,
       assignee: CURRENT_USER.name,
+      categories: thread.importance === 'high' ? ['Work', 'Urgent'] : ['Work'],
+      subTasks: [],
     };
     setTasks((prev) => [newTask, ...prev]);
     notify('Created linked follow-up task.');
@@ -2087,8 +2202,26 @@ export default function App() {
         };
       })
     );
+    const targetTenant = tenants.find((ten) => ten.id === tenantId);
+    void provisionDirectoryUser({
+      name: user.name,
+      email: user.email,
+      role: user.role,
+      department: user.department,
+      title: user.title,
+      tenantId,
+      tenantName: targetTenant?.name,
+      quotaLimitGb: user.quotaLimitGb,
+      aliases: user.aliases,
+    }).then((provisioned) => {
+      if (provisioned) {
+        void fetchAuthStatus()
+          .then((status) => setAuthStatus(status))
+          .catch(() => {});
+      }
+    });
     notify(
-      `Provisioned mailbox ${user.email} (${user.quotaLimitGb} GB${
+      `Provisioned mailbox ${user.email} (${user.role} · ${user.quotaLimitGb} GB${
         user.aliases.length > 0 ? `, ${user.aliases.length} alias${user.aliases.length === 1 ? '' : 'es'}` : ''
       }).`
     );
@@ -2589,6 +2722,7 @@ export default function App() {
     setCalendarEvents(INITIAL_CALENDAR_EVENTS);
     setContacts(INITIAL_CONTACTS);
     setTasks(INITIAL_TASKS);
+    setTaskCategories(INITIAL_TASK_CATEGORIES);
     setTenants(INITIAL_TENANTS);
     setActiveTenantId(INITIAL_TENANTS[0].id);
     setActiveFolder('inbox');
@@ -2631,17 +2765,47 @@ export default function App() {
         )
       );
     }
+    if (!hasCompletedOnboarding(session.user.email)) {
+      setSection('mail');
+      setWorkspaceMinimized(false);
+      setShowOnboardingTour(true);
+    } else {
+      setShowOnboardingTour(false);
+    }
     notify(`Signed in to AlphaNova Mail as ${session.user.name} (${session.user.email}).`);
+  };
+
+  const handleFinishOnboardingTour = (skipped: boolean) => {
+    if (authenticatedUser?.email) {
+      markOnboardingCompleted(authenticatedUser.email);
+    }
+    setShowOnboardingTour(false);
+    notify(
+      skipped
+        ? 'Onboarding tour skipped. Replay anytime from your profile menu.'
+        : 'Onboarding tour complete. Replay anytime from your profile menu.'
+    );
+  };
+
+  const handleReplayOnboardingTour = () => {
+    setShowProfileMenu(false);
+    setSection('mail');
+    setWorkspaceMinimized(false);
+    setShowOnboardingTour(true);
   };
 
   const handleLogout = async () => {
     const departingUser = authenticatedUser;
     await logoutFromMailbox();
     clearQuickCategoryCache();
+    if (mailSettings.emptyTrashOnSignOut) {
+      setThreads((prev) => prev.filter((t) => t.folder !== 'trash'));
+    }
     setShowProfileMenu(false);
     setProfileModalTab(null);
     setComposeDraft(null);
     setPendingUndo(null);
+    setShowOnboardingTour(false);
     setAuthenticatedUser(null);
 
     if (departingUser) {
@@ -2746,8 +2910,18 @@ export default function App() {
       >
       {/* Top Workspace Header — Strictly Clean Enterprise Bar */}
       <header className="h-14 shrink-0 flex items-center justify-between gap-6 px-4 sm:px-5 border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 z-20">
-        {/* Zone 1: Brand Wordmark & Contextual Breadcrumb */}
-        <div className="flex items-center gap-3 min-w-0">
+        {/* Zone 1: Side Menubar Hamburger Toggle + Brand Wordmark & Contextual Breadcrumb */}
+        <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
+          <button
+            type="button"
+            onClick={() => setIsSideMenuOpen((prev) => !prev)}
+            aria-expanded={isSideMenuOpen}
+            aria-label={isSideMenuOpen ? 'Hide side menubar' : 'Show side menubar'}
+            title={isSideMenuOpen ? 'Hide side menubar' : 'Show side menubar'}
+            className="inline-flex items-center justify-center p-1.5 rounded-md border border-slate-200 dark:border-slate-800 text-slate-600 hover:text-slate-950 hover:bg-slate-100 dark:text-slate-300 dark:hover:text-white dark:hover:bg-slate-900 transition-colors shrink-0 cursor-pointer"
+          >
+            <Menu className="w-4 h-4" />
+          </button>
           <button
             type="button"
             onClick={() => setSection('mail')}
@@ -2774,50 +2948,53 @@ export default function App() {
 
         {/* Zone 2: Window Auto-Fit Minimize + Theme Toggle + Primary Action + Account Profile */}
         <div className="flex items-center gap-2 shrink-0">
-          <button
-            type="button"
-            onClick={() => setWorkspaceMinimized((prev) => !prev)}
-            className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-              workspaceMinimized
-                ? 'border-blue-300 bg-blue-50/80 text-blue-800 hover:bg-blue-100/80 dark:border-blue-800 dark:bg-blue-950/60 dark:text-blue-200'
-                : 'border-slate-200 dark:border-slate-800 text-slate-600 hover:text-slate-950 hover:bg-slate-100 dark:text-slate-300 dark:hover:text-white dark:hover:bg-slate-900'
-            }`}
-            title={
-              workspaceMinimized
-                ? `Restore full viewport (currently auto-fitted ${minimizedWorkspaceFrame.width}×${minimizedWorkspaceFrame.height} for ${minimizedWorkspaceFrame.screenProfile})`
-                : `Minimize window to auto-fit ${minimizedWorkspaceFrame.screenProfile} screen size (${minimizedWorkspaceFrame.width}×${minimizedWorkspaceFrame.height})`
-            }
-            aria-label={workspaceMinimized ? 'Restore full window size' : 'Minimize window to fit screen'}
-          >
-            {workspaceMinimized ? (
-              <Maximize2 className="w-3.5 h-3.5" />
-            ) : (
-              <Minimize2 className="w-3.5 h-3.5" />
-            )}
-            <span className="hidden lg:inline">
-              {workspaceMinimized ? 'Restore' : 'Minimize'}
-            </span>
-          </button>
+          <div data-tour="window-controls" className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setWorkspaceMinimized((prev) => !prev)}
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                workspaceMinimized
+                  ? 'border-blue-300 bg-blue-50/80 text-blue-800 hover:bg-blue-100/80 dark:border-blue-800 dark:bg-blue-950/60 dark:text-blue-200'
+                  : 'border-slate-200 dark:border-slate-800 text-slate-600 hover:text-slate-950 hover:bg-slate-100 dark:text-slate-300 dark:hover:text-white dark:hover:bg-slate-900'
+              }`}
+              title={
+                workspaceMinimized
+                  ? `Restore full viewport (currently auto-fitted ${minimizedWorkspaceFrame.width}×${minimizedWorkspaceFrame.height} for ${minimizedWorkspaceFrame.screenProfile})`
+                  : `Minimize window to auto-fit ${minimizedWorkspaceFrame.screenProfile} screen size (${minimizedWorkspaceFrame.width}×${minimizedWorkspaceFrame.height})`
+              }
+              aria-label={workspaceMinimized ? 'Restore full window size' : 'Minimize window to fit screen'}
+            >
+              {workspaceMinimized ? (
+                <Maximize2 className="w-3.5 h-3.5" />
+              ) : (
+                <Minimize2 className="w-3.5 h-3.5" />
+              )}
+              <span className="hidden lg:inline">
+                {workspaceMinimized ? 'Restore' : 'Minimize'}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={handleCycleThemeMode}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border border-slate-200 dark:border-slate-800 text-xs font-medium text-slate-600 hover:text-slate-950 hover:bg-slate-100 dark:text-slate-300 dark:hover:text-white dark:hover:bg-slate-900 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              title={`Theme: ${themeMode.charAt(0).toUpperCase() + themeMode.slice(1)} (click to cycle Light / Dark / System)`}
+              aria-label={`Switch theme mode, currently ${themeMode}`}
+            >
+              {themeMode === 'light' ? (
+                <Sun className="w-3.5 h-3.5" />
+              ) : themeMode === 'dark' ? (
+                <Moon className="w-3.5 h-3.5" />
+              ) : (
+                <Monitor className="w-3.5 h-3.5" />
+              )}
+              <span className="hidden sm:inline capitalize">{themeMode}</span>
+            </button>
+          </div>
 
           <button
             type="button"
-            onClick={handleCycleThemeMode}
-            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border border-slate-200 dark:border-slate-800 text-xs font-medium text-slate-600 hover:text-slate-950 hover:bg-slate-100 dark:text-slate-300 dark:hover:text-white dark:hover:bg-slate-900 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-            title={`Theme: ${themeMode.charAt(0).toUpperCase() + themeMode.slice(1)} (click to cycle Light / Dark / System)`}
-            aria-label={`Switch theme mode, currently ${themeMode}`}
-          >
-            {themeMode === 'light' ? (
-              <Sun className="w-3.5 h-3.5" />
-            ) : themeMode === 'dark' ? (
-              <Moon className="w-3.5 h-3.5" />
-            ) : (
-              <Monitor className="w-3.5 h-3.5" />
-            )}
-            <span className="hidden sm:inline capitalize">{themeMode}</span>
-          </button>
-
-          <button
-            type="button"
+            data-tour="compose-btn"
             onClick={() => handleOpenCompose()}
             className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-md bg-blue-700 hover:bg-blue-800 text-white text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
@@ -2825,7 +3002,7 @@ export default function App() {
             Compose
           </button>
 
-          <div className="relative">
+          <div className="relative" data-tour="account-menu">
             <button
               type="button"
               onClick={() => setShowProfileMenu((prev) => !prev)}
@@ -2980,6 +3157,14 @@ export default function App() {
                   </div>
                   <button
                     type="button"
+                    onClick={handleReplayOnboardingTour}
+                    className="w-full flex items-center gap-2 px-4 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                  >
+                    <Compass className="w-3.5 h-3.5" />
+                    Replay Onboarding Tour
+                  </button>
+                  <button
+                    type="button"
                     onClick={handleResetDemo}
                     className="w-full flex items-center gap-2 px-4 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
                   >
@@ -3006,16 +3191,31 @@ export default function App() {
       <div className="flex-1 flex min-h-0 overflow-hidden">
         {/* Desktop Left Navigation Rail */}
         <nav
+          data-tour="nav-rail"
           aria-label="Workspace modules"
-          className="hidden sm:flex w-[68px] shrink-0 flex-col items-center py-3 gap-1.5 border-r border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/70"
+          className={`${
+            isSideMenuOpen ? 'hidden sm:flex' : 'hidden'
+          } w-[68px] shrink-0 flex-col items-center py-3 gap-1.5 border-r border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/70`}
         >
+          <button
+            type="button"
+            onClick={() => setIsSideMenuOpen(false)}
+            title="Hide side menubar"
+            aria-label="Hide side menubar"
+            className="w-13 py-1.5 mb-1 flex items-center justify-center rounded-md text-slate-500 hover:text-slate-950 hover:bg-slate-200/70 dark:text-slate-400 dark:hover:text-white dark:hover:bg-slate-800 transition-colors cursor-pointer"
+          >
+            <Menu className="w-4 h-4" />
+          </button>
+
           {(Object.keys(SECTION_META) as WorkspaceSection[]).map((key) => {
             const meta = SECTION_META[key];
             const Icon = meta.icon;
             const active = key === 'mail' ? section === 'mail' && !isArchiveNavActive : section === key;
             const badge =
               key === 'mail'
-                ? unreadInboxCount
+                ? mailSettings.notifications.showUnreadBadge
+                  ? unreadInboxCount
+                  : 0
                 : key === 'tasks'
                   ? openTaskCount
                   : 0;
@@ -3075,12 +3275,15 @@ export default function App() {
         </nav>
 
         {/* Active Module Viewport */}
-        <div className="flex-1 flex flex-col min-w-0 min-h-0 overflow-hidden">
+        <div data-tour="mail-workspace" className="flex-1 flex flex-col min-w-0 min-h-0 overflow-hidden">
           {section === 'mail' && (
             <MailView
               currentUser={activeUser}
               threads={threads}
               mailSettings={mailSettings}
+              showFolderSidebar={isSideMenuOpen}
+              onToggleSideMenu={() => setIsSideMenuOpen((prev) => !prev)}
+              onUpdateMailSettings={handleUpdateMailSettings}
               onOpenMailSettings={() => setProfileModalTab('mail')}
               searchIndex={searchIndex}
               customFolders={customFolders}
@@ -3194,18 +3397,164 @@ export default function App() {
           {section === 'tasks' && (
             <TasksView
               tasks={tasks}
-              onToggleTask={(taskId) =>
+              categories={taskCategories}
+              currentUserName={activeUser.name}
+              onToggleTask={(taskId) => {
                 setTasks((prev) =>
-                  prev.map((t) => (t.id === taskId ? { ...t, completed: !t.completed } : t))
-                )
-              }
+                  prev.map((t) => {
+                    if (t.id !== taskId) return t;
+                    const nextCompleted = !t.completed;
+                    return {
+                      ...t,
+                      completed: nextCompleted,
+                      reminder:
+                        nextCompleted && t.reminder
+                          ? { ...t.reminder, status: 'dismissed' }
+                          : t.reminder,
+                    };
+                  })
+                );
+                setActiveReminderTaskIds((prev) => prev.filter((id) => id !== taskId));
+              }}
               onAddTask={(task) => {
-                setTasks((prev) => [{ ...task, id: `tsk-${Date.now()}` }, ...prev]);
-                notify('Task added.');
+                setTasks((prev) => [
+                  { ...task, id: `tsk-${Date.now()}`, subTasks: task.subTasks ?? [] },
+                  ...prev,
+                ]);
+                notify(
+                  task.reminder
+                    ? `Task added with reminder set for ${new Date(
+                        task.reminder.remindAt
+                      ).toLocaleString([], {
+                        month: 'short',
+                        day: 'numeric',
+                        hour: 'numeric',
+                        minute: '2-digit',
+                      })}.`
+                    : 'Task added.'
+                );
               }}
               onDeleteTask={(taskId) => {
                 setTasks((prev) => prev.filter((t) => t.id !== taskId));
+                setActiveReminderTaskIds((prev) => prev.filter((id) => id !== taskId));
                 notify('Task removed.');
+              }}
+              onReorderTask={(sourceTaskId, targetTaskId, position) => {
+                if (sourceTaskId === targetTaskId) return;
+                setTasks((prev) => {
+                  const sourceIdx = prev.findIndex((t) => t.id === sourceTaskId);
+                  if (sourceIdx === -1) return prev;
+                  const next = [...prev];
+                  const [moved] = next.splice(sourceIdx, 1);
+                  const targetIdx = next.findIndex((t) => t.id === targetTaskId);
+                  if (targetIdx === -1) return prev;
+                  const insertIdx = position === 'before' ? targetIdx : targetIdx + 1;
+                  next.splice(insertIdx, 0, moved);
+                  return next;
+                });
+              }}
+              onSetTaskReminder={(taskId, remindAt) => {
+                setTasks((prev) =>
+                  prev.map((t) => {
+                    if (t.id !== taskId) return t;
+                    if (!remindAt) {
+                      const nextTask = { ...t };
+                      delete nextTask.reminder;
+                      return nextTask;
+                    }
+                    return {
+                      ...t,
+                      reminder: {
+                        remindAt,
+                        status: 'scheduled',
+                      },
+                    };
+                  })
+                );
+                setActiveReminderTaskIds((prev) => prev.filter((id) => id !== taskId));
+                if (remindAt) {
+                  notify(
+                    `Reminder scheduled for ${new Date(remindAt).toLocaleString([], {
+                      month: 'short',
+                      day: 'numeric',
+                      hour: 'numeric',
+                      minute: '2-digit',
+                    })}.`
+                  );
+                } else {
+                  notify('Task reminder cleared.');
+                }
+              }}
+              onDismissTaskReminder={(taskId) => {
+                setTasks((prev) =>
+                  prev.map((t) =>
+                    t.id === taskId && t.reminder
+                      ? { ...t, reminder: { ...t.reminder, status: 'dismissed' } }
+                      : t
+                  )
+                );
+                setActiveReminderTaskIds((prev) => prev.filter((id) => id !== taskId));
+              }}
+              onUpdateTaskCategories={(taskId, nextCategories) => {
+                setTasks((prev) =>
+                  prev.map((t) =>
+                    t.id === taskId ? { ...t, categories: nextCategories } : t
+                  )
+                );
+              }}
+              onAddCategory={(category) => {
+                const cleaned = category.trim();
+                if (!cleaned) return;
+                setTaskCategories((prev) =>
+                  prev.some((c) => c.toLowerCase() === cleaned.toLowerCase())
+                    ? prev
+                    : [...prev, cleaned]
+                );
+                notify(`Created task label "${cleaned}".`);
+              }}
+              onAddSubTask={(taskId, subTask) => {
+                setTasks((prev) =>
+                  prev.map((t) => {
+                    if (t.id !== taskId) return t;
+                    const createdSubTask = {
+                      id: `sub-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+                      title: subTask.title,
+                      completed: false,
+                      dueDate: subTask.dueDate,
+                      assignee: subTask.assignee,
+                    };
+                    return {
+                      ...t,
+                      subTasks: [...(t.subTasks ?? []), createdSubTask],
+                    };
+                  })
+                );
+                notify('Sub-task added.');
+              }}
+              onToggleSubTask={(taskId, subTaskId) => {
+                setTasks((prev) =>
+                  prev.map((t) => {
+                    if (t.id !== taskId) return t;
+                    return {
+                      ...t,
+                      subTasks: (t.subTasks ?? []).map((st) =>
+                        st.id === subTaskId ? { ...st, completed: !st.completed } : st
+                      ),
+                    };
+                  })
+                );
+              }}
+              onDeleteSubTask={(taskId, subTaskId) => {
+                setTasks((prev) =>
+                  prev.map((t) => {
+                    if (t.id !== taskId) return t;
+                    return {
+                      ...t,
+                      subTasks: (t.subTasks ?? []).filter((st) => st.id !== subTaskId),
+                    };
+                  })
+                );
+                notify('Sub-task removed.');
               }}
               onOpenLinkedThread={(threadId) => {
                 setSection('mail');
@@ -3300,7 +3649,7 @@ export default function App() {
         })}
       </nav>
 
-      {/* Compose Modal */}
+      {/* Full-Size Compose Mail Window */}
       {composeDraft && (
         <ComposeModal
           initialDraft={composeDraft}
@@ -3308,7 +3657,25 @@ export default function App() {
           templates={templates}
           contacts={contacts}
           threads={threads}
-          onClose={() => setComposeDraft(null)}
+          mailSettings={mailSettings}
+          senderName={activeUser.name}
+          senderEmail={activeUser.email}
+          onClose={() => {
+            setComposeDraft(null);
+            setSection('mail');
+          }}
+          onReturnToMailbox={(currentDraft) => {
+            if (
+              currentDraft.to.trim() ||
+              currentDraft.subject.trim() ||
+              currentDraft.body.trim()
+            ) {
+              handleSaveDraft(currentDraft);
+            } else {
+              setComposeDraft(null);
+            }
+            setSection('mail');
+          }}
           onSend={handleSendMessage}
           onSaveDraft={handleSaveDraft}
           onDraftChange={setComposeDraft}
@@ -3358,6 +3725,16 @@ export default function App() {
         />
       )}
 
+      {/* First-Time Mailbox Onboarding Tour */}
+      {showOnboardingTour && (
+        <OnboardingTour
+          userName={activeUser.name}
+          userEmail={activeUser.email}
+          onComplete={() => handleFinishOnboardingTour(false)}
+          onSkip={() => handleFinishOnboardingTour(true)}
+        />
+      )}
+
       {/* Undo Send Action Toast */}
       {pendingUndo && (
         <div
@@ -3384,6 +3761,142 @@ export default function App() {
           >
             <X className="w-3.5 h-3.5" />
           </button>
+        </div>
+      )}
+
+      {/* Active Timed Task Reminder Alerts */}
+      {activeReminderTaskIds.length > 0 && (
+        <div
+          aria-live="assertive"
+          className="fixed top-16 right-4 z-50 w-80 sm:w-96 max-w-[calc(100vw-2rem)] space-y-2.5"
+        >
+          {activeReminderTaskIds.map((remTaskId) => {
+            const remTask = tasks.find((t) => t.id === remTaskId);
+            if (!remTask || remTask.completed) return null;
+            return (
+              <div
+                key={remTask.id}
+                role="alert"
+                className="rounded-lg border border-amber-300 dark:border-amber-700/80 bg-white dark:bg-slate-900 shadow-xl overflow-hidden"
+              >
+                <div className="flex items-center justify-between gap-2 px-3.5 py-2 bg-amber-50 dark:bg-amber-950/50 border-b border-amber-200 dark:border-amber-800/70">
+                  <div className="flex items-center gap-1.5 text-xs font-semibold text-amber-900 dark:text-amber-200">
+                    <BellRing className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
+                    <span>Task Reminder</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setTasks((prev) =>
+                        prev.map((t) =>
+                          t.id === remTask.id && t.reminder
+                            ? { ...t, reminder: { ...t.reminder, status: 'dismissed' } }
+                            : t
+                        )
+                      );
+                      setActiveReminderTaskIds((prev) => prev.filter((id) => id !== remTask.id));
+                    }}
+                    className="p-0.5 rounded text-amber-700/70 hover:text-amber-950 dark:text-amber-300/70 dark:hover:text-white cursor-pointer"
+                    aria-label="Dismiss reminder"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+
+                <div className="p-3.5 space-y-2.5">
+                  <div>
+                    <div className="text-sm font-semibold text-slate-900 dark:text-slate-100 leading-snug">
+                      {remTask.title}
+                    </div>
+                    {remTask.notes && (
+                      <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 line-clamp-2">
+                        {remTask.notes}
+                      </p>
+                    )}
+                    <div className="flex items-center gap-1.5 mt-1.5 text-[11px] font-mono text-slate-500 dark:text-slate-400">
+                      <Clock className="w-3 h-3 shrink-0" />
+                      <span>
+                        Scheduled{' '}
+                        {remTask.reminder
+                          ? new Date(remTask.reminder.remindAt).toLocaleTimeString([], {
+                              hour: 'numeric',
+                              minute: '2-digit',
+                            })
+                          : 'now'}
+                      </span>
+                      <span>·</span>
+                      <span>Due {remTask.dueDate}</span>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setTasks((prev) =>
+                          prev.map((t) =>
+                            t.id === remTask.id
+                              ? {
+                                  ...t,
+                                  completed: true,
+                                  reminder: t.reminder
+                                    ? { ...t.reminder, status: 'dismissed' }
+                                    : undefined,
+                                }
+                              : t
+                          )
+                        );
+                        setActiveReminderTaskIds((prev) =>
+                          prev.filter((id) => id !== remTask.id)
+                        );
+                        notify(`Marked "${remTask.title}" complete.`);
+                      }}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-semibold cursor-pointer"
+                    >
+                      <Check className="w-3 h-3" />
+                      Mark Done
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const snoozedIso = new Date(Date.now() + 15 * 60 * 1000).toISOString();
+                        setTasks((prev) =>
+                          prev.map((t) =>
+                            t.id === remTask.id
+                              ? {
+                                  ...t,
+                                  reminder: {
+                                    remindAt: snoozedIso,
+                                    status: 'scheduled',
+                                  },
+                                }
+                              : t
+                          )
+                        );
+                        setActiveReminderTaskIds((prev) =>
+                          prev.filter((id) => id !== remTask.id)
+                        );
+                        notify('Reminder snoozed for 15 minutes.');
+                      }}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 text-[11px] font-medium cursor-pointer"
+                    >
+                      <Clock className="w-3 h-3" />
+                      Snooze 15m
+                    </button>
+                    {section !== 'tasks' && (
+                      <button
+                        type="button"
+                        onClick={() => setSection('tasks')}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded text-blue-700 dark:text-blue-400 hover:underline text-[11px] font-medium cursor-pointer ml-auto"
+                      >
+                        Open Tasks
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </div>
+            );
+          })}
         </div>
       )}
 

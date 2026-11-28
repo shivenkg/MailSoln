@@ -48,6 +48,9 @@ import {
   RotateCcw,
   FileCheck2,
   Palette,
+  Menu,
+  CalendarClock,
+  Ban,
 } from 'lucide-react';
 import {
   AutoArchiveRule,
@@ -100,6 +103,9 @@ interface MailViewProps {
   currentUser?: AuthenticatedMailboxUser;
   threads: EmailThread[];
   mailSettings: UserMailSettings;
+  showFolderSidebar?: boolean;
+  onToggleSideMenu?: () => void;
+  onUpdateMailSettings?: (patch: Partial<UserMailSettings>) => void;
   onOpenMailSettings: () => void;
   searchIndex: SearchIndexState;
   customFolders: string[];
@@ -205,6 +211,9 @@ export function MailView({
   currentUser,
   threads,
   mailSettings,
+  showFolderSidebar = true,
+  onToggleSideMenu,
+  onUpdateMailSettings,
   onOpenMailSettings,
   searchIndex,
   customFolders,
@@ -277,6 +286,7 @@ export function MailView({
   const [searchDateEnd, setSearchDateEnd] = useState('');
   const [searchSenderFilter, setSearchSenderFilter] = useState('all');
   const [filterMode, setFilterMode] = useState<MailFilter>('all');
+  const [inboxTab, setInboxTab] = useState<'focused' | 'other'>('focused');
   const [smartSortEnabled, setSmartSortEnabled] = useState(false);
   const [showSmartSortKeywords, setShowSmartSortKeywords] = useState(false);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
@@ -506,6 +516,47 @@ export function MailView({
   const activeSearchFilterCount = (hasDateFilter ? 1 : 0) + (hasSenderFilter ? 1 : 0);
   const hasAnySearchCriteria = hasActiveSearch || activeSearchFilterCount > 0;
 
+  const isOtherInboxThread = (thread: EmailThread): boolean => {
+    if (thread.isPinned || thread.isStarred || thread.isFlagged || thread.importance === 'high') {
+      return false;
+    }
+    const latestFrom = thread.messages[thread.messages.length - 1]?.from.email.toLowerCase() ?? '';
+    const subj = thread.subject.toLowerCase();
+    return (
+      latestFrom.includes('noreply') ||
+      latestFrom.includes('no-reply') ||
+      latestFrom.includes('digest') ||
+      latestFrom.includes('notifications') ||
+      latestFrom.includes('alerts@') ||
+      latestFrom.includes('newsletter') ||
+      subj.includes('digest') ||
+      subj.includes('newsletter') ||
+      subj.includes('automated') ||
+      subj.includes('weekly summary')
+    );
+  };
+
+  const showFocusedInboxTabs =
+    mailSettings.focusedInboxEnabled &&
+    activeFolder === 'inbox' &&
+    !activeLabel &&
+    !activeSmartFolder &&
+    !hasAnySearchCriteria;
+
+  const focusedInboxCounts = useMemo(() => {
+    let focused = 0;
+    let other = 0;
+    for (const thread of threads) {
+      if (thread.folder !== 'inbox') continue;
+      if (isOtherInboxThread(thread)) {
+        other += 1;
+      } else {
+        focused += 1;
+      }
+    }
+    return { focused, other };
+  }, [threads]);
+
   const filteredThreads = useMemo(() => {
     const now = new Date();
     const matched = threads.filter((thread) => {
@@ -520,6 +571,12 @@ export function MailView({
         if (!thread.isStarred || thread.folder === 'trash') return false;
       } else {
         if (thread.folder !== activeFolder) return false;
+      }
+
+      if (showFocusedInboxTabs) {
+        const isOther = isOtherInboxThread(thread);
+        if (inboxTab === 'focused' && isOther) return false;
+        if (inboxTab === 'other' && !isOther) return false;
       }
 
       if (filterMode === 'unread' && !thread.isUnread) return false;
@@ -573,6 +630,8 @@ export function MailView({
     activeFolder,
     activeLabel,
     activeSmartFolder,
+    showFocusedInboxTabs,
+    inboxTab,
     filterMode,
     hasActiveSearch,
     hasAnySearchCriteria,
@@ -1006,11 +1065,28 @@ export function MailView({
   return (
     <div className="flex flex-1 min-h-0 overflow-hidden bg-white dark:bg-slate-950">
       {/* Column 1: Mailbox Folders & Labels */}
-      <aside className="hidden lg:flex w-60 shrink-0 flex-col border-r border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-900/40">
+      <aside
+        className={`${
+          showFolderSidebar ? 'hidden lg:flex' : 'hidden'
+        } w-60 shrink-0 flex-col border-r border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-900/40`}
+      >
         <div className="p-3 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2">
-          <span className="text-xs font-semibold text-slate-600 dark:text-slate-300">
-            Mailbox
-          </span>
+          <div className="flex items-center gap-1.5 min-w-0">
+            {onToggleSideMenu && (
+              <button
+                type="button"
+                onClick={onToggleSideMenu}
+                className="p-1 rounded text-slate-600 hover:text-slate-950 hover:bg-slate-200/70 dark:text-slate-400 dark:hover:text-white dark:hover:bg-slate-800 transition-colors cursor-pointer"
+                title="Hide side menubar"
+                aria-label="Hide side menubar"
+              >
+                <Menu className="w-4 h-4" />
+              </button>
+            )}
+            <span className="text-xs font-semibold text-slate-600 dark:text-slate-300 truncate">
+              Mailbox
+            </span>
+          </div>
           <div className="flex items-center gap-1.5">
             <button
               type="button"
@@ -1797,6 +1873,82 @@ export function MailView({
               </button>
             </div>
 
+        {/* Outlook Automatic Replies Active Banner */}
+        {mailSettings.autoReply.enabled && (
+          <div className="px-3.5 py-2 border-b border-amber-200 dark:border-amber-900/70 bg-amber-50/90 dark:bg-amber-950/40 flex items-center justify-between gap-2 text-xs">
+            <div className="flex items-center gap-2 min-w-0 text-amber-900 dark:text-amber-200">
+              <CalendarClock className="w-3.5 h-3.5 shrink-0 text-amber-700 dark:text-amber-400" />
+              <span className="truncate font-medium">
+                Automatic replies (Out of Office) are turned on
+              </span>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              {onUpdateMailSettings && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    onUpdateMailSettings({
+                      autoReply: { ...mailSettings.autoReply, enabled: false },
+                    })
+                  }
+                  className="text-[11px] font-semibold text-amber-900 dark:text-amber-200 hover:underline whitespace-nowrap cursor-pointer"
+                >
+                  Turn off
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={onOpenMailSettings}
+                className="text-[11px] font-medium text-blue-700 dark:text-blue-400 hover:underline whitespace-nowrap cursor-pointer"
+              >
+                Settings
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Outlook Focused / Other Inbox Tabs */}
+        {showFocusedInboxTabs && (
+          <div
+            role="tablist"
+            aria-label="Focused Inbox"
+            className="flex items-center border-b border-slate-200 dark:border-slate-800 px-3 pt-1.5 bg-white dark:bg-slate-950"
+          >
+            <button
+              type="button"
+              role="tab"
+              aria-selected={inboxTab === 'focused'}
+              onClick={() => setInboxTab('focused')}
+              className={`px-3 py-2 text-xs font-semibold border-b-2 transition-colors whitespace-nowrap cursor-pointer ${
+                inboxTab === 'focused'
+                  ? 'border-blue-700 text-blue-700 dark:border-blue-400 dark:text-blue-400'
+                  : 'border-transparent text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
+              }`}
+            >
+              Focused{' '}
+              <span className="font-mono tabular-nums text-[11px] opacity-80">
+                ({focusedInboxCounts.focused})
+              </span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={inboxTab === 'other'}
+              onClick={() => setInboxTab('other')}
+              className={`px-3 py-2 text-xs font-semibold border-b-2 transition-colors whitespace-nowrap cursor-pointer ${
+                inboxTab === 'other'
+                  ? 'border-blue-700 text-blue-700 dark:border-blue-400 dark:text-blue-400'
+                  : 'border-transparent text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
+              }`}
+            >
+              Other{' '}
+              <span className="font-mono tabular-nums text-[11px] opacity-80">
+                ({focusedInboxCounts.other})
+              </span>
+            </button>
+          </div>
+        )}
+
         {/* Full-Text Fuzzy Search Bar & Filter Dropdown in Search Results Pane */}
         <div className="p-3 border-b border-slate-200 dark:border-slate-800 space-y-2 relative">
           <div className="flex items-center gap-1.5">
@@ -2410,6 +2562,22 @@ export function MailView({
                     priorityAssessment.matchedKeywords.length > 0)
               );
 
+              const latestSenderEmail = latest.from.email.toLowerCase();
+              const latestSenderDomain = latestSenderEmail.split('@')[1] ?? '';
+              const isBlockedSender = mailSettings.junk.blockedSenders.some((entry) => {
+                const normalized = entry.trim().toLowerCase();
+                return (
+                  normalized === latestSenderEmail ||
+                  (latestSenderDomain && normalized === latestSenderDomain)
+                );
+              });
+              const rowPaddingClass =
+                mailSettings.density === 'compact'
+                  ? 'py-1.5'
+                  : mailSettings.density === 'cozy'
+                    ? 'py-2'
+                    : 'py-3';
+
               return (
                 <div
                   key={thread.id}
@@ -2419,9 +2587,7 @@ export function MailView({
                   }}
                   onMouseEnter={(e) => scheduleOpenQuickView(thread.id, e.currentTarget)}
                   onMouseLeave={scheduleCloseQuickView}
-                  className={`group flex items-start gap-2.5 px-3.5 ${
-                    mailSettings.density === 'compact' ? 'py-1.5' : 'py-3'
-                  } cursor-pointer transition-colors ${
+                  className={`group flex items-start gap-2.5 px-3.5 ${rowPaddingClass} cursor-pointer transition-colors ${
                     isSelected
                       ? 'bg-blue-50/70 dark:bg-blue-950/40'
                       : 'hover:bg-slate-50 dark:hover:bg-slate-900/60'
@@ -2475,6 +2641,12 @@ export function MailView({
                     </button>
                   </div>
 
+                  {mailSettings.showSenderImages && (
+                    <div className="pt-0.5 shrink-0">
+                      <Avatar name={latest.from.name} src={latest.from.avatar} size="xs" />
+                    </div>
+                  )}
+
                   <div className="flex-1 min-w-0">
                     <div className="flex items-baseline justify-between gap-2">
                       <span
@@ -2494,6 +2666,12 @@ export function MailView({
                           <AlertTriangle
                             className="w-3 h-3 text-red-600 dark:text-red-400 shrink-0"
                             aria-label="High importance"
+                          />
+                        )}
+                        {isBlockedSender && (
+                          <Ban
+                            className="w-3 h-3 text-rose-600 dark:text-rose-400 shrink-0"
+                            aria-label="Blocked sender"
                           />
                         )}
                         <span className="truncate">
@@ -3644,7 +3822,15 @@ export function MailView({
                           </div>
                         </div>
                       ) : (
-                        <div className="mt-4 ml-0 sm:ml-12 space-y-3 text-sm leading-relaxed text-slate-800 dark:text-slate-200 max-w-[70ch]">
+                        <div
+                          className={`mt-4 ml-0 sm:ml-12 space-y-3 leading-relaxed text-slate-800 dark:text-slate-200 max-w-[70ch] ${
+                            mailSettings.textSize === 'small'
+                              ? 'text-xs'
+                              : mailSettings.textSize === 'large'
+                                ? 'text-base'
+                                : 'text-sm'
+                          }`}
+                        >
                           {msg.bodyParagraphs.map((para, idx) => (
                             <p key={idx} className="whitespace-pre-line">
                               {para}
