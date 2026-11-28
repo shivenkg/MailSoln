@@ -1,4 +1,5 @@
 import { EmailThread, QuickCategoryResult } from '../types';
+import { getAuthToken } from './authClient';
 
 const suggestionCache = new Map<string, QuickCategoryResult>();
 
@@ -27,11 +28,17 @@ export async function fetchQuickCategorySuggestions(
   }
 
   const primaryMsg = thread.messages[0] ?? thread.messages[thread.messages.length - 1];
+  const token = getAuthToken();
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+  };
+  if (token) {
+    headers.Authorization = `Bearer ${token}`;
+  }
+
   const response = await fetch('/api/ai/quick-category', {
     method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-    },
+    headers,
     signal: options?.signal,
     body: JSON.stringify({
       subject: thread.subject,

@@ -335,7 +335,7 @@ export function MobileDevicesPanel({
                           {selectedDevice.wipeRequestedAt}
                         </span>
                         . The command will execute automatically the next time this client contacts
-                        Meridian Mail. Active sync tokens are already suspended.
+                        AlphaNova Mail. Active sync tokens are already suspended.
                       </p>
                     </div>
                   </div>
@@ -506,7 +506,7 @@ export function MobileDevicesPanel({
                         <p className="text-red-800 dark:text-red-300/90 leading-relaxed">
                           {selectedDevice.supportsFullDeviceWipe
                             ? 'Select the ActiveSync EAS RemoteWipe scope. Sync access is suspended immediately and the wipe executes on the next check-in.'
-                            : 'For IMAP/CalDAV clients, Meridian revokes OAuth tokens immediately and dispatches a managed account-container purge instruction on next check-in.'}
+                            : 'For IMAP/CalDAV clients, AlphaNova revokes OAuth tokens immediately and dispatches a managed account-container purge instruction on next check-in.'}
                         </p>
                       </div>
 
@@ -521,7 +521,7 @@ export function MobileDevicesPanel({
                           />
                           <span>
                             <span className="font-semibold">Account Data Only</span> — Erase
-                            Meridian Mail, calendars, contacts, and cached attachments while keeping
+                            AlphaNova Mail, calendars, contacts, and cached attachments while keeping
                             personal device files intact.
                           </span>
                         </label>

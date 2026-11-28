@@ -2379,7 +2379,7 @@ export function AdminConsoleView({
             </div>
             <div className="p-5 space-y-3">
               <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
-                Meridian automatically generates 2048-bit RSA DKIM keys in KMS alongside MX, SPF,
+                AlphaNova automatically generates 2048-bit RSA DKIM keys in KMS alongside MX, SPF,
                 DMARC, and MTA-STS records for DNS verification.
               </p>
               <div>

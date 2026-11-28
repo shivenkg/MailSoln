@@ -244,7 +244,7 @@ export function MailboxAnalyticsSection({
     const url = URL.createObjectURL(blob);
     const anchor = document.createElement('a');
     anchor.href = url;
-    anchor.download = `meridian-analytics-${tenant.slug}-${volumeRange}d.csv`;
+    anchor.download = `alphanova-analytics-${tenant.slug}-${volumeRange}d.csv`;
     document.body.appendChild(anchor);
     anchor.click();
     document.body.removeChild(anchor);

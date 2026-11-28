@@ -8,9 +8,12 @@ import {
   FileCode2,
   Italic,
   Link2,
+  LogOut,
+  Maximize2,
   Minus,
   Monitor,
   Moon,
+  Palette,
   Plus,
   RefreshCw,
   ShieldCheck,
@@ -22,6 +25,7 @@ import {
   X,
 } from 'lucide-react';
 import {
+  AuthenticatedMailboxUser,
   AutoArchiveRule,
   AutoArchiveSourceFolder,
   DeviceWipeScope,
@@ -33,11 +37,14 @@ import {
   MailSyncState,
   MobileDevice,
   ThemeMode,
+  UserMailSettings,
 } from '../types';
 import { CURRENT_USER } from '../data/seedData';
 import { Avatar } from './Avatar';
 import { MobileDevicesPanel } from './MobileDevicesPanel';
 import { MailboxExportPanel } from './MailboxExportPanel';
+import { MailSettingsPanel } from './MailSettingsPanel';
+import { useAdaptiveWindowSize } from '../hooks/useAdaptiveWindowSize';
 import { SafeHtmlSignature, htmlToPlainText } from '../utils/safeHtmlSignature';
 import {
   countMatchingThreadsForRule,
@@ -45,9 +52,14 @@ import {
 } from '../utils/autoArchiveEngine';
 
 interface ProfileSettingsModalProps {
-  initialTab: 'profile' | 'signatures' | 'autoArchive' | 'devices' | 'export';
+  currentUser?: AuthenticatedMailboxUser;
+  onLogout?: () => void;
+  initialTab: 'profile' | 'mail' | 'signatures' | 'autoArchive' | 'devices' | 'export';
   themeMode: ThemeMode;
   onChangeThemeMode: (mode: ThemeMode) => void;
+  mailSettings: UserMailSettings;
+  onUpdateMailSettings: (patch: Partial<UserMailSettings>) => void;
+  onResetMailSettings: () => void;
   signatures: EmailSignature[];
   threads: EmailThread[];
   labels: string[];
@@ -100,9 +112,14 @@ const SIGNATURE_STARTER_PRESETS: Array<{ label: string; html: string }> = [
 const AGE_PRESET_DAYS = [7, 14, 30, 60, 90];
 
 export function ProfileSettingsModal({
+  currentUser,
+  onLogout,
   initialTab,
   themeMode,
   onChangeThemeMode,
+  mailSettings,
+  onUpdateMailSettings,
+  onResetMailSettings,
   signatures,
   threads,
   labels,
@@ -131,8 +148,12 @@ export function ProfileSettingsModal({
   onClose,
 }: ProfileSettingsModalProps) {
   const [activeTab, setActiveTab] = useState<
-    'profile' | 'signatures' | 'autoArchive' | 'devices' | 'export'
+    'profile' | 'mail' | 'signatures' | 'autoArchive' | 'devices' | 'export'
   >(initialTab);
+  const [isMinimized, setIsMinimized] = useState(false);
+  const { viewport, getMinimizedFloatingWidth } = useAdaptiveWindowSize();
+  const minimizedWidth = getMinimizedFloatingWidth();
+  const restoredMaxHeight = Math.max(480, Math.round(viewport.height * 0.88));
   const [selectedId, setSelectedId] = useState<string | 'new'>(
     signatures[0]?.id ?? 'new'
   );
@@ -185,9 +206,17 @@ export function ProfileSettingsModal({
 
   const htmlInputRef = useRef<HTMLTextAreaElement | null>(null);
 
+  const activeUser = currentUser ?? {
+    ...CURRENT_USER,
+    tenantId: 'ten-acme',
+    role: 'Super Admin' as const,
+    authMethod: 'Password' as const,
+    sessionStartedAt: '',
+  };
+
   const quotaPct = Math.min(
     100,
-    Math.round((CURRENT_USER.quotaUsedGb / CURRENT_USER.quotaLimitGb) * 100)
+    Math.round((activeUser.quotaUsedGb / activeUser.quotaLimitGb) * 100)
   );
 
   const selectSignature = (sig: EmailSignature) => {
@@ -432,6 +461,53 @@ export function ProfileSettingsModal({
   const activeAutoArchiveRulesCount = autoArchiveRules.filter((r) => r.enabled).length;
   const activeDevicesCount = mobileDevices.filter((d) => d.status === 'Active').length;
 
+  if (isMinimized) {
+    return (
+      <div
+        className="fixed bottom-3 right-3 sm:bottom-5 sm:right-5 z-50 pointer-events-auto"
+        style={{ width: minimizedWidth }}
+        role="dialog"
+        aria-modal="false"
+        aria-label="User Profile Settings (minimized)"
+      >
+        <div className="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-xl px-3.5 py-2.5 flex items-center justify-between gap-2.5">
+          <button
+            type="button"
+            onClick={() => setIsMinimized(false)}
+            className="min-w-0 flex-1 text-left cursor-pointer"
+            title="Restore Profile & Mail Settings"
+          >
+            <div className="text-xs font-semibold text-slate-950 dark:text-white truncate">
+              Mail &amp; Profile Settings
+            </div>
+            <div className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400 truncate mt-0.5">
+              Pane: {mailSettings.readingPanePosition} · Accent: {mailSettings.accentColor}
+            </div>
+          </button>
+          <div className="flex items-center gap-1 shrink-0">
+            <button
+              type="button"
+              onClick={() => setIsMinimized(false)}
+              className="p-1.5 rounded text-slate-500 hover:text-slate-900 hover:bg-slate-100 dark:text-slate-400 dark:hover:text-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+              title="Restore settings window"
+              aria-label="Restore settings window"
+            >
+              <Maximize2 className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={onClose}
+              className="p-1.5 rounded text-slate-500 hover:text-slate-900 hover:bg-slate-100 dark:text-slate-400 dark:hover:text-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+              aria-label="Close profile settings"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/45 p-3 sm:p-6"
@@ -439,25 +515,39 @@ export function ProfileSettingsModal({
       aria-modal="true"
       aria-label="User Profile Settings"
     >
-      <div className="w-full max-w-4xl max-h-[88vh] flex flex-col rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-xl overflow-hidden">
+      <div
+        className="w-full max-w-4xl flex flex-col rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-xl overflow-hidden transition-[width,height] duration-150"
+        style={{ maxHeight: restoredMaxHeight }}
+      >
         {/* Modal Header */}
         <div className="flex items-center justify-between gap-4 px-5 py-4 border-b border-slate-200 dark:border-slate-800 shrink-0">
           <div>
             <h2 className="text-base font-semibold text-slate-950 dark:text-white">
-              User Profile Settings
+              User Profile &amp; Mail Settings
             </h2>
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-              Account identity, signatures, automated archiving, and connected mobile clients
+              Reading pane, accent colors, mailbox preferences, signatures, auto-archive, and devices
             </p>
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            className="p-1.5 rounded text-slate-400 hover:text-slate-700 hover:bg-slate-100 dark:hover:text-slate-200 dark:hover:bg-slate-800 transition-colors cursor-pointer"
-            aria-label="Close profile settings"
-          >
-            <X className="w-4 h-4" />
-          </button>
+          <div className="flex items-center gap-1 shrink-0">
+            <button
+              type="button"
+              onClick={() => setIsMinimized(true)}
+              className="p-1.5 rounded text-slate-400 hover:text-slate-700 hover:bg-slate-100 dark:hover:text-slate-200 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+              title="Minimize settings to screen-fitted dock to preview live mailbox changes"
+              aria-label="Minimize profile settings"
+            >
+              <Minus className="w-4 h-4" />
+            </button>
+            <button
+              type="button"
+              onClick={onClose}
+              className="p-1.5 rounded text-slate-400 hover:text-slate-700 hover:bg-slate-100 dark:hover:text-slate-200 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+              aria-label="Close profile settings"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
         </div>
 
         {/* Section Tabs */}
@@ -473,6 +563,18 @@ export function ProfileSettingsModal({
           >
             <User className="w-3.5 h-3.5" />
             Profile &amp; Preferences
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('mail')}
+            className={`pb-2.5 inline-flex items-center gap-2 font-medium border-b-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              activeTab === 'mail'
+                ? 'border-blue-700 text-blue-700 dark:border-blue-400 dark:text-blue-400'
+                : 'border-transparent text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
+            }`}
+          >
+            <Palette className="w-3.5 h-3.5" />
+            Mail &amp; Display
           </button>
           <button
             type="button"
@@ -543,22 +645,37 @@ export function ProfileSettingsModal({
           <div className="flex-1 overflow-y-auto p-5 space-y-6">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-5 border-b border-slate-200 dark:border-slate-800">
               <div className="flex items-center gap-4">
-                <Avatar name={CURRENT_USER.name} src={CURRENT_USER.avatar} size="lg" />
+                <Avatar name={activeUser.name} src={activeUser.avatar} size="lg" />
                 <div>
                   <div className="text-base font-semibold text-slate-950 dark:text-white">
-                    {CURRENT_USER.name}
+                    {activeUser.name}
                   </div>
                   <div className="text-xs font-mono text-slate-600 dark:text-slate-300 mt-0.5">
-                    {CURRENT_USER.email}
+                    {activeUser.email}
                   </div>
                   <div className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-                    {CURRENT_USER.title} · {CURRENT_USER.department}
+                    {activeUser.title} · {activeUser.department}
                   </div>
                 </div>
               </div>
-              <div className="text-xs text-emerald-700 dark:text-emerald-400 inline-flex items-center gap-1.5 font-medium">
-                <ShieldCheck className="w-4 h-4 shrink-0" />
-                OIDC Passkey Active · Super Admin
+              <div className="flex flex-wrap items-center gap-3">
+                <div className="text-xs text-emerald-700 dark:text-emerald-400 inline-flex items-center gap-1.5 font-medium">
+                  <ShieldCheck className="w-4 h-4 shrink-0" />
+                  Signed In · {activeUser.role}
+                </div>
+                {onLogout && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onClose();
+                      onLogout();
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border border-rose-200 dark:border-rose-900/70 bg-rose-50/70 dark:bg-rose-950/30 hover:bg-rose-100 dark:hover:bg-rose-950/60 text-xs font-medium text-rose-700 dark:text-rose-300 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    <LogOut className="w-3.5 h-3.5" />
+                    Sign Out
+                  </button>
+                )}
               </div>
             </div>
 
@@ -572,13 +689,13 @@ export function ProfileSettingsModal({
                   <div className="flex items-center justify-between gap-2">
                     <dt className="text-slate-500 dark:text-slate-400">Organization</dt>
                     <dd className="font-medium text-slate-900 dark:text-slate-100">
-                      {CURRENT_USER.tenantName}
+                      {activeUser.tenantName}
                     </dd>
                   </div>
                   <div className="flex items-center justify-between gap-2">
                     <dt className="text-slate-500 dark:text-slate-400">Primary SMTP</dt>
                     <dd className="font-mono text-slate-900 dark:text-slate-100">
-                      {CURRENT_USER.email}
+                      {activeUser.email}
                     </dd>
                   </div>
                   <div className="flex items-center justify-between gap-2">
@@ -592,7 +709,7 @@ export function ProfileSettingsModal({
                   <div className="flex items-center justify-between text-xs mb-1.5">
                     <span className="text-slate-500 dark:text-slate-400">Quota Allocated</span>
                     <span className="font-mono tabular-nums text-slate-700 dark:text-slate-300">
-                      {CURRENT_USER.quotaUsedGb.toFixed(1)} / {CURRENT_USER.quotaLimitGb} GB (
+                      {activeUser.quotaUsedGb.toFixed(1)} / {activeUser.quotaLimitGb} GB (
                       {quotaPct}%)
                     </span>
                   </div>
@@ -1429,9 +1546,21 @@ export function ProfileSettingsModal({
           />
         )}
 
+        {/* Tab 1b: Mail & Display Settings */}
+        {activeTab === 'mail' && (
+          <MailSettingsPanel
+            settings={mailSettings}
+            themeMode={themeMode}
+            onChangeThemeMode={onChangeThemeMode}
+            onUpdateSettings={onUpdateMailSettings}
+            onResetSettings={onResetMailSettings}
+          />
+        )}
+
         {/* Tab 5: Export Mailbox Archive */}
         {activeTab === 'export' && (
           <MailboxExportPanel
+            userEmail={activeUser.email}
             threads={threads}
             exportJobs={exportJobs}
             onStartExport={onStartMailboxExport}

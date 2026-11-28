@@ -70,7 +70,7 @@ export function maskClientSecretInput(rawSecret: string): string {
 
 export function buildTenantRedirectUri(tenantSlug: string): string {
   const safeSlug = tenantSlug.replace(/[^a-z0-9-]/gi, '').toLowerCase() || 'tenant';
-  return `https://auth.meridian-mail.net/oauth2/callback/${safeSlug}`;
+  return `https://auth.alphanova-mail.net/oauth2/callback/${safeSlug}`;
 }
 
 export interface VendorPresetTemplate {
@@ -151,7 +151,7 @@ export const VENDOR_PRESETS: Record<AuthProviderVendor, VendorPresetTemplate> = 
     userInfoUrl: 'https://tenant.us.auth0.com/userinfo',
     scopes: ['openid', 'profile', 'email'],
     emailClaim: 'email',
-    groupsClaim: 'https://meridian.io/groups',
+    groupsClaim: 'https://alphanova.io/groups',
   },
   'Custom OIDC': {
     vendor: 'Custom OIDC',

@@ -1,5 +1,33 @@
 export type ThemeMode = 'light' | 'dark' | 'system';
 
+export type ReadingPanePosition = 'right' | 'bottom' | 'off';
+
+export type AccentColorId =
+  | 'blue'
+  | 'indigo'
+  | 'emerald'
+  | 'teal'
+  | 'amber'
+  | 'rose'
+  | 'slate';
+
+export type MailDensity = 'comfortable' | 'compact';
+
+export type AutoMarkReadMode = 'immediate' | 'after_2s' | 'manual';
+
+export interface UserMailSettings {
+  readingPanePosition: ReadingPanePosition;
+  accentColor: AccentColorId;
+  density: MailDensity;
+  showSnippets: boolean;
+  showQuickViewHover: boolean;
+  newestMessagesFirst: boolean;
+  autoMarkReadMode: AutoMarkReadMode;
+  defaultReplyMode: 'reply' | 'replyAll';
+  undoSendSeconds: 0 | 5 | 10 | 20;
+  autoIncludeSignature: boolean;
+}
+
 export type WorkspaceSection =
   | 'mail'
   | 'calendar'
@@ -70,6 +98,14 @@ export interface MessageReadReceipt {
   recipients: RecipientReadReceipt[];
 }
 
+export interface MessageRecallRecord {
+  recalledAt: string;
+  displayRecalledTime: string;
+  auditLogId: string;
+  retractedFrom: string[];
+  finalizedInLogs: true;
+}
+
 export interface EmailMessage {
   id: string;
   from: EmailParticipant;
@@ -83,6 +119,7 @@ export interface EmailMessage {
   auth: AuthVerification;
   readReceiptRequested?: boolean;
   readReceipt?: MessageReadReceipt;
+  recallRecord?: MessageRecallRecord;
 }
 
 export interface EmailThread {
@@ -92,8 +129,12 @@ export interface EmailThread {
   labels: string[];
   isUnread: boolean;
   isStarred: boolean;
+  isPinned?: boolean;
   isFlagged?: boolean;
+  importance?: 'high' | 'normal';
   isEncrypted?: boolean;
+  isMuted?: boolean;
+  mutedAt?: string;
   scheduledFor?: string;
   archivedByRuleName?: string;
   archivedAt?: string;
@@ -646,3 +687,35 @@ export interface ComposeDraft {
   replyToThreadId?: string;
   requestReadReceipt?: boolean;
 }
+
+export interface AuthenticatedMailboxUser {
+  name: string;
+  email: string;
+  title: string;
+  department: string;
+  tenantId: string;
+  tenantName: string;
+  role: 'Super Admin' | 'Tenant Admin' | 'Member';
+  avatar?: string;
+  quotaUsedGb: number;
+  quotaLimitGb: number;
+  authMethod: 'Password' | 'Workspace Setup' | 'Registered Account';
+  sessionStartedAt: string;
+}
+
+export interface DirectoryAccountPreview {
+  name: string;
+  email: string;
+  title: string;
+  department: string;
+  tenantName: string;
+  role: 'Super Admin' | 'Tenant Admin' | 'Member';
+  avatar?: string;
+}
+
+export interface AuthStatusResponse {
+  requiresInitialSetup: boolean;
+  envPasscodeConfigured: boolean;
+  directoryAccounts: DirectoryAccountPreview[];
+}
+

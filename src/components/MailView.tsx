@@ -37,10 +37,22 @@ import {
   FolderTree,
   Loader2,
   AlertCircle,
+  Pin,
+  PinOff,
+  Mail,
+  FolderInput,
+  ArrowUpDown,
+  AlertTriangle,
+  VolumeX,
+  Volume2,
+  RotateCcw,
+  FileCheck2,
+  Palette,
 } from 'lucide-react';
 import {
   AutoArchiveRule,
   ComposeDraft,
+  EmailParticipant,
   EmailSignature,
   EmailTemplate,
   EmailTemplateCategory,
@@ -51,10 +63,13 @@ import {
   MessageReadReceipt,
   QuickCategoryResult,
   SearchIndexState,
+  SecurityPolicy,
   SmartFolder,
   SmartFolderCondition,
   SmartFolderField,
+  AuthenticatedMailboxUser,
   SmartFolderOperator,
+  UserMailSettings,
 } from '../types';
 import { Avatar } from './Avatar';
 import { CURRENT_USER } from '../data/seedData';
@@ -66,6 +81,12 @@ import {
   fetchQuickCategorySuggestions,
   getCachedQuickCategory,
 } from '../utils/quickCategoryClient';
+import { getAggregateReceiptState } from '../utils/readReceiptService';
+import {
+  getActivePolicyKeywordsList,
+  groupThreadsBySmartPriority,
+  type ThreadPriorityAssessment,
+} from '../utils/smartSort';
 
 const TEMPLATE_CATEGORIES: EmailTemplateCategory[] = [
   'Operations',
@@ -76,7 +97,10 @@ const TEMPLATE_CATEGORIES: EmailTemplateCategory[] = [
 ];
 
 interface MailViewProps {
+  currentUser?: AuthenticatedMailboxUser;
   threads: EmailThread[];
+  mailSettings: UserMailSettings;
+  onOpenMailSettings: () => void;
   searchIndex: SearchIndexState;
   customFolders: string[];
   smartFolders: SmartFolder[];
@@ -88,6 +112,7 @@ interface MailViewProps {
   templates: EmailTemplate[];
   readReceipts: Record<string, MessageReadReceipt>;
   syncingReceipts?: boolean;
+  securityPolicies: SecurityPolicy[];
   activeFolder: FolderId;
   activeLabel: string | null;
   activeSmartFolderId: string | null;
@@ -97,8 +122,16 @@ interface MailViewProps {
   onSelectSmartFolder: (smartFolderId: string | null) => void;
   onSelectThread: (threadId: string | null) => void;
   onToggleStar: (threadId: string) => void;
+  onTogglePin: (threadId: string) => void;
   onToggleFlag: (threadId: string) => void;
+  onToggleHighImportance: (threadId: string) => void;
+  onToggleMuteThread: (threadId: string) => void;
+  onSimulateIncomingReply: (threadId: string) => void;
+  onRecallMessage: (threadId: string, messageId: string) => void;
   onToggleRead: (threadId: string, unread?: boolean) => void;
+  onBulkMarkRead: (threadIds: string[], unread: boolean) => void;
+  onBulkPinThreads: (threadIds: string[], pinned: boolean) => void;
+  onBulkStarThreads: (threadIds: string[], starred: boolean) => void;
   onMoveThreads: (threadIds: string[], targetFolder: FolderId) => void;
   onDeleteThreads: (threadIds: string[]) => void;
   onAddCustomFolder: (name: string) => void;
@@ -127,6 +160,10 @@ interface MailViewProps {
   onRebuildSearchIndex: () => void;
   onSyncReadReceipts: (messageId?: string) => void;
   onSimulateRecipientRead: (messageId: string, recipientEmail?: string) => void;
+  onCycleReadReceiptStatus: (
+    messageId: string,
+    fallbackRecipients?: EmailParticipant[]
+  ) => void;
   onQuickCategorizeThread: (threadId: string, folderName: string) => void;
   onNotify: (message: string) => void;
 }
@@ -165,7 +202,10 @@ function formatBytes(bytes: number): string {
 }
 
 export function MailView({
+  currentUser,
   threads,
+  mailSettings,
+  onOpenMailSettings,
   searchIndex,
   customFolders,
   smartFolders,
@@ -177,6 +217,7 @@ export function MailView({
   templates,
   readReceipts,
   syncingReceipts = false,
+  securityPolicies,
   activeFolder,
   activeLabel,
   activeSmartFolderId,
@@ -186,8 +227,16 @@ export function MailView({
   onSelectSmartFolder,
   onSelectThread,
   onToggleStar,
+  onTogglePin,
   onToggleFlag,
+  onToggleHighImportance,
+  onToggleMuteThread,
+  onSimulateIncomingReply,
+  onRecallMessage,
   onToggleRead,
+  onBulkMarkRead,
+  onBulkPinThreads,
+  onBulkStarThreads,
   onMoveThreads,
   onDeleteThreads,
   onAddCustomFolder,
@@ -210,6 +259,7 @@ export function MailView({
   onRebuildSearchIndex,
   onSyncReadReceipts,
   onSimulateRecipientRead,
+  onCycleReadReceiptStatus,
   onQuickCategorizeThread,
   onNotify,
 }: MailViewProps) {
@@ -227,12 +277,18 @@ export function MailView({
   const [searchDateEnd, setSearchDateEnd] = useState('');
   const [searchSenderFilter, setSearchSenderFilter] = useState('all');
   const [filterMode, setFilterMode] = useState<MailFilter>('all');
+  const [smartSortEnabled, setSmartSortEnabled] = useState(false);
+  const [showSmartSortKeywords, setShowSmartSortKeywords] = useState(false);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const [checkedIds, setCheckedIds] = useState<string[]>([]);
+  const [showBulkMenu, setShowBulkMenu] = useState(false);
+  const [showBulkMoveFolders, setShowBulkMoveFolders] = useState(false);
+  const bulkMenuRef = useRef<HTMLDivElement | null>(null);
   const [creatingFolder, setCreatingFolder] = useState(false);
   const [newFolderName, setNewFolderName] = useState('');
   const [expandedAuthId, setExpandedAuthId] = useState<string | null>(null);
   const [expandedReceiptId, setExpandedReceiptId] = useState<string | null>(null);
+  const [recallPanelMessageId, setRecallPanelMessageId] = useState<string | null>(null);
   const [replyMode, setReplyMode] = useState<'reply' | 'replyAll' | 'forward' | null>(null);
   const [replyText, setReplyText] = useState('');
   const [forwardTo, setForwardTo] = useState('');
@@ -250,6 +306,15 @@ export function MailView({
   const [quickCatError, setQuickCatError] = useState<string | null>(null);
   const [quickCatDismissedForId, setQuickCatDismissedForId] = useState<string | null>(null);
   const quickCatAbortRef = useRef<AbortController | null>(null);
+
+  // Quick-View Hover Preview state
+  const [quickView, setQuickView] = useState<{
+    threadId: string;
+    top: number;
+    left: number;
+  } | null>(null);
+  const quickViewOpenTimerRef = useRef<number | null>(null);
+  const quickViewCloseTimerRef = useRef<number | null>(null);
 
   // Templates Module State
   const [templateSearch, setTemplateSearch] = useState('');
@@ -404,7 +469,7 @@ export function MailView({
       spam: 0,
     };
     for (const t of threads) {
-      if (t.folder === 'inbox' && t.isUnread) map.inbox += 1;
+      if (t.folder === 'inbox' && t.isUnread && !t.isMuted) map.inbox += 1;
       if (t.isStarred && t.folder !== 'trash') map.starred += 1;
       if (t.folder === 'scheduled') map.scheduled += 1;
       if (t.folder === 'drafts') map.drafts += 1;
@@ -502,7 +567,7 @@ export function MailView({
         (a, b) => (searchMatches[b.id]?.score ?? 0) - (searchMatches[a.id]?.score ?? 0)
       );
     }
-    return matched;
+    return [...matched].sort((a, b) => Number(Boolean(b.isPinned)) - Number(Boolean(a.isPinned)));
   }, [
     threads,
     activeFolder,
@@ -521,6 +586,24 @@ export function MailView({
     searchMatches,
   ]);
 
+  const enabledSecurityPoliciesCount = useMemo(
+    () => securityPolicies.filter((p) => p.enabled).length,
+    [securityPolicies]
+  );
+
+  const activePolicyKeywords = useMemo(
+    () => getActivePolicyKeywordsList(securityPolicies),
+    [securityPolicies]
+  );
+
+  const smartSortGroups = useMemo(
+    () =>
+      smartSortEnabled && !hasActiveSearch
+        ? groupThreadsBySmartPriority(filteredThreads, securityPolicies)
+        : [],
+    [smartSortEnabled, hasActiveSearch, filteredThreads, securityPolicies]
+  );
+
   const selectedThread = useMemo(
     () => threads.find((t) => t.id === selectedThreadId) ?? null,
     [threads, selectedThreadId]
@@ -536,9 +619,10 @@ export function MailView({
     ) {
       return false;
     }
+    const activeEmail = (currentUser?.email ?? CURRENT_USER.email).toLowerCase();
     const firstSender = selectedThread.messages[0]?.from.email.toLowerCase();
-    return Boolean(firstSender && firstSender !== CURRENT_USER.email.toLowerCase());
-  }, [selectedThread]);
+    return Boolean(firstSender && firstSender !== activeEmail);
+  }, [selectedThread, currentUser]);
 
   // Sync cached Quick Category suggestions when switching selected threads
   useEffect(() => {
@@ -546,6 +630,7 @@ export function MailView({
     quickCatAbortRef.current = null;
     setQuickCatLoading(false);
     setQuickCatError(null);
+    setRecallPanelMessageId(null);
 
     if (!selectedThreadId) {
       setQuickCatResult(null);
@@ -597,16 +682,168 @@ export function MailView({
     }
   };
 
+  useEffect(() => {
+    setCheckedIds([]);
+    setShowBulkMenu(false);
+    setShowBulkMoveFolders(false);
+    setQuickView(null);
+  }, [activeFolder, activeLabel, activeSmartFolderId, activeMailMode]);
+
+  const clearQuickViewTimers = () => {
+    if (quickViewOpenTimerRef.current !== null) {
+      window.clearTimeout(quickViewOpenTimerRef.current);
+      quickViewOpenTimerRef.current = null;
+    }
+    if (quickViewCloseTimerRef.current !== null) {
+      window.clearTimeout(quickViewCloseTimerRef.current);
+      quickViewCloseTimerRef.current = null;
+    }
+  };
+
+  const dismissQuickViewNow = () => {
+    clearQuickViewTimers();
+    setQuickView(null);
+  };
+
+  const scheduleOpenQuickView = (threadId: string, rowEl: HTMLElement) => {
+    if (!mailSettings.showQuickViewHover) return;
+    if (typeof window === 'undefined' || window.innerWidth < 768) return;
+    clearQuickViewTimers();
+
+    const rect = rowEl.getBoundingClientRect();
+    const popupWidth = 360;
+    const estimatedHeight = 276;
+    const spaceRight = window.innerWidth - rect.right;
+    const left =
+      spaceRight >= popupWidth + 24
+        ? rect.right + 10
+        : Math.max(12, Math.min(rect.left - popupWidth - 10, window.innerWidth - popupWidth - 16));
+    const top = Math.min(
+      Math.max(rect.top - 8, 64),
+      Math.max(64, window.innerHeight - estimatedHeight - 16)
+    );
+
+    const delayMs = quickView ? 40 : 240;
+    quickViewOpenTimerRef.current = window.setTimeout(() => {
+      setQuickView({ threadId, top, left });
+      quickViewOpenTimerRef.current = null;
+    }, delayMs);
+  };
+
+  const scheduleCloseQuickView = () => {
+    if (quickViewOpenTimerRef.current !== null) {
+      window.clearTimeout(quickViewOpenTimerRef.current);
+      quickViewOpenTimerRef.current = null;
+    }
+    if (quickViewCloseTimerRef.current !== null) {
+      window.clearTimeout(quickViewCloseTimerRef.current);
+    }
+    quickViewCloseTimerRef.current = window.setTimeout(() => {
+      setQuickView(null);
+      quickViewCloseTimerRef.current = null;
+    }, 140);
+  };
+
+  const cancelCloseQuickView = () => {
+    if (quickViewCloseTimerRef.current !== null) {
+      window.clearTimeout(quickViewCloseTimerRef.current);
+      quickViewCloseTimerRef.current = null;
+    }
+  };
+
+  useEffect(() => {
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        dismissQuickViewNow();
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => {
+      window.removeEventListener('keydown', handleKeyDown);
+      clearQuickViewTimers();
+    };
+  }, []);
+
+  const quickViewThread = useMemo(
+    () => (quickView ? threads.find((t) => t.id === quickView.threadId) ?? null : null),
+    [quickView, threads]
+  );
+
+  useEffect(() => {
+    if (!showBulkMenu) return;
+    const handleOutsideClick = (event: MouseEvent) => {
+      if (bulkMenuRef.current && !bulkMenuRef.current.contains(event.target as Node)) {
+        setShowBulkMenu(false);
+        setShowBulkMoveFolders(false);
+      }
+    };
+    document.addEventListener('mousedown', handleOutsideClick);
+    return () => document.removeEventListener('mousedown', handleOutsideClick);
+  }, [showBulkMenu]);
+
   const toggleCheck = (id: string) => {
     setCheckedIds((prev) =>
       prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]
     );
   };
 
-  const handleBulkAction = (action: 'read' | 'archive' | 'spam' | 'trash') => {
+  const visibleThreadIds = useMemo(() => filteredThreads.map((t) => t.id), [filteredThreads]);
+  const selectedThreadsList = useMemo(
+    () => threads.filter((t) => checkedIds.includes(t.id)),
+    [threads, checkedIds]
+  );
+  const allVisibleSelected =
+    visibleThreadIds.length > 0 && visibleThreadIds.every((id) => checkedIds.includes(id));
+  const someVisibleSelected =
+    !allVisibleSelected && visibleThreadIds.some((id) => checkedIds.includes(id));
+
+  const allSelectedPinned =
+    selectedThreadsList.length > 0 && selectedThreadsList.every((t) => Boolean(t.isPinned));
+  const anySelectedPinned = selectedThreadsList.some((t) => Boolean(t.isPinned));
+  const allSelectedStarred =
+    selectedThreadsList.length > 0 && selectedThreadsList.every((t) => t.isStarred);
+
+  const handleToggleSelectAllVisible = () => {
+    if (allVisibleSelected) {
+      setCheckedIds([]);
+      setShowBulkMenu(false);
+      setShowBulkMoveFolders(false);
+    } else {
+      setCheckedIds(visibleThreadIds);
+    }
+  };
+
+  const closeBulkMenuAndClear = () => {
+    setShowBulkMenu(false);
+    setShowBulkMoveFolders(false);
+    setCheckedIds([]);
+  };
+
+  const handleBulkAction = (
+    action:
+      | 'read'
+      | 'unread'
+      | 'pin'
+      | 'unpin'
+      | 'star'
+      | 'unstar'
+      | 'archive'
+      | 'spam'
+      | 'trash'
+  ) => {
     if (checkedIds.length === 0) return;
     if (action === 'read') {
-      checkedIds.forEach((id) => onToggleRead(id, false));
+      onBulkMarkRead(checkedIds, false);
+    } else if (action === 'unread') {
+      onBulkMarkRead(checkedIds, true);
+    } else if (action === 'pin') {
+      onBulkPinThreads(checkedIds, true);
+    } else if (action === 'unpin') {
+      onBulkPinThreads(checkedIds, false);
+    } else if (action === 'star') {
+      onBulkStarThreads(checkedIds, true);
+    } else if (action === 'unstar') {
+      onBulkStarThreads(checkedIds, false);
     } else if (action === 'archive') {
       onMoveThreads(checkedIds, 'archive');
     } else if (action === 'spam') {
@@ -614,7 +851,13 @@ export function MailView({
     } else if (action === 'trash') {
       onDeleteThreads(checkedIds);
     }
-    setCheckedIds([]);
+    closeBulkMenuAndClear();
+  };
+
+  const handleBulkMoveToFolder = (targetFolder: FolderId) => {
+    if (checkedIds.length === 0) return;
+    onMoveThreads(checkedIds, targetFolder);
+    closeBulkMenuAndClear();
   };
 
   const handleCreateFolderSubmit = (e: React.FormEvent) => {
@@ -754,9 +997,10 @@ export function MailView({
     resetSmartFolderForm();
   };
 
+  const activeMailboxUser = currentUser ?? CURRENT_USER;
   const quotaPct = Math.min(
     100,
-    Math.round((CURRENT_USER.quotaUsedGb / CURRENT_USER.quotaLimitGb) * 100)
+    Math.round((activeMailboxUser.quotaUsedGb / activeMailboxUser.quotaLimitGb) * 100)
   );
 
   return (
@@ -767,7 +1011,7 @@ export function MailView({
           <span className="text-xs font-semibold text-slate-600 dark:text-slate-300">
             Mailbox
           </span>
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-1.5">
             <button
               type="button"
               onClick={() => {
@@ -783,8 +1027,17 @@ export function MailView({
             </button>
             <button
               type="button"
+              onClick={onOpenMailSettings}
+              className="p-1 rounded text-slate-600 hover:text-slate-900 hover:bg-slate-200/60 dark:text-slate-400 dark:hover:text-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+              title="Mail & Display settings (reading pane, colors, density)"
+              aria-label="Open mail and display settings"
+            >
+              <Palette className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
               onClick={() => setShowSettingsModal(true)}
-              className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100 transition-colors cursor-pointer"
+              className="inline-flex items-center gap-1 text-xs font-medium text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100 transition-colors cursor-pointer"
             >
               <SlidersHorizontal className="w-3.5 h-3.5" />
               Rules
@@ -1022,7 +1275,7 @@ export function MailView({
           <div className="flex items-center justify-between text-xs mb-1.5">
             <span className="text-slate-600 dark:text-slate-400 font-medium">Mailbox Quota</span>
             <span className="font-mono tabular-nums text-slate-700 dark:text-slate-300">
-              {CURRENT_USER.quotaUsedGb.toFixed(1)} / {CURRENT_USER.quotaLimitGb} GB
+              {activeMailboxUser.quotaUsedGb.toFixed(1)} / {activeMailboxUser.quotaLimitGb} GB
             </span>
           </div>
           <div className="h-1.5 w-full rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
@@ -1461,12 +1714,22 @@ export function MailView({
           </main>
         </>
       ) : (
-        <>
+        <div
+          className={`flex-1 flex min-w-0 min-h-0 overflow-hidden ${
+            mailSettings.readingPanePosition === 'bottom' ? 'flex-col' : 'flex-row'
+          }`}
+        >
           {/* Column 2: Thread List */}
           <section
             className={`${
-              selectedThread ? 'hidden md:flex' : 'flex'
-            } w-full md:w-[360px] xl:w-[400px] shrink-0 flex-col border-r border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950`}
+              mailSettings.readingPanePosition === 'bottom'
+                ? 'flex w-full h-[42%] min-h-[190px] max-h-[55%] shrink-0 border-b border-slate-200 dark:border-slate-800'
+                : mailSettings.readingPanePosition === 'off'
+                  ? `${selectedThread ? 'hidden' : 'flex'} flex-1 w-full min-w-0`
+                  : `${
+                      selectedThread ? 'hidden md:flex' : 'flex'
+                    } w-full md:w-[360px] xl:w-[400px] shrink-0 border-r border-slate-200 dark:border-slate-800`
+            } flex-col bg-white dark:bg-slate-950`}
           >
             {/* Mobile Folder Switcher */}
             <div className="flex lg:hidden items-center gap-2 px-3 py-2 border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900">
@@ -1830,63 +2093,273 @@ export function MailView({
           )}
 
           {checkedIds.length > 0 ? (
-            <div className="flex items-center justify-between gap-2 px-2 py-1 rounded bg-slate-100 dark:bg-slate-900 text-xs">
-              <span className="font-medium text-slate-700 dark:text-slate-200 tabular-nums">
-                {checkedIds.length} selected
-              </span>
-              <div className="flex items-center gap-1">
+            <div
+              ref={bulkMenuRef}
+              className="relative flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-md border border-blue-200 dark:border-blue-900/70 bg-blue-50/70 dark:bg-blue-950/40 text-xs"
+            >
+              <div className="flex items-center gap-2 min-w-0">
+                <input
+                  type="checkbox"
+                  checked={allVisibleSelected}
+                  ref={(el) => {
+                    if (el) el.indeterminate = someVisibleSelected;
+                  }}
+                  onChange={handleToggleSelectAllVisible}
+                  aria-label="Select all visible conversations"
+                  className="h-3.5 w-3.5 rounded border-slate-300 text-blue-700 focus:ring-blue-600 cursor-pointer shrink-0"
+                />
+                <span className="font-semibold text-blue-950 dark:text-blue-100 font-mono tabular-nums whitespace-nowrap">
+                  {checkedIds.length} selected
+                </span>
+              </div>
+
+              <div className="flex items-center gap-1.5 shrink-0">
                 <button
                   type="button"
-                  onClick={() => handleBulkAction('read')}
-                  className="px-2 py-1 rounded text-slate-700 hover:bg-white dark:text-slate-200 dark:hover:bg-slate-800 cursor-pointer"
+                  onClick={() => {
+                    setShowBulkMenu((prev) => !prev);
+                    setShowBulkMoveFolders(false);
+                  }}
+                  aria-expanded={showBulkMenu}
+                  aria-haspopup="menu"
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded bg-blue-700 hover:bg-blue-800 text-white text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                 >
-                  Mark Read
+                  <span>Bulk Actions</span>
+                  <ChevronDown className="w-3.5 h-3.5" />
                 </button>
                 <button
                   type="button"
-                  onClick={() => handleBulkAction('archive')}
-                  className="px-2 py-1 rounded text-slate-700 hover:bg-white dark:text-slate-200 dark:hover:bg-slate-800 cursor-pointer"
+                  onClick={closeBulkMenuAndClear}
+                  className="p-1 rounded text-slate-500 hover:text-slate-900 hover:bg-white/80 dark:text-slate-400 dark:hover:text-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                  aria-label="Clear selection"
+                  title="Clear selection"
                 >
-                  Archive
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleBulkAction('trash')}
-                  className="px-2 py-1 rounded text-red-700 hover:bg-white dark:text-red-400 dark:hover:bg-slate-800 cursor-pointer"
-                >
-                  Delete
+                  <X className="w-3.5 h-3.5" />
                 </button>
               </div>
+
+              {showBulkMenu && (
+                <div
+                  role="menu"
+                  aria-label="Bulk actions for selected conversations"
+                  className="absolute right-0 top-full mt-1.5 w-60 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-lg py-1.5 z-30 text-xs"
+                >
+                  <div className="px-3 py-1 text-[11px] font-medium text-slate-400 dark:text-slate-500">
+                    Read Status
+                  </div>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => handleBulkAction('read')}
+                    className="w-full flex items-center gap-2.5 px-3 py-1.5 text-left text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                  >
+                    <MailOpen className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                    <span>Mark as Read</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => handleBulkAction('unread')}
+                    className="w-full flex items-center gap-2.5 px-3 py-1.5 text-left text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                  >
+                    <Mail className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                    <span>Mark as Unread</span>
+                  </button>
+
+                  <div className="my-1 border-t border-slate-100 dark:border-slate-800" />
+                  <div className="px-3 py-1 text-[11px] font-medium text-slate-400 dark:text-slate-500">
+                    Organize
+                  </div>
+                  {!allSelectedPinned && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => handleBulkAction('pin')}
+                      className="w-full flex items-center gap-2.5 px-3 py-1.5 text-left text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                    >
+                      <Pin className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400 shrink-0" />
+                      <span>Pin to Top</span>
+                    </button>
+                  )}
+                  {anySelectedPinned && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => handleBulkAction('unpin')}
+                      className="w-full flex items-center gap-2.5 px-3 py-1.5 text-left text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                    >
+                      <PinOff className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                      <span>Unpin Selected</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => handleBulkAction(allSelectedStarred ? 'unstar' : 'star')}
+                    className="w-full flex items-center gap-2.5 px-3 py-1.5 text-left text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                  >
+                    <Star className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+                    <span>{allSelectedStarred ? 'Remove Star' : 'Add Star'}</span>
+                  </button>
+
+                  <div className="my-1 border-t border-slate-100 dark:border-slate-800" />
+
+                  <button
+                    type="button"
+                    onClick={() => setShowBulkMoveFolders((prev) => !prev)}
+                    aria-expanded={showBulkMoveFolders}
+                    className="w-full flex items-center justify-between gap-2 px-3 py-1.5 text-left font-medium text-slate-800 dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                  >
+                    <span className="inline-flex items-center gap-2.5">
+                      <FolderInput className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400 shrink-0" />
+                      <span>Move to Folder</span>
+                    </span>
+                    {showBulkMoveFolders ? (
+                      <ChevronUp className="w-3.5 h-3.5 text-slate-400" />
+                    ) : (
+                      <ChevronDown className="w-3.5 h-3.5 text-slate-400" />
+                    )}
+                  </button>
+
+                  {showBulkMoveFolders && (
+                    <div className="max-h-44 overflow-y-auto bg-slate-50/70 dark:bg-slate-950/60 border-y border-slate-100 dark:border-slate-800 py-1">
+                      {(
+                        [
+                          { id: 'inbox', label: 'Inbox', icon: Inbox },
+                          { id: 'archive', label: 'Archive', icon: Archive },
+                          { id: 'spam', label: 'Spam', icon: ShieldAlert },
+                        ] as Array<{ id: FolderId; label: string; icon: typeof Inbox }>
+                      ).map((sys) => {
+                        const SysIcon = sys.icon;
+                        return (
+                          <button
+                            key={sys.id}
+                            type="button"
+                            role="menuitem"
+                            onClick={() => handleBulkMoveToFolder(sys.id)}
+                            className="w-full flex items-center gap-2.5 pl-7 pr-3 py-1.5 text-left text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                          >
+                            <SysIcon className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                            <span className="truncate">{sys.label}</span>
+                          </button>
+                        );
+                      })}
+                      {customFolders.length > 0 && (
+                        <div className="my-1 border-t border-slate-200/70 dark:border-slate-800" />
+                      )}
+                      {customFolders.map((folder) => (
+                        <button
+                          key={folder}
+                          type="button"
+                          role="menuitem"
+                          onClick={() => handleBulkMoveToFolder(folder)}
+                          className="w-full flex items-center gap-2.5 pl-7 pr-3 py-1.5 text-left text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                        >
+                          <Folder className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                          <span className="truncate">{folder}</span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+
+                  <div className="my-1 border-t border-slate-100 dark:border-slate-800" />
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => handleBulkAction('trash')}
+                    className="w-full flex items-center gap-2.5 px-3 py-1.5 text-left text-red-700 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30 cursor-pointer"
+                  >
+                    <Trash2 className="w-3.5 h-3.5 shrink-0" />
+                    <span>{activeFolder === 'trash' ? 'Delete Permanently' : 'Move to Trash'}</span>
+                  </button>
+                </div>
+              )}
             </div>
           ) : (
-            <div className="flex items-center gap-1 p-0.5 bg-slate-100 dark:bg-slate-900 rounded-md">
-              {(
-                [
-                  { id: 'all', label: 'All' },
-                  { id: 'unread', label: 'Unread' },
-                  { id: 'starred', label: 'Starred' },
-                  { id: 'attachments', label: 'Files' },
-                ] as Array<{ id: MailFilter; label: string }>
-              ).map((tab) => (
+            <div className="space-y-2">
+              <div className="flex items-center gap-1.5">
+                {filteredThreads.length > 0 && (
+                  <input
+                    type="checkbox"
+                    checked={allVisibleSelected}
+                    onChange={handleToggleSelectAllVisible}
+                    aria-label="Select all conversations for bulk actions"
+                    title="Select all visible conversations"
+                    className="h-3.5 w-3.5 rounded border-slate-300 text-blue-700 focus:ring-blue-600 cursor-pointer shrink-0 ml-1"
+                  />
+                )}
+                <div className="flex-1 flex items-center gap-1 p-0.5 bg-slate-100 dark:bg-slate-900 rounded-md min-w-0">
+                  {(
+                    [
+                      { id: 'all', label: 'All' },
+                      { id: 'unread', label: 'Unread' },
+                      { id: 'starred', label: 'Starred' },
+                      { id: 'attachments', label: 'Files' },
+                    ] as Array<{ id: MailFilter; label: string }>
+                  ).map((tab) => (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      onClick={() => setFilterMode(tab.id)}
+                      className={`flex-1 py-1 text-xs font-medium rounded transition-colors whitespace-nowrap cursor-pointer ${
+                        filterMode === tab.id
+                          ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 shadow-xs'
+                          : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                      }`}
+                    >
+                      {tab.label}
+                    </button>
+                  ))}
+                </div>
                 <button
-                  key={tab.id}
                   type="button"
-                  onClick={() => setFilterMode(tab.id)}
-                  className={`flex-1 py-1 text-xs font-medium rounded transition-colors whitespace-nowrap cursor-pointer ${
-                    filterMode === tab.id
-                      ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 shadow-xs'
-                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                  onClick={() => setSmartSortEnabled((prev) => !prev)}
+                  aria-pressed={smartSortEnabled}
+                  title="Group messages by high-importance flags and active Admin security policy keywords"
+                  className={`inline-flex items-center gap-1 px-2 py-1.5 rounded-md border text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    smartSortEnabled
+                      ? 'border-blue-600 bg-blue-50 text-blue-800 dark:border-blue-500 dark:bg-blue-950/60 dark:text-blue-200'
+                      : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800'
                   }`}
                 >
-                  {tab.label}
+                  <ArrowUpDown className="w-3.5 h-3.5 shrink-0" />
+                  <span>Smart Sort</span>
                 </button>
-              ))}
+              </div>
+
+              {smartSortEnabled && !hasActiveSearch && (
+                <div className="px-2.5 py-1.5 rounded-md border border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-900/70 text-[11px] space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-slate-600 dark:text-slate-300 truncate tabular-nums">
+                      Priority grouped · High-Importance &amp; {enabledSecurityPoliciesCount} active{' '}
+                      {enabledSecurityPoliciesCount === 1 ? 'policy' : 'policies'}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setShowSmartSortKeywords((prev) => !prev)}
+                      className="text-blue-700 dark:text-blue-400 font-medium hover:underline whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      {showSmartSortKeywords ? 'Hide keywords' : 'Policy keywords'}
+                    </button>
+                  </div>
+                  {showSmartSortKeywords && (
+                    <div className="pt-1 border-t border-slate-200/80 dark:border-slate-800 text-[11px] font-mono text-slate-500 dark:text-slate-400 leading-relaxed">
+                      {activePolicyKeywords.length > 0
+                        ? activePolicyKeywords.join(' · ')
+                        : 'No active security policies enabled in Admin Console.'}
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
           )}
         </div>
 
         {/* Thread Rows */}
-        <div className="flex-1 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800/80">
+        <div
+          onScroll={dismissQuickViewNow}
+          className="flex-1 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800/80"
+        >
           {filteredThreads.length === 0 ? (
             <div className="p-8 text-center space-y-3">
               <p className="text-sm font-medium text-slate-900 dark:text-slate-100">
@@ -1906,8 +2379,11 @@ export function MailView({
                 Reset Filters
               </button>
             </div>
-          ) : (
-            filteredThreads.map((thread) => {
+          ) : (() => {
+            const renderThreadRow = (
+              thread: EmailThread,
+              priorityAssessment?: ThreadPriorityAssessment
+            ) => {
               const latest = thread.messages[thread.messages.length - 1];
               const isSelected = thread.id === selectedThreadId;
               const hasAttachments = thread.messages.some((m) => m.attachments.length > 0);
@@ -1916,7 +2392,7 @@ export function MailView({
               const previewText = match?.bodyExcerpt ?? thread.snippet;
 
               const latestReceipt =
-                latest.from.email.toLowerCase() === CURRENT_USER.email.toLowerCase()
+                latest.from.email.toLowerCase() === activeMailboxUser.email.toLowerCase()
                   ? readReceipts[latest.id] ?? latest.readReceipt
                   : undefined;
               const latestReadCount = latestReceipt
@@ -1924,12 +2400,28 @@ export function MailView({
                 : 0;
               const latestTotalRecipients = latestReceipt?.recipients.length ?? 0;
               const hasReceiptMeta = Boolean(latestReceipt?.requested && latestTotalRecipients > 0);
+              const latestReceiptState = latestReceipt
+                ? getAggregateReceiptState(latestReceipt)
+                : null;
+              const hasRecalledMessage = thread.messages.some((m) => Boolean(m.recallRecord));
+              const showPriorityHint = Boolean(
+                priorityAssessment &&
+                  (priorityAssessment.isHighImportance ||
+                    priorityAssessment.matchedKeywords.length > 0)
+              );
 
               return (
                 <div
                   key={thread.id}
-                  onClick={() => onSelectThread(thread.id)}
-                  className={`group flex items-start gap-2.5 px-3.5 py-3 cursor-pointer transition-colors ${
+                  onClick={() => {
+                    dismissQuickViewNow();
+                    onSelectThread(thread.id);
+                  }}
+                  onMouseEnter={(e) => scheduleOpenQuickView(thread.id, e.currentTarget)}
+                  onMouseLeave={scheduleCloseQuickView}
+                  className={`group flex items-start gap-2.5 px-3.5 ${
+                    mailSettings.density === 'compact' ? 'py-1.5' : 'py-3'
+                  } cursor-pointer transition-colors ${
                     isSelected
                       ? 'bg-blue-50/70 dark:bg-blue-950/40'
                       : 'hover:bg-slate-50 dark:hover:bg-slate-900/60'
@@ -1967,8 +2459,8 @@ export function MailView({
                       aria-label={thread.isFlagged ? 'Remove flag' : 'Flag conversation'}
                       title={
                         thread.isFlagged
-                          ? 'Flagged (protected from auto-archive)'
-                          : 'Flag to protect from auto-archive'
+                          ? 'Flagged (protected from auto-archive & elevated in Smart Sort)'
+                          : 'Flag to protect from auto-archive & elevate in Smart Sort'
                       }
                       className={`p-0.5 rounded transition-colors cursor-pointer ${
                         thread.isFlagged
@@ -1986,17 +2478,31 @@ export function MailView({
                   <div className="flex-1 min-w-0">
                     <div className="flex items-baseline justify-between gap-2">
                       <span
-                        className={`text-sm truncate ${
+                        className={`inline-flex items-center gap-1.5 text-sm truncate ${
                           thread.isUnread
                             ? 'font-semibold text-slate-950 dark:text-white'
                             : 'font-medium text-slate-700 dark:text-slate-300'
                         }`}
                       >
-                        {hasActiveSearch
-                          ? renderHighlightedText(latest.from.name, searchQuery, match?.matchedTerm)
-                          : latest.from.name}
+                        {thread.isPinned && (
+                          <Pin
+                            className="w-3 h-3 text-blue-600 dark:text-blue-400 shrink-0"
+                            aria-label="Pinned conversation"
+                          />
+                        )}
+                        {thread.importance === 'high' && (
+                          <AlertTriangle
+                            className="w-3 h-3 text-red-600 dark:text-red-400 shrink-0"
+                            aria-label="High importance"
+                          />
+                        )}
+                        <span className="truncate">
+                          {hasActiveSearch
+                            ? renderHighlightedText(latest.from.name, searchQuery, match?.matchedTerm)
+                            : latest.from.name}
+                        </span>
                         {thread.messages.length > 1 && (
-                          <span className="ml-1.5 text-xs font-mono tabular-nums text-slate-400">
+                          <span className="text-xs font-mono tabular-nums text-slate-400 shrink-0">
                             ({thread.messages.length})
                           </span>
                         )}
@@ -2018,18 +2524,24 @@ export function MailView({
                         : thread.subject}
                     </div>
 
-                    <p className="text-xs text-slate-500 dark:text-slate-400 line-clamp-1 mt-0.5">
-                      {hasActiveSearch
-                        ? renderHighlightedText(previewText, searchQuery, match?.matchedTerm)
-                        : previewText}
-                    </p>
+                    {mailSettings.showSnippets && (
+                      <p className="text-xs text-slate-500 dark:text-slate-400 line-clamp-1 mt-0.5">
+                        {hasActiveSearch
+                          ? renderHighlightedText(previewText, searchQuery, match?.matchedTerm)
+                          : previewText}
+                      </p>
+                    )}
 
                     {(match ||
+                      showPriorityHint ||
                       hasReceiptMeta ||
+                      hasRecalledMessage ||
                       thread.labels.length > 0 ||
                       hasAttachments ||
                       thread.scheduledFor ||
                       thread.isFlagged ||
+                      thread.importance === 'high' ||
+                      thread.isMuted ||
                       thread.archivedByRuleName) && (
                       <div className="flex items-center gap-1.5 mt-1.5 text-[11px] text-slate-500 dark:text-slate-400 truncate">
                         {match && (
@@ -2039,60 +2551,121 @@ export function MailView({
                             {searchScope === 'all' ? ` · ${thread.folder}` : ''}
                           </span>
                         )}
-                        {hasReceiptMeta && (
+                        {showPriorityHint && priorityAssessment && (
                           <span
-                            className={`inline-flex items-center gap-1 font-medium ${
-                              latestReadCount > 0
-                                ? 'text-blue-700 dark:text-blue-400'
-                                : 'text-slate-500 dark:text-slate-400'
+                            className={`font-medium truncate ${
+                              priorityAssessment.tier === 'critical'
+                                ? 'text-red-700 dark:text-red-400'
+                                : 'text-blue-700 dark:text-blue-400'
                             }`}
                           >
                             {match && <span aria-hidden="true">· </span>}
-                            {latestReadCount > 0 ? (
+                            {priorityAssessment.isHighImportance
+                              ? priorityAssessment.highImportanceReasons.slice(0, 2).join(' · ')
+                              : `Policy: ${priorityAssessment.matchedKeywords.slice(0, 3).join(', ')}`}
+                          </span>
+                        )}
+                        {hasReceiptMeta && latestReceiptState && (
+                          <span
+                            className={`inline-flex items-center gap-1 font-medium ${
+                              latestReceiptState === 'read'
+                                ? 'text-blue-700 dark:text-blue-400'
+                                : latestReceiptState === 'pending'
+                                  ? 'text-amber-700 dark:text-amber-400'
+                                  : 'text-slate-500 dark:text-slate-400'
+                            }`}
+                          >
+                            {(match || showPriorityHint) && <span aria-hidden="true">· </span>}
+                            {latestReceiptState === 'read' ? (
                               <CheckCheck className="w-3 h-3 shrink-0" />
+                            ) : latestReceiptState === 'pending' ? (
+                              <Clock className="w-3 h-3 shrink-0" />
                             ) : (
                               <Check className="w-3 h-3 shrink-0" />
                             )}
                             <span className="tabular-nums">
-                              {latestReadCount === latestTotalRecipients
-                                ? 'Read'
-                                : latestReadCount > 0
-                                  ? `Read ${latestReadCount}/${latestTotalRecipients}`
-                                  : thread.folder === 'scheduled'
-                                    ? 'Receipt on send'
-                                    : 'Delivered'}
+                              {latestReceiptState === 'read'
+                                ? latestTotalRecipients > 1 && latestReadCount < latestTotalRecipients
+                                  ? `Read (RFC 3798) ${latestReadCount}/${latestTotalRecipients}`
+                                  : 'Read (RFC 3798)'
+                                : latestReceiptState === 'pending'
+                                  ? 'Pending'
+                                  : 'Delivered (RFC 3798)'}
                             </span>
                           </span>
                         )}
-                        {thread.isFlagged && (
-                          <span className="text-orange-700 dark:text-orange-400 font-medium">
+                        {!showPriorityHint && thread.importance === 'high' && (
+                          <span className="text-red-700 dark:text-red-400 font-medium">
                             {(match || hasReceiptMeta) && <span aria-hidden="true">· </span>}
+                            High Importance
+                          </span>
+                        )}
+                        {!showPriorityHint && thread.isFlagged && (
+                          <span className="text-orange-700 dark:text-orange-400 font-medium">
+                            {(match || hasReceiptMeta || thread.importance === 'high') && (
+                              <span aria-hidden="true">· </span>
+                            )}
                             Flagged
+                          </span>
+                        )}
+                        {thread.isMuted && (
+                          <span className="inline-flex items-center gap-1 text-slate-600 dark:text-slate-300 font-medium">
+                            {(match ||
+                              showPriorityHint ||
+                              hasReceiptMeta ||
+                              thread.isFlagged ||
+                              thread.importance === 'high') && <span aria-hidden="true">· </span>}
+                            <VolumeX className="w-3 h-3 shrink-0" />
+                            <span>Muted</span>
+                          </span>
+                        )}
+                        {hasRecalledMessage && (
+                          <span className="inline-flex items-center gap-1 text-emerald-700 dark:text-emerald-400 font-medium">
+                            {(match ||
+                              showPriorityHint ||
+                              hasReceiptMeta ||
+                              thread.isFlagged ||
+                              thread.importance === 'high' ||
+                              thread.isMuted) && <span aria-hidden="true">· </span>}
+                            <FileCheck2 className="w-3 h-3 shrink-0" />
+                            <span>Recalled · Logged</span>
                           </span>
                         )}
                         {thread.folder === 'archive' && thread.archivedByRuleName && (
                           <span className="text-slate-600 dark:text-slate-300 font-medium truncate">
-                            {(match || hasReceiptMeta || thread.isFlagged) && (
-                              <span aria-hidden="true">· </span>
-                            )}
+                            {(match ||
+                              showPriorityHint ||
+                              hasReceiptMeta ||
+                              hasRecalledMessage ||
+                              thread.isFlagged ||
+                              thread.importance === 'high' ||
+                              thread.isMuted) && <span aria-hidden="true">· </span>}
                             Auto-archived · {thread.archivedByRuleName}
                           </span>
                         )}
                         {thread.scheduledFor && (
                           <span className="text-blue-700 dark:text-blue-400 font-medium">
-                            {(match || hasReceiptMeta || thread.isFlagged) && (
-                              <span aria-hidden="true">· </span>
-                            )}
+                            {(match ||
+                              showPriorityHint ||
+                              hasReceiptMeta ||
+                              hasRecalledMessage ||
+                              thread.isFlagged ||
+                              thread.importance === 'high' ||
+                              thread.isMuted) && <span aria-hidden="true">· </span>}
                             Scheduled {thread.scheduledFor}
                           </span>
                         )}
                         {!match &&
+                          !showPriorityHint &&
                           thread.labels.map((lbl, idx) => (
                             <span key={lbl} className="inline-flex items-center gap-1.5">
                               {(idx > 0 ||
                                 hasReceiptMeta ||
+                                hasRecalledMessage ||
                                 thread.scheduledFor ||
                                 thread.isFlagged ||
+                                thread.importance === 'high' ||
+                                thread.isMuted ||
                                 (thread.folder === 'archive' && thread.archivedByRuleName)) && (
                                 <span aria-hidden="true">·</span>
                               )}
@@ -2102,10 +2675,14 @@ export function MailView({
                         {hasAttachments && (
                           <span className="inline-flex items-center gap-1">
                             {(match ||
+                              showPriorityHint ||
                               hasReceiptMeta ||
-                              thread.labels.length > 0 ||
+                              hasRecalledMessage ||
+                              (!showPriorityHint && thread.labels.length > 0) ||
                               thread.scheduledFor ||
                               thread.isFlagged ||
+                              thread.importance === 'high' ||
+                              thread.isMuted ||
                               (thread.folder === 'archive' && thread.archivedByRuleName)) && (
                               <span aria-hidden="true">·</span>
                             )}
@@ -2118,16 +2695,46 @@ export function MailView({
                   </div>
                 </div>
               );
-            })
-          )}
+            };
+
+            if (smartSortEnabled && !hasActiveSearch) {
+              return smartSortGroups.map((group) => (
+                <div key={group.tier} className="divide-y divide-slate-100 dark:divide-slate-800/80">
+                  <div className="sticky top-0 z-10 px-3.5 py-1.5 bg-slate-50/95 dark:bg-slate-900/95 border-b border-slate-200/80 dark:border-slate-800 flex items-center justify-between gap-2 backdrop-blur-xs">
+                    <span
+                      className={`text-[11px] font-semibold truncate ${
+                        group.tier === 'critical'
+                          ? 'text-red-700 dark:text-red-400'
+                          : group.tier === 'policy'
+                            ? 'text-blue-700 dark:text-blue-400'
+                            : 'text-slate-600 dark:text-slate-400'
+                      }`}
+                    >
+                      {group.label}
+                    </span>
+                    <span className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400 shrink-0">
+                      {group.items.length}
+                    </span>
+                  </div>
+                  {group.items.map(({ thread, assessment }) => renderThreadRow(thread, assessment))}
+                </div>
+              ));
+            }
+
+            return filteredThreads.map((thread) => renderThreadRow(thread));
+          })()}
         </div>
       </section>
 
       {/* Column 3: Conversation Reading Pane */}
       <main
         className={`${
-          selectedThread ? 'flex' : 'hidden md:flex'
-        } flex-1 min-w-0 flex-col bg-white dark:bg-slate-950`}
+          mailSettings.readingPanePosition === 'bottom'
+            ? 'flex flex-1 min-w-0 min-h-0'
+            : mailSettings.readingPanePosition === 'off'
+              ? `${selectedThread ? 'flex' : 'hidden'} flex-1 min-w-0 min-h-0`
+              : `${selectedThread ? 'flex' : 'hidden md:flex'} flex-1 min-w-0 min-h-0`
+        } flex-col bg-white dark:bg-slate-950`}
       >
         {!selectedThread ? (
           <div className="flex-1 flex flex-col items-center justify-center p-8 text-center">
@@ -2146,8 +2753,11 @@ export function MailView({
                 <button
                   type="button"
                   onClick={() => onSelectThread(null)}
-                  className="md:hidden p-1.5 rounded text-slate-600 hover:bg-slate-200 dark:text-slate-300 dark:hover:bg-slate-800"
+                  className={`${
+                    mailSettings.readingPanePosition === 'off' ? 'inline-flex' : 'md:hidden'
+                  } items-center gap-1 p-1.5 rounded text-slate-600 hover:bg-slate-200 dark:text-slate-300 dark:hover:bg-slate-800 cursor-pointer`}
                   aria-label="Back to thread list"
+                  title="Back to thread list"
                 >
                   <ArrowLeft className="w-4 h-4" />
                 </button>
@@ -2174,6 +2784,27 @@ export function MailView({
                 >
                   <Trash2 className="w-3.5 h-3.5" />
                   Delete
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onToggleMuteThread(selectedThread.id)}
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    selectedThread.isMuted
+                      ? 'bg-slate-200/90 text-slate-900 hover:bg-slate-300/80 dark:bg-slate-800 dark:text-slate-100 dark:hover:bg-slate-700'
+                      : 'text-slate-700 hover:bg-slate-200/70 dark:text-slate-200 dark:hover:bg-slate-800'
+                  }`}
+                  title={
+                    selectedThread.isMuted
+                      ? 'Unmute thread and restore to Inbox'
+                      : 'Mute thread: move to Archive and bypass future inbox notifications'
+                  }
+                >
+                  {selectedThread.isMuted ? (
+                    <Volume2 className="w-3.5 h-3.5" />
+                  ) : (
+                    <VolumeX className="w-3.5 h-3.5" />
+                  )}
+                  {selectedThread.isMuted ? 'Unmute' : 'Mute Thread'}
                 </button>
                 <button
                   type="button"
@@ -2224,6 +2855,26 @@ export function MailView({
                   <div className="flex items-center gap-1 shrink-0">
                     <button
                       type="button"
+                      onClick={() => onTogglePin(selectedThread.id)}
+                      className={`p-1 rounded cursor-pointer ${
+                        selectedThread.isPinned
+                          ? 'text-blue-600 dark:text-blue-400'
+                          : 'text-slate-400 hover:text-slate-600 dark:hover:text-slate-200'
+                      }`}
+                      aria-label={selectedThread.isPinned ? 'Unpin conversation' : 'Pin conversation'}
+                      title={
+                        selectedThread.isPinned
+                          ? 'Pinned to top of folder'
+                          : 'Pin conversation to top'
+                      }
+                    >
+                      <Pin
+                        className="w-4 h-4"
+                        fill={selectedThread.isPinned ? 'currentColor' : 'none'}
+                      />
+                    </button>
+                    <button
+                      type="button"
                       onClick={() => onToggleStar(selectedThread.id)}
                       className={`p-1 rounded cursor-pointer ${
                         selectedThread.isStarred
@@ -2242,6 +2893,27 @@ export function MailView({
                     </button>
                     <button
                       type="button"
+                      onClick={() => onToggleHighImportance(selectedThread.id)}
+                      className={`p-1 rounded cursor-pointer ${
+                        selectedThread.importance === 'high'
+                          ? 'text-red-600 dark:text-red-400'
+                          : 'text-slate-400 hover:text-slate-600 dark:hover:text-slate-200'
+                      }`}
+                      aria-label={
+                        selectedThread.importance === 'high'
+                          ? 'Clear high importance'
+                          : 'Mark high importance'
+                      }
+                      title={
+                        selectedThread.importance === 'high'
+                          ? 'High Importance (elevated to top in Smart Sort)'
+                          : 'Mark as High Importance for Smart Sort priority'
+                      }
+                    >
+                      <AlertTriangle className="w-4 h-4" />
+                    </button>
+                    <button
+                      type="button"
                       onClick={() => onToggleFlag(selectedThread.id)}
                       className={`p-1 rounded cursor-pointer ${
                         selectedThread.isFlagged
@@ -2251,8 +2923,8 @@ export function MailView({
                       aria-label="Toggle flag"
                       title={
                         selectedThread.isFlagged
-                          ? 'Flagged (exempt from auto-archive)'
-                          : 'Flag conversation to exempt from auto-archive'
+                          ? 'Flagged (exempt from auto-archive & elevated in Smart Sort)'
+                          : 'Flag conversation to exempt from auto-archive & elevate in Smart Sort'
                       }
                     >
                       <Flag
@@ -2265,11 +2937,45 @@ export function MailView({
 
                 <div className="flex flex-wrap items-center gap-2 mt-2 text-xs text-slate-500 dark:text-slate-400">
                   <span className="capitalize">{selectedThread.folder}</span>
+                  {selectedThread.importance === 'high' && (
+                    <>
+                      <span aria-hidden="true">·</span>
+                      <span className="font-medium text-red-700 dark:text-red-400">
+                        High Importance
+                      </span>
+                    </>
+                  )}
+                  {selectedThread.isPinned && (
+                    <>
+                      <span aria-hidden="true">·</span>
+                      <span className="font-medium text-blue-700 dark:text-blue-400">
+                        Pinned
+                      </span>
+                    </>
+                  )}
                   {selectedThread.isFlagged && (
                     <>
                       <span aria-hidden="true">·</span>
                       <span className="font-medium text-orange-700 dark:text-orange-400">
                         Flagged
+                      </span>
+                    </>
+                  )}
+                  {selectedThread.isMuted && (
+                    <>
+                      <span aria-hidden="true">·</span>
+                      <span className="inline-flex items-center gap-1 font-medium text-slate-700 dark:text-slate-300">
+                        <VolumeX className="w-3 h-3 shrink-0" />
+                        Muted{selectedThread.mutedAt ? ` (${selectedThread.mutedAt})` : ''}
+                      </span>
+                    </>
+                  )}
+                  {selectedThread.messages.some((m) => Boolean(m.recallRecord)) && (
+                    <>
+                      <span aria-hidden="true">·</span>
+                      <span className="inline-flex items-center gap-1 font-medium text-emerald-700 dark:text-emerald-400">
+                        <FileCheck2 className="w-3 h-3 shrink-0" />
+                        Recalled · Finalized in System Logs
                       </span>
                     </>
                   )}
@@ -2303,6 +3009,41 @@ export function MailView({
                   )}
                 </div>
               </div>
+
+              {/* Muted Thread Notification-Bypass Banner */}
+              {selectedThread.isMuted && (
+                <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-900/60 px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex items-start gap-2.5 min-w-0">
+                    <VolumeX className="w-4 h-4 text-slate-600 dark:text-slate-400 shrink-0 mt-0.5" />
+                    <div className="min-w-0">
+                      <p className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                        Thread muted in Archive
+                      </p>
+                      <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                        Future replies stay archived and bypass inbox notifications and unread counters.
+                      </p>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => onSimulateIncomingReply(selectedThread.id)}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-medium text-slate-700 dark:text-slate-200 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                      title="Append a new incoming reply to verify it stays in Archive with no inbox notification"
+                    >
+                      Simulate Reply
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onToggleMuteThread(selectedThread.id)}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded bg-slate-900 hover:bg-slate-800 dark:bg-slate-100 dark:hover:bg-white text-white dark:text-slate-950 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      <Volume2 className="w-3.5 h-3.5" />
+                      Unmute Thread
+                    </button>
+                  </div>
+                </div>
+              )}
 
               {/* AI Quick Category Panel for Incoming Threads */}
               {(isSelectedThreadIncoming || quickCatLoading || quickCatResult || quickCatError) &&
@@ -2436,7 +3177,10 @@ export function MailView({
 
               {/* Messages in Thread */}
               <div className="space-y-6">
-                {selectedThread.messages.map((msg) => {
+                {(mailSettings.newestMessagesFirst
+                  ? [...selectedThread.messages].reverse()
+                  : selectedThread.messages
+                ).map((msg) => {
                   const authOpen = expandedAuthId === msg.id;
                   const receiptOpen = expandedReceiptId === msg.id;
                   const authVerified =
@@ -2444,18 +3188,22 @@ export function MailView({
                     msg.auth.dkim === 'pass' &&
                     msg.auth.dmarc === 'pass';
                   const isSentByMe =
-                    msg.from.email.toLowerCase() === CURRENT_USER.email.toLowerCase();
-                  const receipt = isSentByMe
-                    ? readReceipts[msg.id] ?? msg.readReceipt
-                    : undefined;
+                    msg.from.email.toLowerCase() === activeMailboxUser.email.toLowerCase();
+                  const recallRecord = msg.recallRecord;
+                  const isRecalled = Boolean(recallRecord);
+                  const receipt =
+                    isSentByMe && !isRecalled
+                      ? readReceipts[msg.id] ?? msg.readReceipt
+                      : undefined;
                   const totalTracked = receipt?.recipients.length ?? 0;
                   const readRecipients = receipt
                     ? receipt.recipients.filter((r) => r.status === 'read')
                     : [];
-                  const allRead = totalTracked > 0 && readRecipients.length === totalTracked;
-                  const someRead = readRecipients.length > 0 && !allRead;
-                  const isScheduledReceipt =
-                    totalTracked > 0 && receipt?.recipients.every((r) => r.status === 'pending');
+                  const receiptDisplayState = receipt
+                    ? getAggregateReceiptState(receipt)
+                    : msg.readReceiptRequested && !isRecalled
+                      ? 'pending'
+                      : null;
 
                   return (
                     <article
@@ -2486,43 +3234,99 @@ export function MailView({
                             {msg.displayTime}
                           </span>
 
-                          {/* Read Status Indicator for Sent Messages with Receipt Tracking */}
-                          {isSentByMe && receipt?.requested && totalTracked > 0 && (
+                          {/* Finalized Recall Status Badge */}
+                          {recallRecord && (
+                            <span
+                              className="inline-flex items-center gap-1.5 px-2 py-1 rounded border border-emerald-200 dark:border-emerald-800/80 bg-emerald-50/80 dark:bg-emerald-950/40 text-xs font-medium text-emerald-800 dark:text-emerald-300 whitespace-nowrap shrink-0"
+                              title={`Recalled and finalized in system audit log ${recallRecord.auditLogId} at ${recallRecord.recalledAt}`}
+                            >
+                              <FileCheck2 className="w-3.5 h-3.5 shrink-0" />
+                              <span>Recalled · Logged</span>
+                            </span>
+                          )}
+
+                          {/* Visual Read Receipt Status Icon (toggles Pending -> Delivered (RFC 3798) -> Read (RFC 3798)) */}
+                          {isSentByMe &&
+                            !isRecalled &&
+                            (Boolean(receipt?.requested && totalTracked > 0) ||
+                              Boolean(msg.readReceiptRequested)) &&
+                            receiptDisplayState && (
+                              <div className="inline-flex items-center rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 overflow-hidden shrink-0">
+                                <button
+                                  type="button"
+                                  onClick={() => onCycleReadReceiptStatus(msg.id, msg.to)}
+                                  className={`inline-flex items-center gap-1.5 px-2 py-1 text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
+                                    receiptDisplayState === 'read'
+                                      ? 'text-blue-700 dark:text-blue-400 hover:bg-blue-50/70 dark:hover:bg-blue-950/40'
+                                      : receiptDisplayState === 'pending'
+                                        ? 'text-amber-700 dark:text-amber-400 hover:bg-amber-50/70 dark:hover:bg-amber-950/40'
+                                        : 'text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800'
+                                  }`}
+                                  title="Read receipt status — click to toggle between Pending, Delivered (RFC 3798), and Read (RFC 3798)"
+                                  aria-label={`Read receipt status: ${
+                                    receiptDisplayState === 'pending'
+                                      ? 'Pending'
+                                      : receiptDisplayState === 'delivered'
+                                        ? 'Delivered (RFC 3798)'
+                                        : 'Read (RFC 3798)'
+                                  }. Click to toggle status.`}
+                                >
+                                  {receiptDisplayState === 'read' ? (
+                                    <CheckCheck className="w-3.5 h-3.5 shrink-0" />
+                                  ) : receiptDisplayState === 'pending' ? (
+                                    <Clock className="w-3.5 h-3.5 shrink-0" />
+                                  ) : (
+                                    <Check className="w-3.5 h-3.5 shrink-0" />
+                                  )}
+                                  <span className="tabular-nums">
+                                    {receiptDisplayState === 'pending'
+                                      ? 'Pending'
+                                      : receiptDisplayState === 'delivered'
+                                        ? 'Delivered (RFC 3798)'
+                                        : totalTracked > 1 && readRecipients.length < totalTracked
+                                          ? `Read (RFC 3798) · ${readRecipients.length}/${totalTracked}`
+                                          : 'Read (RFC 3798)'}
+                                  </span>
+                                </button>
+                                {receipt && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setExpandedReceiptId(receiptOpen ? null : msg.id)
+                                    }
+                                    aria-expanded={receiptOpen}
+                                    aria-label="Inspect RFC 3798 read receipt details"
+                                    title="Inspect RFC 3798 MDN receipt tracking record"
+                                    className="px-1.5 py-1 border-l border-slate-200 dark:border-slate-700 text-slate-500 hover:text-slate-900 hover:bg-slate-50 dark:text-slate-400 dark:hover:text-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+                                  >
+                                    {receiptOpen ? (
+                                      <ChevronUp className="w-3.5 h-3.5" />
+                                    ) : (
+                                      <ChevronDown className="w-3.5 h-3.5" />
+                                    )}
+                                  </button>
+                                )}
+                              </div>
+                            )}
+
+                          {isSentByMe && !isRecalled && selectedThread.folder !== 'drafts' && (
                             <button
                               type="button"
                               onClick={() =>
-                                setExpandedReceiptId(receiptOpen ? null : msg.id)
+                                setRecallPanelMessageId(
+                                  recallPanelMessageId === msg.id ? null : msg.id
+                                )
                               }
-                              className={`inline-flex items-center gap-1 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                                allRead || someRead
-                                  ? 'text-blue-700 dark:text-blue-400 hover:underline'
-                                  : 'text-slate-600 dark:text-slate-400 hover:underline'
+                              aria-expanded={recallPanelMessageId === msg.id}
+                              className={`inline-flex items-center gap-1.5 px-2 py-1 rounded border text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                                recallPanelMessageId === msg.id
+                                  ? 'border-red-300 bg-red-50 text-red-800 dark:border-red-800/80 dark:bg-red-950/50 dark:text-red-300'
+                                  : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 hover:text-red-700 hover:border-red-200 hover:bg-red-50/60 dark:text-slate-200 dark:hover:text-red-400 dark:hover:border-red-900/70 dark:hover:bg-red-950/30'
                               }`}
-                              title="Inspect read receipt delivery and open confirmations"
+                              title="Attempt to retract this sent message from the recipient's inbox if unread"
                             >
-                              {allRead || someRead ? (
-                                <CheckCheck className="w-3.5 h-3.5 shrink-0" />
-                              ) : isScheduledReceipt ? (
-                                <Clock className="w-3.5 h-3.5 shrink-0" />
-                              ) : (
-                                <Check className="w-3.5 h-3.5 shrink-0" />
-                              )}
-                              <span className="tabular-nums">
-                                {allRead
-                                  ? totalTracked === 1 && readRecipients[0].displayReadTime
-                                    ? `Read · ${readRecipients[0].displayReadTime}`
-                                    : `Read (${readRecipients.length}/${totalTracked})`
-                                  : someRead
-                                    ? `Read (${readRecipients.length}/${totalTracked})`
-                                    : isScheduledReceipt
-                                      ? 'Receipt on send'
-                                      : 'Delivered · Unread'}
-                              </span>
-                              {receiptOpen ? (
-                                <ChevronUp className="w-3 h-3" />
-                              ) : (
-                                <ChevronDown className="w-3 h-3" />
-                              )}
+                              <RotateCcw className="w-3.5 h-3.5 shrink-0" />
+                              <span>Recall Message</span>
                             </button>
                           )}
 
@@ -2546,13 +3350,107 @@ export function MailView({
                         </div>
                       </div>
 
+                      {/* Inline Recall Message Verification & Retraction Panel */}
+                      {isSentByMe &&
+                        !isRecalled &&
+                        selectedThread.folder !== 'drafts' &&
+                        recallPanelMessageId === msg.id && (() => {
+                          const firstReader = readRecipients[0];
+                          const isAlreadyRead = readRecipients.length > 0;
+                          const recipientNames =
+                            msg.to.map((r) => `${r.name} (${r.email})`).join(', ') || 'recipient';
+
+                          return (
+                            <div
+                              className={`mt-3 ml-0 sm:ml-12 p-3.5 rounded-md border text-xs space-y-2.5 ${
+                                isAlreadyRead
+                                  ? 'border-amber-200 dark:border-amber-900/70 bg-amber-50/70 dark:bg-amber-950/30'
+                                  : 'border-red-200 dark:border-red-900/70 bg-red-50/60 dark:bg-red-950/25'
+                              }`}
+                            >
+                              <div className="flex flex-wrap items-start justify-between gap-2">
+                                <div className="space-y-1 min-w-0">
+                                  <div className="flex items-center gap-1.5 font-semibold text-slate-900 dark:text-slate-100">
+                                    <RotateCcw
+                                      className={`w-3.5 h-3.5 shrink-0 ${
+                                        isAlreadyRead
+                                          ? 'text-amber-700 dark:text-amber-400'
+                                          : 'text-red-700 dark:text-red-400'
+                                      }`}
+                                    />
+                                    <span>
+                                      {isAlreadyRead
+                                        ? 'Recall unavailable — message already read'
+                                        : 'Recall unread message from recipient inbox'}
+                                    </span>
+                                  </div>
+                                  {isAlreadyRead && firstReader ? (
+                                    <p className="text-slate-700 dark:text-slate-300 leading-relaxed">
+                                      {firstReader.recipientName} ({firstReader.recipientEmail}) opened
+                                      this message
+                                      {firstReader.displayReadTime
+                                        ? ` at ${firstReader.displayReadTime}`
+                                        : ''}
+                                      {firstReader.method ? ` · ${firstReader.method}` : ''}. Once read
+                                      by a recipient, the message cannot be retracted from their inbox.
+                                    </p>
+                                  ) : (
+                                    <p className="text-slate-700 dark:text-slate-300 leading-relaxed">
+                                      No read confirmation has been recorded for{' '}
+                                      <span className="font-medium text-slate-900 dark:text-slate-100">
+                                        {recipientNames}
+                                      </span>
+                                      . Confirming will retract this message from the recipient&apos;s
+                                      inbox, purge its outbound trace, and permanently remove it from
+                                      the system.
+                                    </p>
+                                  )}
+                                </div>
+
+                                <div className="flex items-center gap-2 shrink-0">
+                                  {isAlreadyRead ? (
+                                    <button
+                                      type="button"
+                                      onClick={() => setRecallPanelMessageId(null)}
+                                      className="px-2.5 py-1.5 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-medium text-slate-700 dark:text-slate-200 whitespace-nowrap cursor-pointer"
+                                    >
+                                      Dismiss
+                                    </button>
+                                  ) : (
+                                    <>
+                                      <button
+                                        type="button"
+                                        onClick={() => setRecallPanelMessageId(null)}
+                                        className="px-2.5 py-1.5 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-medium text-slate-700 dark:text-slate-200 whitespace-nowrap cursor-pointer"
+                                      >
+                                        Cancel
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          setRecallPanelMessageId(null);
+                                          onRecallMessage(selectedThread.id, msg.id);
+                                        }}
+                                        className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded bg-red-700 hover:bg-red-800 text-white text-xs font-medium whitespace-nowrap cursor-pointer"
+                                      >
+                                        <RotateCcw className="w-3.5 h-3.5" />
+                                        Confirm Recall &amp; Remove
+                                      </button>
+                                    </>
+                                  )}
+                                </div>
+                              </div>
+                            </div>
+                          );
+                        })()}
+
                       {/* Expandable Read Receipt Tracking Inspector */}
                       {receiptOpen && receipt && (
                         <div className="mt-3 ml-0 sm:ml-12 p-3.5 rounded-md border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/70 text-xs space-y-2.5">
                           <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-200 dark:border-slate-800">
                             <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
                               <span className="font-semibold text-slate-900 dark:text-slate-100">
-                                Read Receipt Tracking
+                                Read Receipt Tracking (RFC 3798)
                               </span>
                               <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">·</span>
                               <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400">
@@ -2564,17 +3462,26 @@ export function MailView({
                               </span>
                             </div>
 
-                            <button
-                              type="button"
-                              onClick={() => onSyncReadReceipts(msg.id)}
-                              disabled={syncingReceipts}
-                              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-[11px] font-medium text-slate-700 dark:text-slate-200 transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-60"
-                            >
-                              <RefreshCw
-                                className={`w-3 h-3 ${syncingReceipts ? 'animate-spin' : ''}`}
-                              />
-                              Check Status
-                            </button>
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              <button
+                                type="button"
+                                onClick={() => onCycleReadReceiptStatus(msg.id, msg.to)}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-[11px] font-medium text-blue-700 dark:text-blue-400 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                              >
+                                Toggle Status
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => onSyncReadReceipts(msg.id)}
+                                disabled={syncingReceipts}
+                                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-[11px] font-medium text-slate-700 dark:text-slate-200 transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-60"
+                              >
+                                <RefreshCw
+                                  className={`w-3 h-3 ${syncingReceipts ? 'animate-spin' : ''}`}
+                                />
+                                Check Status
+                              </button>
+                            </div>
                           </div>
 
                           <div className="divide-y divide-slate-200/70 dark:divide-slate-800">
@@ -2600,10 +3507,10 @@ export function MailView({
                                         {rec.clientAgent ? ` · ${rec.clientAgent}` : ''}
                                       </>
                                     ) : rec.status === 'pending' ? (
-                                      'Awaiting scheduled outbound dispatch'
+                                      'Pending outbound dispatch / MDN tracking'
                                     ) : (
                                       <>
-                                        Delivered {rec.deliveredAt ?? 'just now'} · Awaiting MDN confirmation
+                                        Delivered {rec.deliveredAt ?? 'just now'} · Awaiting RFC 3798 MDN confirmation
                                       </>
                                     )}
                                   </div>
@@ -2611,10 +3518,12 @@ export function MailView({
 
                                 <div className="flex items-center gap-2.5 shrink-0">
                                   <span
-                                    className={`inline-flex items-center gap-1 font-medium ${
+                                    className={`inline-flex items-center gap-1 font-medium whitespace-nowrap ${
                                       rec.status === 'read'
                                         ? 'text-blue-700 dark:text-blue-400'
-                                        : 'text-slate-600 dark:text-slate-400'
+                                        : rec.status === 'pending'
+                                          ? 'text-amber-700 dark:text-amber-400'
+                                          : 'text-slate-600 dark:text-slate-400'
                                     }`}
                                   >
                                     {rec.status === 'read' ? (
@@ -2626,10 +3535,10 @@ export function MailView({
                                     )}
                                     <span>
                                       {rec.status === 'read'
-                                        ? 'Read'
+                                        ? 'Read (RFC 3798)'
                                         : rec.status === 'pending'
-                                          ? 'Scheduled'
-                                          : 'Delivered'}
+                                          ? 'Pending'
+                                          : 'Delivered (RFC 3798)'}
                                     </span>
                                   </span>
 
@@ -2704,14 +3613,45 @@ export function MailView({
                         </div>
                       )}
 
-                      {/* Message Body */}
-                      <div className="mt-4 ml-0 sm:ml-12 space-y-3 text-sm leading-relaxed text-slate-800 dark:text-slate-200 max-w-[70ch]">
-                        {msg.bodyParagraphs.map((para, idx) => (
-                          <p key={idx} className="whitespace-pre-line">
-                            {para}
+                      {/* Message Body or Finalized Recall System Log Notice */}
+                      {recallRecord ? (
+                        <div className="mt-4 ml-0 sm:ml-12 p-4 rounded-md border border-emerald-200/90 dark:border-emerald-900/70 bg-emerald-50/50 dark:bg-emerald-950/25 max-w-[70ch] space-y-2">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="inline-flex items-center gap-2 text-xs font-semibold text-emerald-900 dark:text-emerald-200">
+                              <FileCheck2 className="w-4 h-4 text-emerald-700 dark:text-emerald-400 shrink-0" />
+                              <span>Message recalled — finalized in system logs</span>
+                            </div>
+                            <span className="text-[11px] font-mono tabular-nums text-emerald-800/80 dark:text-emerald-300/80">
+                              {recallRecord.recalledAt}
+                            </span>
+                          </div>
+                          <p className="text-xs text-slate-700 dark:text-slate-300 leading-relaxed">
+                            Retracted from{' '}
+                            <span className="font-mono text-slate-900 dark:text-slate-100">
+                              {recallRecord.retractedFrom.join(', ') || 'recipient'}
+                            </span>{' '}
+                            prior to read confirmation. Original message content, attachments, and
+                            outbound trace have been purged from the mail store.
                           </p>
-                        ))}
-                      </div>
+                          <div className="pt-2 border-t border-emerald-200/70 dark:border-emerald-900/60 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[11px] font-mono tabular-nums text-slate-600 dark:text-slate-400">
+                            <span>Audit Log ID: {recallRecord.auditLogId}</span>
+                            <span aria-hidden="true">·</span>
+                            <span>Action: MESSAGE_RECALLED</span>
+                            <span aria-hidden="true">·</span>
+                            <span className="text-emerald-700 dark:text-emerald-400 font-medium">
+                              Status: Finalized
+                            </span>
+                          </div>
+                        </div>
+                      ) : (
+                        <div className="mt-4 ml-0 sm:ml-12 space-y-3 text-sm leading-relaxed text-slate-800 dark:text-slate-200 max-w-[70ch]">
+                          {msg.bodyParagraphs.map((para, idx) => (
+                            <p key={idx} className="whitespace-pre-line">
+                              {para}
+                            </p>
+                          ))}
+                        </div>
+                      )}
 
                       {/* Attachments */}
                       {msg.attachments.length > 0 && (
@@ -2752,9 +3692,17 @@ export function MailView({
                     onClick={() => {
                       const draftMsg = selectedThread.messages[0];
                       onOpenCompose({
-                        to: draftMsg.to.map((t) => t.email).join(', '),
+                        to: draftMsg.to
+                          .map((t) => t.email)
+                          .filter(Boolean)
+                          .join(', '),
+                        cc: draftMsg.cc?.map((c) => c.email).join(', ') ?? '',
+                        bcc: draftMsg.bcc?.map((b) => b.email).join(', ') ?? '',
                         subject: selectedThread.subject.replace(/^Draft:\s*/i, ''),
                         body: draftMsg.bodyParagraphs.join('\n\n'),
+                        attachments: draftMsg.attachments,
+                        scheduledFor: selectedThread.scheduledFor,
+                        requestReadReceipt: Boolean(draftMsg.readReceiptRequested),
                       });
                     }}
                     className="inline-flex items-center gap-2 px-4 py-2 rounded-md bg-blue-700 hover:bg-blue-800 text-white text-xs font-semibold transition-colors cursor-pointer"
@@ -2768,7 +3716,11 @@ export function MailView({
                   <button
                     type="button"
                     onClick={() => setReplyMode('reply')}
-                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-md border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-medium text-slate-800 dark:text-slate-200 transition-colors cursor-pointer"
+                    className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-md border text-xs font-medium transition-colors cursor-pointer ${
+                      mailSettings.defaultReplyMode === 'reply'
+                        ? 'border-blue-600 bg-blue-50/70 text-blue-800 hover:bg-blue-100/70 dark:border-blue-500 dark:bg-blue-950/50 dark:text-blue-200'
+                        : 'border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-200'
+                    }`}
                   >
                     <Reply className="w-3.5 h-3.5" />
                     Reply
@@ -2776,7 +3728,11 @@ export function MailView({
                   <button
                     type="button"
                     onClick={() => setReplyMode('replyAll')}
-                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-md border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-medium text-slate-800 dark:text-slate-200 transition-colors cursor-pointer"
+                    className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-md border text-xs font-medium transition-colors cursor-pointer ${
+                      mailSettings.defaultReplyMode === 'replyAll'
+                        ? 'border-blue-600 bg-blue-50/70 text-blue-800 hover:bg-blue-100/70 dark:border-blue-500 dark:bg-blue-950/50 dark:text-blue-200'
+                        : 'border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-200'
+                    }`}
                   >
                     <ReplyAll className="w-3.5 h-3.5" />
                     Reply All
@@ -2788,6 +3744,26 @@ export function MailView({
                   >
                     <Forward className="w-3.5 h-3.5" />
                     Forward
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const latestMsg =
+                        selectedThread.messages[selectedThread.messages.length - 1];
+                      const replySubject = /^re:/i.test(selectedThread.subject)
+                        ? selectedThread.subject
+                        : `Re: ${selectedThread.subject}`;
+                      onOpenCompose({
+                        to: latestMsg?.from.email ?? '',
+                        subject: replySubject,
+                        replyToThreadId: selectedThread.id,
+                      });
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-md border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-medium text-slate-700 dark:text-slate-300 transition-colors cursor-pointer"
+                    title="Open full composer with Subject Line Assistant and Smart Send"
+                  >
+                    <PenSquare className="w-3.5 h-3.5" />
+                    Reply in Composer
                   </button>
                 </div>
               ) : (
@@ -2867,7 +3843,7 @@ export function MailView({
           </>
         )}
       </main>
-        </>
+        </div>
       )}
 
       {/* Mail Rules, Smart Folders & Signatures Modal */}
@@ -3372,6 +4348,128 @@ export function MailView({
           </div>
         </div>
       )}
+
+      {/* Thread Quick-View Hover Popup */}
+      {quickView && quickViewThread && (() => {
+        const latestMsg = quickViewThread.messages[quickViewThread.messages.length - 1];
+        const previewParagraphs = latestMsg.bodyParagraphs
+          .map((p) => p.trim())
+          .filter(Boolean)
+          .slice(0, 3);
+        const bodyLines = previewParagraphs.length > 0 ? previewParagraphs : [quickViewThread.snippet];
+        const attachmentCount = quickViewThread.messages.reduce(
+          (acc, m) => acc + m.attachments.length,
+          0
+        );
+        const recipientsLine = latestMsg.to
+          .map((r) => r.name || r.email)
+          .filter(Boolean)
+          .join(', ');
+
+        return (
+          <div
+            role="dialog"
+            aria-label={`Quick view: ${quickViewThread.subject}`}
+            style={{ top: quickView.top, left: quickView.left }}
+            onMouseEnter={cancelCloseQuickView}
+            onMouseLeave={scheduleCloseQuickView}
+            className="hidden md:block fixed z-40 w-[360px] rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-xl overflow-hidden transition-opacity duration-150"
+          >
+            {/* Quick-View Header: Sender & Metadata */}
+            <div className="px-4 py-3 border-b border-slate-100 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/80">
+              <div className="flex items-start justify-between gap-2.5">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <Avatar name={latestMsg.from.name} src={latestMsg.from.avatar} size="sm" />
+                  <div className="min-w-0">
+                    <div className="text-xs font-semibold text-slate-950 dark:text-white truncate">
+                      {latestMsg.from.name}
+                    </div>
+                    <div className="text-[11px] font-mono text-slate-500 dark:text-slate-400 truncate">
+                      {latestMsg.from.email}
+                    </div>
+                  </div>
+                </div>
+                <span className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400 whitespace-nowrap shrink-0">
+                  {quickViewThread.updatedAt}
+                </span>
+              </div>
+              <div className="mt-1.5 flex items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                <span className="font-medium text-blue-700 dark:text-blue-400">Quick View</span>
+                <span aria-hidden="true">·</span>
+                <span className="font-mono tabular-nums">
+                  {quickViewThread.messages.length}{' '}
+                  {quickViewThread.messages.length === 1 ? 'message' : 'messages'}
+                </span>
+                {recipientsLine && (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span className="truncate">To: {recipientsLine}</span>
+                  </>
+                )}
+              </div>
+            </div>
+
+            {/* Quick-View Content: Subject & First Few Lines of Body */}
+            <div className="px-4 py-3 space-y-2">
+              <h4 className="text-sm font-semibold text-slate-950 dark:text-white leading-snug line-clamp-2">
+                {quickViewThread.subject}
+              </h4>
+              <div className="text-xs leading-relaxed text-slate-600 dark:text-slate-300 space-y-1.5 line-clamp-5">
+                {bodyLines.map((paragraph, idx) => (
+                  <p key={idx} className={idx === 0 ? '' : 'text-slate-500 dark:text-slate-400'}>
+                    {paragraph}
+                  </p>
+                ))}
+              </div>
+            </div>
+
+            {/* Quick-View Footer: Quiet Metadata & Instant Actions */}
+            <div className="px-4 py-2 border-t border-slate-100 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-950/40 flex items-center justify-between gap-2 text-[11px]">
+              <div className="flex items-center gap-1.5 text-slate-500 dark:text-slate-400 truncate">
+                {attachmentCount > 0 ? (
+                  <span className="inline-flex items-center gap-1 font-mono tabular-nums">
+                    <Paperclip className="w-3 h-3 shrink-0" />
+                    {attachmentCount} {attachmentCount === 1 ? 'file' : 'files'}
+                  </span>
+                ) : (
+                  <span>
+                    {quickViewThread.isUnread ? 'Unread' : 'Read'}
+                    {quickViewThread.isPinned ? ' · Pinned' : ''}
+                  </span>
+                )}
+                {latestMsg.readReceiptRequested && (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span className="text-blue-700 dark:text-blue-400">Read Receipt</span>
+                  </>
+                )}
+              </div>
+              <div className="flex items-center gap-2.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => {
+                    onToggleRead(quickViewThread.id, !quickViewThread.isUnread);
+                  }}
+                  className="font-medium text-slate-600 hover:text-slate-950 dark:text-slate-400 dark:hover:text-slate-100 whitespace-nowrap cursor-pointer"
+                >
+                  {quickViewThread.isUnread ? 'Mark Read' : 'Mark Unread'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const id = quickViewThread.id;
+                    dismissQuickViewNow();
+                    onSelectThread(id);
+                  }}
+                  className="font-semibold text-blue-700 hover:text-blue-800 dark:text-blue-400 dark:hover:text-blue-300 whitespace-nowrap cursor-pointer"
+                >
+                  Open Thread
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 }

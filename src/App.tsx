@@ -6,9 +6,13 @@ import {
   CheckSquare,
   Download,
   FileCode2,
+  LogOut,
   Mail,
+  Maximize2,
+  Minimize2,
   Monitor,
   Moon,
+  Palette,
   PenSquare,
   RotateCcw,
   Shield,
@@ -20,7 +24,9 @@ import {
   X,
 } from 'lucide-react';
 import {
+  AuthenticatedMailboxUser,
   AuthProvider,
+  AuthStatusResponse,
   AutoArchiveRule,
   CalendarEvent,
   CalendarSource,
@@ -52,6 +58,7 @@ import {
   TaskItem,
   Tenant,
   ThemeMode,
+  UserMailSettings,
   WorkspaceSection,
 } from './types';
 import {
@@ -75,17 +82,28 @@ import { buildSearchIndex } from './utils/searchIndex';
 import { runAutoArchiveSweep } from './utils/autoArchiveEngine';
 import { buildMailboxExportArtifact, filterThreadsForExport } from './utils/mailboxExport';
 import {
+  cycleMessageReadReceiptStatus,
   getSeedReceipts,
   pollReadReceiptBackend,
   registerReadReceiptTracking,
+  removeReadReceiptTracking,
   resetReadReceiptBackend,
   simulateRecipientReadReceipt,
 } from './utils/readReceiptService';
 import { validateExternalHttpsUrl } from './utils/authProviderValidation';
+import {
+  fetchAuthStatus,
+  logoutFromMailbox,
+  type AuthSessionResult,
+} from './utils/authClient';
+import { clearQuickCategoryCache } from './utils/quickCategoryClient';
 import { Avatar } from './components/Avatar';
+import { MailboxAuthScreen } from './components/MailboxAuthScreen';
 import { MailView } from './components/MailView';
 import { ComposeModal } from './components/ComposeModal';
 import { ProfileSettingsModal } from './components/ProfileSettingsModal';
+import { DEFAULT_USER_MAIL_SETTINGS } from './components/MailSettingsPanel';
+import { useAdaptiveWindowSize } from './hooks/useAdaptiveWindowSize';
 import { CalendarView } from './components/CalendarView';
 import { ContactsView } from './components/ContactsView';
 import { TasksView } from './components/TasksView';
@@ -119,7 +137,8 @@ function formatUtcTimestamp(): string {
   return new Date().toISOString().replace('T', ' ').slice(0, 19);
 }
 
-const THEME_STORAGE_KEY = 'meridian.theme';
+const THEME_STORAGE_KEY = 'alphanova.theme';
+const MAIL_SETTINGS_STORAGE_KEY = 'alphanova.userMailSettings.v1';
 
 function loadSavedThemeMode(): ThemeMode {
   if (typeof window === 'undefined') return 'system';
@@ -132,12 +151,41 @@ function loadSavedThemeMode(): ThemeMode {
   }
 }
 
+function loadSavedMailSettings(): UserMailSettings {
+  if (typeof window === 'undefined') return { ...DEFAULT_USER_MAIL_SETTINGS };
+  try {
+    const raw = window.localStorage.getItem(MAIL_SETTINGS_STORAGE_KEY);
+    if (!raw) return { ...DEFAULT_USER_MAIL_SETTINGS };
+    const parsed = JSON.parse(raw) as Partial<UserMailSettings>;
+    return { ...DEFAULT_USER_MAIL_SETTINGS, ...parsed };
+  } catch {
+    return { ...DEFAULT_USER_MAIL_SETTINGS };
+  }
+}
+
 export default function App() {
+  const [authenticatedUser, setAuthenticatedUser] = useState<AuthenticatedMailboxUser | null>(null);
+  const [authStatus, setAuthStatus] = useState<AuthStatusResponse | null>(null);
+  const [loadingAuthStatus, setLoadingAuthStatus] = useState(true);
+  const [authStatusError, setAuthStatusError] = useState<string | null>(null);
+  const [signedOutNotice, setSignedOutNotice] = useState<string | null>(null);
+
+  const activeUser: AuthenticatedMailboxUser = authenticatedUser ?? {
+    ...CURRENT_USER,
+    tenantId: INITIAL_TENANTS[0].id,
+    role: 'Super Admin',
+    authMethod: 'Password',
+    sessionStartedAt: '',
+  };
+
   const [section, setSection] = useState<WorkspaceSection>('mail');
   const [themeMode, setThemeMode] = useState<ThemeMode>(loadSavedThemeMode);
+  const [mailSettings, setMailSettings] = useState<UserMailSettings>(loadSavedMailSettings);
+  const [workspaceMinimized, setWorkspaceMinimized] = useState(false);
+  const { getMinimizedWorkspaceFrame } = useAdaptiveWindowSize();
   const [showProfileMenu, setShowProfileMenu] = useState(false);
   const [profileModalTab, setProfileModalTab] = useState<
-    'profile' | 'signatures' | 'autoArchive' | 'devices' | 'export' | null
+    'profile' | 'mail' | 'signatures' | 'autoArchive' | 'devices' | 'export' | null
   >(null);
 
   // Mail state + In-memory OpenSearch-style full-text search index
@@ -192,6 +240,7 @@ export default function App() {
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const [pendingUndo, setPendingUndo] = useState<PendingUndoSend | null>(null);
   const toastTimerRef = useRef<number | null>(null);
+  const markReadTimerRef = useRef<number | null>(null);
   const exportTimersRef = useRef<number[]>([]);
   const threadsRef = useRef<EmailThread[]>(threads);
   const autoArchiveRulesRef = useRef<AutoArchiveRule[]>(autoArchiveRules);
@@ -223,9 +272,42 @@ export default function App() {
     return undefined;
   }, [themeMode]);
 
+  const loadAuthStatus = async () => {
+    setLoadingAuthStatus(true);
+    setAuthStatusError(null);
+    try {
+      const status = await fetchAuthStatus();
+      setAuthStatus(status);
+    } catch (err) {
+      setAuthStatusError(
+        err instanceof Error ? err.message : 'Unable to reach mailbox authentication service.'
+      );
+    } finally {
+      setLoadingAuthStatus(false);
+    }
+  };
+
+  useEffect(() => {
+    void loadAuthStatus();
+  }, []);
+
+  useEffect(() => {
+    if (mailSettings.accentColor === 'blue') {
+      delete document.documentElement.dataset.accent;
+    } else {
+      document.documentElement.dataset.accent = mailSettings.accentColor;
+    }
+    try {
+      window.localStorage.setItem(MAIL_SETTINGS_STORAGE_KEY, JSON.stringify(mailSettings));
+    } catch {
+      // Ignore storage quota restrictions
+    }
+  }, [mailSettings]);
+
   useEffect(() => {
     return () => {
       exportTimersRef.current.forEach((id) => window.clearTimeout(id));
+      if (markReadTimerRef.current) window.clearTimeout(markReadTimerRef.current);
     };
   }, []);
 
@@ -326,18 +408,44 @@ export default function App() {
     };
   }, []);
 
-  const unreadInboxCount = threads.filter((t) => t.folder === 'inbox' && t.isUnread).length;
+  const unreadInboxCount = threads.filter(
+    (t) => t.folder === 'inbox' && t.isUnread && !t.isMuted
+  ).length;
   const archivedCount = threads.filter((t) => t.folder === 'archive').length;
   const openTaskCount = tasks.filter((t) => !t.completed).length;
 
   // Mail Handlers
   const handleSelectThread = (threadId: string | null) => {
+    if (markReadTimerRef.current) {
+      window.clearTimeout(markReadTimerRef.current);
+      markReadTimerRef.current = null;
+    }
     setSelectedThreadId(threadId);
-    if (threadId) {
+    if (!threadId) return;
+
+    if (mailSettings.autoMarkReadMode === 'immediate') {
       setThreads((prev) =>
         prev.map((t) => (t.id === threadId ? { ...t, isUnread: false } : t))
       );
+    } else if (mailSettings.autoMarkReadMode === 'after_2s') {
+      markReadTimerRef.current = window.setTimeout(() => {
+        if (selectedThreadIdRef.current === threadId) {
+          setThreads((prev) =>
+            prev.map((t) => (t.id === threadId ? { ...t, isUnread: false } : t))
+          );
+        }
+        markReadTimerRef.current = null;
+      }, 2000);
     }
+  };
+
+  const handleUpdateMailSettings = (patch: Partial<UserMailSettings>) => {
+    setMailSettings((prev) => ({ ...prev, ...patch }));
+  };
+
+  const handleResetMailSettings = () => {
+    setMailSettings({ ...DEFAULT_USER_MAIL_SETTINGS });
+    notify('Mail and display settings restored to defaults.');
   };
 
   const handleToggleStar = (threadId: string) => {
@@ -346,20 +454,246 @@ export default function App() {
     );
   };
 
-  const handleToggleFlag = (threadId: string) => {
-    let nextFlagged = false;
+  const handleTogglePin = (threadId: string) => {
+    const target = threads.find((t) => t.id === threadId);
+    const nextPinned = !target?.isPinned;
     setThreads((prev) =>
-      prev.map((t) => {
-        if (t.id !== threadId) return t;
-        nextFlagged = !t.isFlagged;
-        return { ...t, isFlagged: nextFlagged };
-      })
+      prev.map((t) => (t.id === threadId ? { ...t, isPinned: nextPinned } : t))
+    );
+    notify(nextPinned ? 'Pinned conversation to top.' : 'Unpinned conversation.');
+  };
+
+  const handleToggleFlag = (threadId: string) => {
+    const target = threads.find((t) => t.id === threadId);
+    const nextFlagged = !target?.isFlagged;
+    setThreads((prev) =>
+      prev.map((t) => (t.id === threadId ? { ...t, isFlagged: nextFlagged } : t))
     );
     notify(
       nextFlagged
-        ? 'Flagged conversation (exempt from auto-archive rules).'
+        ? 'Flagged conversation (exempt from auto-archive & elevated in Smart Sort).'
         : 'Removed conversation flag.'
     );
+  };
+
+  const handleToggleHighImportance = (threadId: string) => {
+    const target = threads.find((t) => t.id === threadId);
+    const nextImportance: 'high' | 'normal' =
+      target?.importance === 'high' ? 'normal' : 'high';
+    setThreads((prev) =>
+      prev.map((t) => (t.id === threadId ? { ...t, importance: nextImportance } : t))
+    );
+    notify(
+      nextImportance === 'high'
+        ? 'Marked conversation as High Importance.'
+        : 'Cleared High Importance priority flag.'
+    );
+  };
+
+  const handleToggleMuteThread = (threadId: string) => {
+    const target = threads.find((t) => t.id === threadId);
+    if (!target) return;
+
+    const nextMuted = !target.isMuted;
+    const nowDisplay = formatNowTime();
+
+    setThreads((prev) =>
+      prev.map((t) => {
+        if (t.id !== threadId) return t;
+        if (nextMuted) {
+          return {
+            ...t,
+            isMuted: true,
+            mutedAt: nowDisplay,
+            folder: 'archive',
+            isUnread: false,
+          };
+        }
+        return {
+          ...t,
+          isMuted: false,
+          mutedAt: undefined,
+          folder: t.folder === 'archive' ? 'inbox' : t.folder,
+        };
+      })
+    );
+
+    if (nextMuted && selectedThreadId === threadId && activeFolder !== 'archive') {
+      setSelectedThreadId(null);
+    } else if (!nextMuted && selectedThreadId === threadId && activeFolder === 'archive') {
+      setSelectedThreadId(null);
+    }
+
+    notify(
+      nextMuted
+        ? 'Thread muted, moved to Archive, and silenced from future inbox notifications.'
+        : 'Thread unmuted and restored to Inbox.'
+    );
+  };
+
+  const handleSimulateIncomingReply = (threadId: string) => {
+    const targetThread = threads.find((t) => t.id === threadId);
+    if (!targetThread) return;
+
+    const nowDisplay = formatNowTime();
+    const nowTs = Date.now();
+    const replyInternalId = `msg-in-${nowTs}`;
+    const externalParticipant =
+      targetThread.messages.find(
+        (m) => m.from.email.toLowerCase() !== CURRENT_USER.email.toLowerCase()
+      )?.from ??
+      targetThread.messages[0]?.to.find(
+        (r) => r.email.toLowerCase() !== CURRENT_USER.email.toLowerCase()
+      ) ?? {
+        name: 'Elena Rostova',
+        email: 'elena.rostova@acme-corp.com',
+        title: 'VP of Engineering',
+      };
+
+    const replyBody =
+      'Quick follow-up on this thread — sharing the latest status update and revised timeline notes for everyone on the distribution list.';
+
+    setThreads((prev) =>
+      prev.map((thread) => {
+        if (thread.id !== threadId) return thread;
+        const stayMutedArchived = Boolean(thread.isMuted);
+        return {
+          ...thread,
+          folder: stayMutedArchived ? 'archive' : 'inbox',
+          isUnread: stayMutedArchived ? false : true,
+          snippet: replyBody.slice(0, 120),
+          updatedAt: nowDisplay,
+          messages: [
+            ...thread.messages,
+            {
+              id: replyInternalId,
+              from: externalParticipant,
+              to: [
+                {
+                  name: CURRENT_USER.name,
+                  email: CURRENT_USER.email,
+                  avatar: CURRENT_USER.avatar,
+                  title: CURRENT_USER.title,
+                },
+              ],
+              sentAt: new Date().toISOString(),
+              displayTime: nowDisplay,
+              bodyParagraphs: [replyBody],
+              attachments: [],
+              auth: {
+                spf: 'pass',
+                dkim: 'pass',
+                dkimSelector: 'm2026q4',
+                dmarc: 'pass',
+                dmarcPolicy: 'reject',
+                tlsVersion: 'TLSv1.3 (TLS_AES_256_GCM_SHA384)',
+                mtaSts: 'enforced',
+                messageId: `<${nowTs}.reply@mx1.acme-corp.com>`,
+                returnPath: externalParticipant.email,
+                sourceIp: '198.51.100.72',
+              },
+            },
+          ],
+        };
+      })
+    );
+
+    // Muted threads strictly bypass inbox notifications and stay archived
+    if (!targetThread.isMuted) {
+      notify(`New reply from ${externalParticipant.name} in "${targetThread.subject}".`);
+    }
+  };
+
+  const handleRecallMessage = (threadId: string, messageId: string) => {
+    const targetThread = threads.find((t) => t.id === threadId);
+    const targetMsg = targetThread?.messages.find((m) => m.id === messageId);
+    if (!targetThread || !targetMsg || targetMsg.recallRecord) return;
+
+    const receipt = readReceipts[messageId] ?? targetMsg.readReceipt;
+    const readBy = receipt?.recipients.find((r) => r.status === 'read');
+    if (readBy) {
+      notify(
+        `Recall failed: ${readBy.recipientName} already read this message${
+          readBy.displayReadTime ? ` (${readBy.displayReadTime})` : ''
+        }.`
+      );
+      return;
+    }
+
+    const recalledStamp = new Date().toISOString().replace('T', ' ').slice(0, 19) + ' UTC';
+    const displayRecalledTime = formatNowTime();
+    const auditLogId = `aud-recall-${Date.now()}`;
+    const retractedFrom = targetMsg.to.map((r) => r.email);
+    const recipientSummary = retractedFrom.join(', ') || 'recipient';
+    const isLatestMessage =
+      targetThread.messages[targetThread.messages.length - 1]?.id === messageId;
+
+    setThreads((prev) =>
+      prev.map((t) => {
+        if (t.id !== threadId) return t;
+        return {
+          ...t,
+          snippet: isLatestMessage
+            ? `Message recalled · Finalized in system logs (${auditLogId})`
+            : t.snippet,
+          messages: t.messages.map((m) =>
+            m.id === messageId
+              ? {
+                  ...m,
+                  bodyParagraphs: [],
+                  attachments: [],
+                  readReceiptRequested: false,
+                  readReceipt: undefined,
+                  recallRecord: {
+                    recalledAt: recalledStamp,
+                    displayRecalledTime,
+                    auditLogId,
+                    retractedFrom,
+                    finalizedInLogs: true,
+                  },
+                }
+              : m
+          ),
+        };
+      })
+    );
+
+    removeReadReceiptTracking(messageId);
+    setReadReceipts((prev) => {
+      if (!(messageId in prev)) return prev;
+      const next = { ...prev };
+      delete next[messageId];
+      return next;
+    });
+
+    if (pendingUndo?.threadId === threadId) {
+      setPendingUndo(null);
+    }
+
+    setTenants((prev) =>
+      prev.map((ten) =>
+        ten.id === 'ten-acme'
+          ? {
+              ...ten,
+              traces: ten.traces.filter((tr) => tr.messageId !== targetMsg.auth.messageId),
+              auditLogs: [
+                {
+                  id: auditLogId,
+                  timestamp: recalledStamp,
+                  actor: CURRENT_USER.email,
+                  action: 'MESSAGE_RECALLED',
+                  target: `${recipientSummary} (${targetMsg.auth.messageId})`,
+                  ipAddress: '198.51.100.40',
+                  outcome: 'Success',
+                },
+                ...ten.auditLogs,
+              ],
+            }
+          : ten
+      )
+    );
+
+    notify(`Message recalled and finalized in system logs (${auditLogId}).`);
   };
 
   // Auto-Archive Rule & Sync Config Handlers
@@ -429,10 +763,56 @@ export default function App() {
     );
   };
 
+  const handleBulkMarkRead = (threadIds: string[], unread: boolean) => {
+    const idSet = new Set(threadIds);
+    setThreads((prev) =>
+      prev.map((t) => (idSet.has(t.id) ? { ...t, isUnread: unread } : t))
+    );
+    notify(
+      `Marked ${threadIds.length} ${
+        threadIds.length === 1 ? 'conversation' : 'conversations'
+      } as ${unread ? 'unread' : 'read'}.`
+    );
+  };
+
+  const handleBulkPinThreads = (threadIds: string[], pinned: boolean) => {
+    const idSet = new Set(threadIds);
+    setThreads((prev) =>
+      prev.map((t) => (idSet.has(t.id) ? { ...t, isPinned: pinned } : t))
+    );
+    notify(
+      `${pinned ? 'Pinned' : 'Unpinned'} ${threadIds.length} ${
+        threadIds.length === 1 ? 'conversation' : 'conversations'
+      }${pinned ? ' to top' : ''}.`
+    );
+  };
+
+  const handleBulkStarThreads = (threadIds: string[], starred: boolean) => {
+    const idSet = new Set(threadIds);
+    setThreads((prev) =>
+      prev.map((t) => (idSet.has(t.id) ? { ...t, isStarred: starred } : t))
+    );
+    notify(
+      `${starred ? 'Starred' : 'Removed stars from'} ${threadIds.length} ${
+        threadIds.length === 1 ? 'conversation' : 'conversations'
+      }.`
+    );
+  };
+
   const handleMoveThreads = (threadIds: string[], targetFolder: FolderId) => {
     const idSet = new Set(threadIds);
     setThreads((prev) =>
-      prev.map((t) => (idSet.has(t.id) ? { ...t, folder: targetFolder } : t))
+      prev.map((t) =>
+        idSet.has(t.id)
+          ? {
+              ...t,
+              folder: targetFolder,
+              ...(targetFolder === 'inbox' && t.isMuted
+                ? { isMuted: false, mutedAt: undefined }
+                : {}),
+            }
+          : t
+      )
     );
     if (selectedThreadId && idSet.has(selectedThreadId)) {
       setSelectedThreadId(null);
@@ -488,7 +868,9 @@ export default function App() {
   };
 
   const handleOpenCompose = (prefill?: Partial<ComposeDraft>) => {
-    const defaultSig = signatures.find((s) => s.isDefault)?.id ?? '';
+    const defaultSig = mailSettings.autoIncludeSignature
+      ? signatures.find((s) => s.isDefault)?.id ?? ''
+      : '';
     setComposeDraft({
       to: prefill?.to ?? '',
       cc: prefill?.cc ?? '',
@@ -545,10 +927,10 @@ export default function App() {
         {
           id: newMessageId,
           from: {
-            name: CURRENT_USER.name,
-            email: CURRENT_USER.email,
-            avatar: CURRENT_USER.avatar,
-            title: CURRENT_USER.title,
+            name: activeUser.name,
+            email: activeUser.email,
+            avatar: activeUser.avatar,
+            title: activeUser.title,
           },
           to: recipients,
           sentAt: new Date().toISOString(),
@@ -564,7 +946,7 @@ export default function App() {
             tlsVersion: 'TLSv1.3 (TLS_AES_256_GCM_SHA384)',
             mtaSts: 'enforced',
             messageId: `<${nowTs}@mx1.acme-corp.com>`,
-            returnPath: CURRENT_USER.email,
+            returnPath: activeUser.email,
             sourceIp: '198.51.100.40',
           },
           readReceiptRequested: Boolean(draft.requestReadReceipt),
@@ -620,9 +1002,23 @@ export default function App() {
     );
 
     if (isScheduled) {
-      notify(`Scheduled delivery for ${draft.scheduledFor}.`);
+      notify(
+        `Scheduled delivery for ${draft.scheduledFor}${
+          draft.requestReadReceipt ? ' · Read receipt requested' : ''
+        }.`
+      );
+    } else if (mailSettings.undoSendSeconds > 0) {
+      setPendingUndo({
+        threadId: newThreadId,
+        draft,
+        secondsLeft: mailSettings.undoSendSeconds,
+      });
     } else {
-      setPendingUndo({ threadId: newThreadId, draft, secondsLeft: 5 });
+      notify(
+        `Message sent via TLS 1.3${
+          draft.requestReadReceipt ? ' · Read receipt requested' : ''
+        }.`
+      );
     }
   };
 
@@ -635,6 +1031,16 @@ export default function App() {
   };
 
   const handleSaveDraft = (draft: ComposeDraft) => {
+    const parseParticipants = (raw: string) =>
+      raw
+        .split(/[;,]/)
+        .map((s) => s.trim())
+        .filter(Boolean)
+        .map((email) => ({ name: email.split('@')[0], email }));
+
+    const ccList = parseParticipants(draft.cc);
+    const bccList = parseParticipants(draft.bcc);
+
     const draftThread: EmailThread = {
       id: `thr-draft-${Date.now()}`,
       subject: draft.subject ? `Draft: ${draft.subject}` : 'Draft: (No Subject)',
@@ -642,6 +1048,7 @@ export default function App() {
       labels: [],
       isUnread: false,
       isStarred: false,
+      scheduledFor: draft.scheduledFor,
       snippet: draft.body.slice(0, 110) || 'Empty draft saved.',
       updatedAt: formatNowTime(),
       messages: [
@@ -653,12 +1060,15 @@ export default function App() {
             avatar: CURRENT_USER.avatar,
           },
           to: draft.to
-            ? [{ name: draft.to, email: draft.to }]
+            ? parseParticipants(draft.to)
             : [{ name: '(No recipient)', email: '' }],
+          cc: ccList.length > 0 ? ccList : undefined,
+          bcc: bccList.length > 0 ? bccList : undefined,
           sentAt: new Date().toISOString(),
           displayTime: `Draft saved ${formatNowTime()}`,
           bodyParagraphs: [draft.body],
           attachments: draft.attachments,
+          readReceiptRequested: Boolean(draft.requestReadReceipt),
           auth: {
             spf: 'none',
             dkim: 'none',
@@ -676,7 +1086,11 @@ export default function App() {
     };
     setThreads((prev) => [draftThread, ...prev]);
     setComposeDraft(null);
-    notify('Saved to Drafts.');
+    notify(
+      draft.requestReadReceipt
+        ? 'Saved to Drafts (read receipt request enabled).'
+        : 'Saved to Drafts.'
+    );
   };
 
   const handleInlineReply = (
@@ -718,6 +1132,8 @@ export default function App() {
             : [lastMsg.from];
         return {
           ...thread,
+          folder: thread.isMuted ? 'archive' : thread.folder,
+          isUnread: thread.isMuted ? false : thread.isUnread,
           snippet: body.slice(0, 120),
           updatedAt: nowDisplay,
           messages: [
@@ -807,6 +1223,22 @@ export default function App() {
     } finally {
       setSyncingReceipts(false);
     }
+  };
+
+  const handleCycleReadReceiptStatus = (
+    messageId: string,
+    fallbackRecipients?: Array<{ name: string; email: string }>
+  ) => {
+    const result = cycleMessageReadReceiptStatus(messageId, fallbackRecipients);
+    if (!result) return;
+    setReadReceipts((prev) => ({ ...prev, [messageId]: result.record }));
+    const label =
+      result.nextState === 'pending'
+        ? 'Pending'
+        : result.nextState === 'delivered'
+          ? 'Delivered (RFC 3798)'
+          : 'Read (RFC 3798)';
+    notify(`Read receipt status updated to ${label}.`);
   };
 
   const handleCreateTaskFromThread = (thread: EmailThread) => {
@@ -1045,12 +1477,12 @@ export default function App() {
           direction: probeDirection,
           sender:
             probeDirection === 'Inbound'
-              ? 'compliance-probe@meridian-audit.net'
+              ? 'compliance-probe@alphanova-audit.net'
               : `postmaster@${primaryDom}`,
           recipient:
             probeDirection === 'Inbound'
               ? `postmaster@${primaryDom}`
-              : 'compliance-probe@meridian-audit.net',
+              : 'compliance-probe@alphanova-audit.net',
           subject: `[Journaling Probe] Envelope Verification (${ten.name})`,
         });
         return {
@@ -1559,7 +1991,7 @@ export default function App() {
               type: 'MX' as const,
               purpose: 'MX' as const,
               host: '@',
-              value: 'mx1.meridian-edge.net',
+              value: 'mx1.alphanova-edge.net',
               priority: 10,
               status: 'pending' as const,
             },
@@ -1568,7 +2000,7 @@ export default function App() {
               type: 'TXT' as const,
               purpose: 'SPF' as const,
               host: '@',
-              value: 'v=spf1 include:_spf.meridian-edge.net -all',
+              value: 'v=spf1 include:_spf.alphanova-edge.net -all',
               status: 'pending' as const,
             },
             {
@@ -2032,8 +2464,8 @@ export default function App() {
     const scoped = filterThreadsForExport(snapshotThreads, options.scope);
     const messagesCount = scoped.reduce((acc, t) => acc + t.messages.length, 0);
     const dateSlug = new Date().toISOString().slice(0, 10);
-    const safeEmailSlug = CURRENT_USER.email.replace(/[^a-z0-9._-]/gi, '_');
-    const pendingFilename = `meridian-mailbox-${safeEmailSlug}-${dateSlug}.${options.format}`;
+    const safeEmailSlug = activeUser.email.replace(/[^a-z0-9._-]/gi, '_');
+    const pendingFilename = `alphanova-mailbox-${safeEmailSlug}-${dateSlug}.${options.format}`;
 
     const queuedJob: MailboxExportJob = {
       id: jobId,
@@ -2090,9 +2522,9 @@ export default function App() {
       const artifact = buildMailboxExportArtifact(
         snapshotThreads,
         {
-          name: CURRENT_USER.name,
-          email: CURRENT_USER.email,
-          tenantName: CURRENT_USER.tenantName,
+          name: activeUser.name,
+          email: activeUser.email,
+          tenantName: activeUser.tenantName,
         },
         options
       );
@@ -2167,8 +2599,86 @@ export default function App() {
     notify('Workspace reset to default enterprise dataset.');
   };
 
+  const handleAuthenticated = (session: AuthSessionResult) => {
+    setAuthenticatedUser(session.user);
+    setSignedOutNotice(null);
+    setAuthStatus((prev) => (prev ? { ...prev, requiresInitialSetup: false } : prev));
+    const matchedTenant = tenants.find((t) => t.id === session.user.tenantId);
+    if (matchedTenant) {
+      setActiveTenantId(matchedTenant.id);
+    }
+    const targetTenantId = matchedTenant?.id ?? tenants[0]?.id;
+    if (targetTenantId) {
+      setTenants((prev) =>
+        prev.map((t) =>
+          t.id === targetTenantId
+            ? {
+                ...t,
+                auditLogs: [
+                  {
+                    id: `aud-login-${Date.now()}`,
+                    timestamp: formatUtcTimestamp(),
+                    actor: session.user.email,
+                    action: 'Mailbox Signed In',
+                    target: `${session.user.name} (${session.user.role}) · ${session.user.authMethod}`,
+                    ipAddress: '198.51.100.40',
+                    outcome: 'Success' as const,
+                  },
+                  ...t.auditLogs,
+                ],
+              }
+            : t
+        )
+      );
+    }
+    notify(`Signed in to AlphaNova Mail as ${session.user.name} (${session.user.email}).`);
+  };
+
+  const handleLogout = async () => {
+    const departingUser = authenticatedUser;
+    await logoutFromMailbox();
+    clearQuickCategoryCache();
+    setShowProfileMenu(false);
+    setProfileModalTab(null);
+    setComposeDraft(null);
+    setPendingUndo(null);
+    setAuthenticatedUser(null);
+
+    if (departingUser) {
+      const targetTenantId =
+        tenants.find((t) => t.id === departingUser.tenantId)?.id ?? tenants[0]?.id;
+      if (targetTenantId) {
+        setTenants((prev) =>
+          prev.map((t) =>
+            t.id === targetTenantId
+              ? {
+                  ...t,
+                  auditLogs: [
+                    {
+                      id: `aud-logout-${Date.now()}`,
+                      timestamp: formatUtcTimestamp(),
+                      actor: departingUser.email,
+                      action: 'Mailbox Signed Out',
+                      target: 'Bearer session token revoked server-side',
+                      ipAddress: '198.51.100.40',
+                      outcome: 'Success' as const,
+                    },
+                    ...t.auditLogs,
+                  ],
+                }
+              : t
+          )
+        );
+      }
+      setSignedOutNotice(
+        `You have signed out of ${departingUser.email}. Your active session token has been revoked.`
+      );
+    }
+    void loadAuthStatus();
+  };
+
   const activeTenant = tenants.find((t) => t.id === activeTenantId) ?? tenants[0];
-  const activeTenantName = activeTenant?.name ?? CURRENT_USER.tenantName;
+  const activeTenantName = activeTenant?.name ?? activeUser.tenantName;
   const activeTenantResources = activeTenant?.resources ?? [];
   const isArchiveNavActive =
     section === 'mail' &&
@@ -2192,8 +2702,48 @@ export default function App() {
     }
   };
 
+  const minimizedWorkspaceFrame = getMinimizedWorkspaceFrame();
+
+  if (!authenticatedUser) {
+    return (
+      <MailboxAuthScreen
+        authStatus={authStatus}
+        loadingStatus={loadingAuthStatus}
+        statusError={authStatusError}
+        signedOutNotice={signedOutNotice}
+        themeMode={themeMode}
+        onCycleThemeMode={handleCycleThemeMode}
+        onRetryStatus={() => void loadAuthStatus()}
+        onAuthenticated={handleAuthenticated}
+      />
+    );
+  }
+
   return (
-    <div className="h-screen w-screen flex flex-col overflow-hidden bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100">
+    <div
+      className={
+        workspaceMinimized
+          ? 'h-screen w-screen flex items-center justify-center overflow-hidden bg-slate-100 dark:bg-slate-900 p-2 sm:p-4 transition-colors'
+          : 'h-screen w-screen flex flex-col overflow-hidden bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100'
+      }
+    >
+      <div
+        className={`flex flex-col overflow-hidden bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 transition-[width,height] duration-150 ${
+          workspaceMinimized
+            ? 'rounded-xl border border-slate-300/90 dark:border-slate-700 shadow-2xl'
+            : 'h-full w-full'
+        }`}
+        style={
+          workspaceMinimized
+            ? {
+                width: minimizedWorkspaceFrame.width,
+                height: minimizedWorkspaceFrame.height,
+                maxWidth: minimizedWorkspaceFrame.maxWidth,
+                maxHeight: minimizedWorkspaceFrame.maxHeight,
+              }
+            : undefined
+        }
+      >
       {/* Top Workspace Header — Strictly Clean Enterprise Bar */}
       <header className="h-14 shrink-0 flex items-center justify-between gap-6 px-4 sm:px-5 border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 z-20">
         {/* Zone 1: Brand Wordmark & Contextual Breadcrumb */}
@@ -2203,7 +2753,7 @@ export default function App() {
             onClick={() => setSection('mail')}
             className="font-display text-base font-bold tracking-tight text-slate-950 dark:text-white whitespace-nowrap shrink-0 cursor-pointer"
           >
-            Meridian
+            AlphaNova
           </button>
           <span className="text-slate-300 dark:text-slate-700 select-none" aria-hidden="true">
             /
@@ -2222,8 +2772,33 @@ export default function App() {
           </span>
         </div>
 
-        {/* Zone 2: Theme Toggle + Primary Action + Account Profile */}
-        <div className="flex items-center gap-2.5 shrink-0">
+        {/* Zone 2: Window Auto-Fit Minimize + Theme Toggle + Primary Action + Account Profile */}
+        <div className="flex items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={() => setWorkspaceMinimized((prev) => !prev)}
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              workspaceMinimized
+                ? 'border-blue-300 bg-blue-50/80 text-blue-800 hover:bg-blue-100/80 dark:border-blue-800 dark:bg-blue-950/60 dark:text-blue-200'
+                : 'border-slate-200 dark:border-slate-800 text-slate-600 hover:text-slate-950 hover:bg-slate-100 dark:text-slate-300 dark:hover:text-white dark:hover:bg-slate-900'
+            }`}
+            title={
+              workspaceMinimized
+                ? `Restore full viewport (currently auto-fitted ${minimizedWorkspaceFrame.width}×${minimizedWorkspaceFrame.height} for ${minimizedWorkspaceFrame.screenProfile})`
+                : `Minimize window to auto-fit ${minimizedWorkspaceFrame.screenProfile} screen size (${minimizedWorkspaceFrame.width}×${minimizedWorkspaceFrame.height})`
+            }
+            aria-label={workspaceMinimized ? 'Restore full window size' : 'Minimize window to fit screen'}
+          >
+            {workspaceMinimized ? (
+              <Maximize2 className="w-3.5 h-3.5" />
+            ) : (
+              <Minimize2 className="w-3.5 h-3.5" />
+            )}
+            <span className="hidden lg:inline">
+              {workspaceMinimized ? 'Restore' : 'Minimize'}
+            </span>
+          </button>
+
           <button
             type="button"
             onClick={handleCycleThemeMode}
@@ -2257,9 +2832,9 @@ export default function App() {
               className="flex items-center gap-2 p-1 pr-2 rounded-md hover:bg-slate-100 dark:hover:bg-slate-900 transition-colors cursor-pointer"
               aria-label="Account settings and theme"
             >
-              <Avatar name={CURRENT_USER.name} src={CURRENT_USER.avatar} size="sm" />
+              <Avatar name={activeUser.name} src={activeUser.avatar} size="sm" />
               <span className="hidden md:inline text-xs font-medium text-slate-700 dark:text-slate-200 whitespace-nowrap">
-                {CURRENT_USER.name}
+                {activeUser.name}
               </span>
             </button>
 
@@ -2267,13 +2842,13 @@ export default function App() {
               <div className="absolute right-0 mt-2 w-64 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-lg py-2 z-40">
                 <div className="px-4 py-2.5 border-b border-slate-100 dark:border-slate-800">
                   <div className="text-sm font-semibold text-slate-950 dark:text-white">
-                    {CURRENT_USER.name}
+                    {activeUser.name}
                   </div>
                   <div className="text-xs font-mono text-slate-500 dark:text-slate-400 truncate mt-0.5">
-                    {CURRENT_USER.email}
+                    {activeUser.email}
                   </div>
                   <div className="text-[11px] text-emerald-700 dark:text-emerald-400 mt-1">
-                    OIDC Passkey Session · Super Admin
+                    Signed In · {activeUser.role}
                   </div>
                 </div>
 
@@ -2288,6 +2863,22 @@ export default function App() {
                   >
                     <SlidersHorizontal className="w-3.5 h-3.5" />
                     Profile Settings
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowProfileMenu(false);
+                      setProfileModalTab('mail');
+                    }}
+                    className="w-full flex items-center justify-between gap-2 px-4 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                  >
+                    <span className="flex items-center gap-2">
+                      <Palette className="w-3.5 h-3.5" />
+                      Mail &amp; Display Settings
+                    </span>
+                    <span className="font-mono text-[10px] capitalize text-slate-400">
+                      {mailSettings.readingPanePosition}
+                    </span>
                   </button>
                   <button
                     type="button"
@@ -2395,6 +2986,15 @@ export default function App() {
                     <RotateCcw className="w-3.5 h-3.5" />
                     Reset Workspace State
                   </button>
+                  <div className="my-1 border-t border-slate-100 dark:border-slate-800" />
+                  <button
+                    type="button"
+                    onClick={() => void handleLogout()}
+                    className="w-full flex items-center gap-2 px-4 py-2 text-xs font-semibold text-rose-700 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 cursor-pointer"
+                  >
+                    <LogOut className="w-3.5 h-3.5" />
+                    Sign Out
+                  </button>
                 </div>
               </div>
             )}
@@ -2461,13 +3061,27 @@ export default function App() {
               </div>
             );
           })}
+
+          <button
+            type="button"
+            onClick={() => void handleLogout()}
+            title={`Sign out of ${activeUser.email}`}
+            aria-label="Sign out of mailbox"
+            className="mt-auto w-13 py-2 flex flex-col items-center justify-center gap-1 rounded-md text-slate-500 hover:text-rose-700 hover:bg-rose-50 dark:text-slate-400 dark:hover:text-rose-400 dark:hover:bg-rose-950/40 transition-colors cursor-pointer"
+          >
+            <LogOut className="w-4 h-4" />
+            <span className="text-[10px] font-medium whitespace-nowrap">Sign Out</span>
+          </button>
         </nav>
 
         {/* Active Module Viewport */}
         <div className="flex-1 flex flex-col min-w-0 min-h-0 overflow-hidden">
           {section === 'mail' && (
             <MailView
+              currentUser={activeUser}
               threads={threads}
+              mailSettings={mailSettings}
+              onOpenMailSettings={() => setProfileModalTab('mail')}
               searchIndex={searchIndex}
               customFolders={customFolders}
               smartFolders={smartFolders}
@@ -2479,6 +3093,7 @@ export default function App() {
               templates={templates}
               readReceipts={readReceipts}
               syncingReceipts={syncingReceipts}
+              securityPolicies={activeTenant?.policies ?? []}
               activeFolder={activeFolder}
               activeLabel={activeLabel}
               activeSmartFolderId={activeSmartFolderId}
@@ -2488,8 +3103,16 @@ export default function App() {
               onSelectSmartFolder={setActiveSmartFolderId}
               onSelectThread={handleSelectThread}
               onToggleStar={handleToggleStar}
+              onTogglePin={handleTogglePin}
               onToggleFlag={handleToggleFlag}
+              onToggleHighImportance={handleToggleHighImportance}
+              onToggleMuteThread={handleToggleMuteThread}
+              onSimulateIncomingReply={handleSimulateIncomingReply}
+              onRecallMessage={handleRecallMessage}
               onToggleRead={handleToggleRead}
+              onBulkMarkRead={handleBulkMarkRead}
+              onBulkPinThreads={handleBulkPinThreads}
+              onBulkStarThreads={handleBulkStarThreads}
               onMoveThreads={handleMoveThreads}
               onDeleteThreads={handleDeleteThreads}
               onAddCustomFolder={(name) => {
@@ -2524,6 +3147,7 @@ export default function App() {
               onRebuildSearchIndex={handleRebuildSearchIndex}
               onSyncReadReceipts={handleSyncReadReceipts}
               onSimulateRecipientRead={handleSimulateRecipientRead}
+              onCycleReadReceiptStatus={handleCycleReadReceiptStatus}
               onQuickCategorizeThread={handleQuickCategorizeThread}
               onNotify={notify}
             />
@@ -2687,18 +3311,24 @@ export default function App() {
           onClose={() => setComposeDraft(null)}
           onSend={handleSendMessage}
           onSaveDraft={handleSaveDraft}
+          onDraftChange={setComposeDraft}
           onApplyTemplate={handleApplyTemplateInCompose}
           onSaveAsTemplate={handleAddTemplate}
           onOpenSignatureSettings={() => setProfileModalTab('signatures')}
         />
       )}
 
-      {/* User Profile Settings, HTML Signatures, Auto-Archive, Mobile Devices & Export Modal */}
+      {/* User Profile Settings, Mail Display, HTML Signatures, Auto-Archive, Mobile Devices & Export Modal */}
       {profileModalTab && (
         <ProfileSettingsModal
+          currentUser={activeUser}
+          onLogout={() => void handleLogout()}
           initialTab={profileModalTab}
           themeMode={themeMode}
           onChangeThemeMode={setThemeMode}
+          mailSettings={mailSettings}
+          onUpdateMailSettings={handleUpdateMailSettings}
+          onResetMailSettings={handleResetMailSettings}
           signatures={signatures}
           threads={threads}
           labels={labels}
@@ -2736,6 +3366,7 @@ export default function App() {
         >
           <span className="tabular-nums">
             Message queued for TLS 1.3 delivery ({pendingUndo.secondsLeft}s)
+            {pendingUndo.draft.requestReadReceipt ? ' · Read receipt requested' : ''}
           </span>
           <button
             type="button"
@@ -2773,6 +3404,7 @@ export default function App() {
           </button>
         </div>
       )}
+      </div>
     </div>
   );
 }

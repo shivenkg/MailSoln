@@ -72,7 +72,7 @@ export function buildMessageTracePipeline(
       {
         id: `${trace.id}-h1`,
         stage: 'SMTP Edge Gate',
-        component: `mx1.meridian-edge.net:25 (Postfix)`,
+        component: `mx1.alphanova-edge.net:25 (Postfix)`,
         offsetMs: 0,
         durationMs: total,
         status: 'blocked',
@@ -228,7 +228,7 @@ export function buildMessageTracePipeline(
     {
       id: `${trace.id}-h1`,
       stage: 'SMTP Edge Gate',
-      component: isInternal ? `lmtp-internal.${primaryDomain}` : `mx1.meridian-edge.net:25 (Postfix)`,
+      component: isInternal ? `lmtp-internal.${primaryDomain}` : `mx1.alphanova-edge.net:25 (Postfix)`,
       offsetMs: 0,
       durationMs: t1,
       status: 'passed',
@@ -284,7 +284,7 @@ export function buildMessageTracePipeline(
           ? `S3 MIME stored · BCC journaled`
           : 'Encrypted S3 MIME written · Sieve applied',
       details: [
-        { label: 'S3 Object Key', value: isQuarantined ? `s3://meridian/quarantine/${trace.id}.eml` : `s3://meridian/${tenant.slug}/${trace.id}.eml` },
+        { label: 'S3 Object Key', value: isQuarantined ? `s3://alphanova/quarantine/${trace.id}.eml` : `s3://alphanova/${tenant.slug}/${trace.id}.eml` },
         { label: 'Compliance BCC', value: journalingActive && !isQuarantined ? tenant.journaling.destinationEmail : isQuarantined ? 'Deferred until release' : 'Disabled' },
         { label: 'KMS Encryption', value: `Per-tenant CMK (${tenant.slug})` },
       ],

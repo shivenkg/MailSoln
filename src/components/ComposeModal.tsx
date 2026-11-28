@@ -1,4 +1,4 @@
-import { useMemo, useState, useRef } from 'react';
+import { useEffect, useMemo, useState, useRef } from 'react';
 import {
   X,
   Paperclip,
@@ -12,6 +12,7 @@ import {
   Trash2,
   Maximize2,
   Minimize2,
+  Minus,
   FileText,
   LayoutTemplate,
   BookmarkPlus,
@@ -19,6 +20,9 @@ import {
   Globe,
   ChevronDown,
   ChevronUp,
+  PenLine,
+  RefreshCw,
+  Check,
 } from 'lucide-react';
 import {
   ComposeDraft,
@@ -31,6 +35,8 @@ import {
 } from '../types';
 import { SafeHtmlSignature, htmlToPlainText } from '../utils/safeHtmlSignature';
 import { computeSmartSendSuggestions } from '../utils/smartSend';
+import { generateSubjectLineSuggestions } from '../utils/subjectLineAssistant';
+import { useAdaptiveWindowSize } from '../hooks/useAdaptiveWindowSize';
 
 interface ComposeModalProps {
   initialDraft: ComposeDraft;
@@ -41,6 +47,7 @@ interface ComposeModalProps {
   onClose: () => void;
   onSend: (draft: ComposeDraft) => void;
   onSaveDraft: (draft: ComposeDraft) => void;
+  onDraftChange?: (draft: ComposeDraft) => void;
   onApplyTemplate?: (templateId: string) => void;
   onSaveAsTemplate: (tpl: Omit<EmailTemplate, 'id' | 'updatedAt' | 'usageCount'>) => void;
   onOpenSignatureSettings?: () => void;
@@ -75,6 +82,7 @@ export function ComposeModal({
   onClose,
   onSend,
   onSaveDraft,
+  onDraftChange,
   onApplyTemplate,
   onSaveAsTemplate,
   onOpenSignatureSettings,
@@ -83,10 +91,27 @@ export function ComposeModal({
     ...initialDraft,
     requestReadReceipt: Boolean(initialDraft.requestReadReceipt),
   });
+  const isInitialDraftMountRef = useRef(true);
+
+  useEffect(() => {
+    if (isInitialDraftMountRef.current) {
+      isInitialDraftMountRef.current = false;
+      return;
+    }
+    onDraftChange?.(draft);
+  }, [draft, onDraftChange]);
   const [showCcBcc, setShowCcBcc] = useState(Boolean(initialDraft.cc || initialDraft.bcc));
   const [expanded, setExpanded] = useState(false);
+  const [minimized, setMinimized] = useState(false);
+  const { getMinimizedFloatingWidth, getComposeFrame } = useAdaptiveWindowSize();
+  const composeFrame = getComposeFrame(expanded);
+  const minimizedWidth = getMinimizedFloatingWidth();
   const [showScheduleMenu, setShowScheduleMenu] = useState(false);
   const [showSmartSendSlots, setShowSmartSendSlots] = useState(false);
+  const [showSubjectAssistant, setShowSubjectAssistant] = useState(
+    Boolean(initialDraft.replyToThreadId)
+  );
+  const [subjectVariantSeed, setSubjectVariantSeed] = useState(0);
   const [selectedTemplateId, setSelectedTemplateId] = useState('');
   const [showSaveTemplateBar, setShowSaveTemplateBar] = useState(false);
   const [newTemplateName, setNewTemplateName] = useState('');
@@ -101,6 +126,26 @@ export function ComposeModal({
   const smartSendAnalysis = useMemo(
     () => computeSmartSendSuggestions(draft.to, contacts, threads),
     [draft.to, contacts, threads]
+  );
+
+  const subjectAssistantResult = useMemo(
+    () =>
+      generateSubjectLineSuggestions({
+        replyToThreadId: draft.replyToThreadId,
+        to: draft.to,
+        currentSubject: draft.subject,
+        draftBody: draft.body,
+        threads,
+        variantSeed: subjectVariantSeed,
+      }),
+    [
+      draft.replyToThreadId,
+      draft.to,
+      draft.subject,
+      draft.body,
+      threads,
+      subjectVariantSeed,
+    ]
   );
 
   const topSmartSuggestion = smartSendAnalysis?.suggestions[0] ?? null;
@@ -181,7 +226,7 @@ export function ComposeModal({
   const handleAttachSampleSpec = () => {
     const sample: EmailAttachment = {
       id: `att-sample-${Date.now()}`,
-      filename: 'Meridian-SMTP-Compliance-Summary.pdf',
+      filename: 'AlphaNova-SMTP-Compliance-Summary.pdf',
       sizeBytes: 482400,
       mimeType: 'application/pdf',
       sha256: '9f86d081884c7d659a2feaa0c55ad015',
@@ -222,34 +267,41 @@ export function ComposeModal({
     });
   };
 
-  return (
-    <div
-      className="fixed inset-0 z-50 flex items-end justify-end bg-slate-950/25 p-3 sm:p-5 dark:bg-slate-950/60"
-      role="dialog"
-      aria-modal="true"
-      aria-label="Compose message"
-    >
+  if (minimized) {
+    return (
       <div
-        className={`flex flex-col bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg shadow-xl overflow-hidden transition-all duration-150 ${
-          expanded
-            ? 'w-full max-w-4xl h-[86vh] m-auto'
-            : 'w-full max-w-2xl h-[640px] max-h-[90vh]'
-        }`}
+        className="fixed bottom-3 right-3 sm:bottom-5 sm:right-5 z-50 pointer-events-auto"
+        style={{ width: minimizedWidth }}
+        role="dialog"
+        aria-modal="false"
+        aria-label="Minimized compose window"
       >
-        {/* Header */}
-        <div className="flex items-center justify-between gap-4 px-4 py-3 border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900">
-          <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100 whitespace-nowrap">
-            {draft.replyToThreadId ? 'Reply to Conversation' : 'New Message'}
-          </h2>
-          <div className="flex items-center gap-1">
+        <div className="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-xl px-3.5 py-2.5 flex items-center justify-between gap-2.5">
+          <button
+            type="button"
+            onClick={() => setMinimized(false)}
+            className="min-w-0 flex-1 text-left cursor-pointer"
+            title="Restore compose window"
+          >
+            <div className="text-xs font-semibold text-slate-950 dark:text-white truncate">
+              {draft.subject.trim() || (draft.replyToThreadId ? 'Reply Draft' : 'New Message')}
+            </div>
+            <div className="text-[11px] font-mono text-slate-500 dark:text-slate-400 truncate mt-0.5">
+              {draft.to.trim() ? `To: ${draft.to.trim()}` : 'No recipient yet'}
+            </div>
+          </button>
+          <div className="flex items-center gap-1 shrink-0">
             <button
               type="button"
-              onClick={() => setExpanded((prev) => !prev)}
-              className="p-1.5 rounded text-slate-500 hover:text-slate-900 hover:bg-slate-200/60 dark:text-slate-400 dark:hover:text-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
-              title={expanded ? 'Compact view' : 'Expand composer'}
-              aria-label={expanded ? 'Compact view' : 'Expand composer'}
+              onClick={() => {
+                setMinimized(false);
+                setExpanded(false);
+              }}
+              className="p-1.5 rounded text-slate-500 hover:text-slate-900 hover:bg-slate-100 dark:text-slate-400 dark:hover:text-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+              title="Restore compose window"
+              aria-label="Restore compose window"
             >
-              {expanded ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
+              <Maximize2 className="w-3.5 h-3.5" />
             </button>
             <button
               type="button"
@@ -260,12 +312,139 @@ export function ComposeModal({
                   onClose();
                 }
               }}
-              className="p-1.5 rounded text-slate-500 hover:text-slate-900 hover:bg-slate-200/60 dark:text-slate-400 dark:hover:text-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
-              title="Save draft and close"
-              aria-label="Save draft and close"
+              className="p-1.5 rounded text-slate-500 hover:text-slate-900 hover:bg-slate-100 dark:text-slate-400 dark:hover:text-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+              title="Save draft & close"
+              aria-label="Close composer"
             >
-              <X className="w-4 h-4" />
+              <X className="w-3.5 h-3.5" />
             </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-end justify-end bg-slate-950/25 p-3 sm:p-5 dark:bg-slate-950/60"
+      role="dialog"
+      aria-modal="true"
+      aria-label="Compose message"
+    >
+      <div
+        className={`flex flex-col bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg shadow-xl overflow-hidden transition-[width,height] duration-150 ${
+          expanded ? 'm-auto' : ''
+        }`}
+        style={{
+          width: composeFrame.width,
+          height: composeFrame.height,
+          maxWidth: '100%',
+          maxHeight: '100%',
+        }}
+      >
+        {/* Header */}
+        <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900">
+          <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100 whitespace-nowrap">
+            {draft.replyToThreadId ? 'Reply to Conversation' : 'New Message'}
+          </h2>
+          <div className="flex items-center gap-2.5 ml-auto">
+            {/* Request Read Receipt Toggle Switch (persisted in draft state) */}
+            <button
+              type="button"
+              role="switch"
+              aria-checked={Boolean(draft.requestReadReceipt)}
+              aria-label="Request Read Receipt"
+              onClick={() =>
+                setDraft((prev) => ({
+                  ...prev,
+                  requestReadReceipt: !prev.requestReadReceipt,
+                }))
+              }
+              title="Request an RFC 3798 read receipt when recipients open this message"
+              className="inline-flex items-center gap-2 px-2 py-1 rounded-md text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-200/60 dark:hover:bg-slate-800 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <CheckCheck
+                className={`w-3.5 h-3.5 shrink-0 transition-colors ${
+                  draft.requestReadReceipt
+                    ? 'text-blue-700 dark:text-blue-400'
+                    : 'text-slate-400 dark:text-slate-500'
+                }`}
+              />
+              <span>Request Read Receipt</span>
+              <span
+                aria-hidden="true"
+                className={`relative inline-flex h-[18px] w-8 shrink-0 items-center rounded-full transition-colors duration-150 ${
+                  draft.requestReadReceipt
+                    ? 'bg-blue-700 dark:bg-blue-600'
+                    : 'bg-slate-300 dark:bg-slate-700'
+                }`}
+              >
+                <span
+                  className={`inline-block h-3.5 w-3.5 rounded-full bg-white shadow-xs transition-transform duration-150 ${
+                    draft.requestReadReceipt ? 'translate-x-4' : 'translate-x-0.5'
+                  }`}
+                />
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => handleSubmit()}
+              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-md bg-blue-700 hover:bg-blue-800 text-white text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              {draft.scheduledFor ? (
+                <>
+                  <Clock className="w-3.5 h-3.5" />
+                  Schedule Send
+                </>
+              ) : (
+                <>
+                  <Send className="w-3.5 h-3.5" />
+                  Send
+                </>
+              )}
+            </button>
+
+            <span
+              aria-hidden="true"
+              className="h-5 w-px bg-slate-200 dark:bg-slate-700 shrink-0"
+            />
+
+            <div className="flex items-center gap-0.5">
+              <button
+                type="button"
+                onClick={() => setMinimized(true)}
+                className="p-1.5 rounded text-slate-500 hover:text-slate-900 hover:bg-slate-200/60 dark:text-slate-400 dark:hover:text-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+                title="Minimize compose window to screen-fitted dock"
+                aria-label="Minimize composer"
+              >
+                <Minus className="w-4 h-4" />
+              </button>
+              <button
+                type="button"
+                onClick={() => setExpanded((prev) => !prev)}
+                className="p-1.5 rounded text-slate-500 hover:text-slate-900 hover:bg-slate-200/60 dark:text-slate-400 dark:hover:text-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+                title={expanded ? 'Compact view' : 'Expand composer'}
+                aria-label={expanded ? 'Compact view' : 'Expand composer'}
+              >
+                {expanded ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  if (draft.to.trim() || draft.subject.trim() || draft.body.trim()) {
+                    onSaveDraft(draft);
+                  } else {
+                    onClose();
+                  }
+                }}
+                className="p-1.5 rounded text-slate-500 hover:text-slate-900 hover:bg-slate-200/60 dark:text-slate-400 dark:hover:text-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+                title="Save draft and close"
+                aria-label="Save draft and close"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
           </div>
         </div>
 
@@ -278,13 +457,13 @@ export function ComposeModal({
             <input
               id="compose-to"
               type="text"
-              list="meridian-compose-recipients"
+              list="alphanova-compose-recipients"
               value={draft.to}
               onChange={(e) => setDraft((prev) => ({ ...prev, to: e.target.value }))}
               placeholder="recipient@acme-corp.com"
               className="flex-1 bg-transparent text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none text-sm"
             />
-            <datalist id="meridian-compose-recipients">
+            <datalist id="alphanova-compose-recipients">
               {contacts.map((c) => (
                 <option key={c.id} value={c.email}>
                   {c.name} · {c.location}
@@ -345,8 +524,139 @@ export function ComposeModal({
               placeholder="Subject line"
               className="flex-1 bg-transparent text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none font-medium text-sm"
             />
+            <button
+              type="button"
+              onClick={() => setShowSubjectAssistant((prev) => !prev)}
+              aria-expanded={showSubjectAssistant}
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded border text-[11px] font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                showSubjectAssistant
+                  ? 'border-blue-600 bg-blue-50 text-blue-800 dark:border-blue-500 dark:bg-blue-950/60 dark:text-blue-200'
+                  : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700'
+              }`}
+              title="Analyze recent thread content and draft keywords to suggest concise subject lines"
+            >
+              <PenLine className="w-3 h-3 shrink-0" />
+              <span>Subject Assistant</span>
+            </button>
           </div>
         </div>
+
+        {/* Subject Line Assistant Drawer */}
+        {showSubjectAssistant && (
+          <div className="px-4 py-2.5 border-t border-slate-100 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-900/70 space-y-2 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 min-w-0">
+                <span className="font-semibold text-slate-900 dark:text-slate-100 whitespace-nowrap">
+                  Subject Line Assistant
+                </span>
+                {subjectAssistantResult ? (
+                  <>
+                    <span className="text-slate-500 dark:text-slate-400 truncate">
+                      {subjectAssistantResult.sourceLabel} · {subjectAssistantResult.intent}
+                    </span>
+                    <span
+                      aria-hidden="true"
+                      className="hidden sm:inline text-slate-300 dark:text-slate-700"
+                    >
+                      ·
+                    </span>
+                    <span className="hidden sm:inline font-mono text-[11px] text-blue-700 dark:text-blue-400 truncate">
+                      Keywords: {subjectAssistantResult.keywords.join(', ')}
+                    </span>
+                  </>
+                ) : (
+                  <span className="text-slate-500 dark:text-slate-400">
+                    Keyword extraction ready
+                  </span>
+                )}
+              </div>
+
+              <div className="flex items-center gap-2 shrink-0">
+                {subjectAssistantResult && (
+                  <button
+                    type="button"
+                    onClick={() => setSubjectVariantSeed((prev) => prev + 1)}
+                    className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-600 hover:text-slate-950 dark:text-slate-400 dark:hover:text-slate-100 whitespace-nowrap cursor-pointer"
+                    title="Cycle alternate subject line phrasings"
+                  >
+                    <RefreshCw className="w-3 h-3" />
+                    Alternate
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setShowSubjectAssistant(false)}
+                  className="p-0.5 rounded text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
+                  aria-label="Close Subject Line Assistant"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+
+            {!subjectAssistantResult ? (
+              <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                Select a recipient with recent thread history or write a sentence in the message
+                body to generate three concise subject line alternatives.
+              </p>
+            ) : (
+              <div className="space-y-1.5">
+                {subjectAssistantResult.alternatives.map((alt) => {
+                  const isApplied =
+                    draft.subject.trim().toLowerCase() === alt.subject.trim().toLowerCase();
+                  return (
+                    <button
+                      key={alt.id}
+                      type="button"
+                      onClick={() => {
+                        setDraft((prev) => ({ ...prev, subject: alt.subject }));
+                        setValidationError('');
+                      }}
+                      className={`w-full text-left px-3 py-2 rounded-md border transition-colors flex items-start justify-between gap-3 cursor-pointer ${
+                        isApplied
+                          ? 'border-blue-600 bg-blue-50/70 dark:border-blue-500 dark:bg-blue-950/50'
+                          : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 hover:border-slate-300 dark:hover:border-slate-700'
+                      }`}
+                    >
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-2">
+                          <span className="text-[11px] font-semibold text-blue-700 dark:text-blue-400 whitespace-nowrap">
+                            {alt.style}
+                          </span>
+                          <span className="text-[10px] font-mono tabular-nums text-slate-400">
+                            {alt.subject.length} chars
+                          </span>
+                        </div>
+                        <div className="text-xs font-medium text-slate-950 dark:text-white mt-0.5 truncate">
+                          {alt.subject}
+                        </div>
+                        <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate mt-0.5">
+                          {alt.rationale}
+                        </div>
+                      </div>
+                      <span
+                        className={`inline-flex items-center gap-1 text-[11px] font-medium whitespace-nowrap shrink-0 mt-0.5 ${
+                          isApplied
+                            ? 'text-blue-700 dark:text-blue-300'
+                            : 'text-slate-500 dark:text-slate-400'
+                        }`}
+                      >
+                        {isApplied ? (
+                          <>
+                            <Check className="w-3.5 h-3.5" />
+                            Applied
+                          </>
+                        ) : (
+                          'Use'
+                        )}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
 
         {/* Smart Send Time Suggestion Bar */}
         {smartSendAnalysis && topSmartSuggestion && (
@@ -685,24 +995,6 @@ export function ComposeModal({
         {/* Footer Actions */}
         <div className="relative flex flex-wrap items-center justify-between gap-3 px-4 py-3 border-t border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-900">
           <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              onClick={() => handleSubmit()}
-              className="inline-flex items-center gap-2 px-4 py-2 rounded-md bg-blue-700 hover:bg-blue-800 text-white text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              {draft.scheduledFor ? (
-                <>
-                  <Clock className="w-3.5 h-3.5" />
-                  Schedule Send
-                </>
-              ) : (
-                <>
-                  <Send className="w-3.5 h-3.5" />
-                  Send
-                </>
-              )}
-            </button>
-
             <div className="relative">
               <button
                 type="button"
@@ -783,37 +1075,6 @@ export function ComposeModal({
                 </div>
               )}
             </div>
-
-            {/* Request Read Receipt Toggle */}
-            <button
-              type="button"
-              role="switch"
-              aria-checked={Boolean(draft.requestReadReceipt)}
-              onClick={() =>
-                setDraft((prev) => ({
-                  ...prev,
-                  requestReadReceipt: !prev.requestReadReceipt,
-                }))
-              }
-              className={`inline-flex items-center gap-1.5 px-2.5 py-2 rounded-md border text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                draft.requestReadReceipt
-                  ? 'border-blue-600 bg-blue-50 text-blue-800 dark:border-blue-500 dark:bg-blue-950/60 dark:text-blue-200'
-                  : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-700'
-              }`}
-              title="Attach RFC 3798 Disposition-Notification-To read receipt request"
-            >
-              <CheckCheck className="w-3.5 h-3.5 shrink-0" />
-              <span>Read Receipt</span>
-              <span
-                className={`text-[10px] font-semibold ${
-                  draft.requestReadReceipt
-                    ? 'text-blue-700 dark:text-blue-300'
-                    : 'text-slate-400 dark:text-slate-500'
-                }`}
-              >
-                {draft.requestReadReceipt ? 'On' : 'Off'}
-              </span>
-            </button>
 
             <input
               ref={fileInputRef}

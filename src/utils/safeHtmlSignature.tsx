@@ -29,7 +29,7 @@ function sanitizeHref(rawHref: string | null): string | null {
   const trimmed = rawHref.trim();
   if (!trimmed) return null;
   try {
-    const parsed = new URL(trimmed, 'https://meridian-mail.invalid');
+    const parsed = new URL(trimmed, 'https://alphanova-mail.invalid');
     if (
       parsed.protocol === 'https:' ||
       parsed.protocol === 'http:' ||

@@ -21,6 +21,7 @@ import {
 } from '../utils/mailboxExport';
 
 interface MailboxExportPanelProps {
+  userEmail?: string;
   threads: EmailThread[];
   exportJobs: MailboxExportJob[];
   onStartExport: (options: {
@@ -33,6 +34,7 @@ interface MailboxExportPanelProps {
 }
 
 export function MailboxExportPanel({
+  userEmail = CURRENT_USER.email,
   threads,
   exportJobs,
   onStartExport,
@@ -74,7 +76,7 @@ export function MailboxExportPanel({
               <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
                 Start a background export job for{' '}
                 <span className="font-mono text-slate-700 dark:text-slate-300">
-                  {CURRENT_USER.email}
+                  {userEmail}
                 </span>
                 . Jobs continue running even if you close this dialog.
               </p>

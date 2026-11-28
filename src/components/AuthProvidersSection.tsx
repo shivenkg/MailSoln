@@ -151,7 +151,7 @@ export function AuthProvidersSection({
     setEmailClaim(preset.emailClaim);
     setGroupsClaim(preset.groupsClaim);
     setSecretVaultRef(
-      `kms://meridian-sso/${tenant.slug}/${selectedVendor
+      `kms://alphanova-sso/${tenant.slug}/${selectedVendor
         .toLowerCase()
         .replace(/[^a-z0-9]+/g, '-')}-secret`
     );
@@ -972,7 +972,7 @@ export function AuthProvidersSection({
                       required
                       value={clientId}
                       onChange={(e) => setClientId(e.target.value)}
-                      placeholder="meridian-sso-client-01"
+                      placeholder="alphanova-sso-client-01"
                       className="w-full px-3 py-2 font-mono rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 focus:outline-none focus:border-blue-600"
                     />
                   </div>
@@ -1004,7 +1004,7 @@ export function AuthProvidersSection({
                     type="text"
                     value={secretVaultRef}
                     onChange={(e) => setSecretVaultRef(e.target.value)}
-                    placeholder={`kms://meridian-sso/${tenant.slug}/oidc-client-secret`}
+                    placeholder={`kms://alphanova-sso/${tenant.slug}/oidc-client-secret`}
                     className="w-full px-3 py-2 font-mono rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 focus:outline-none focus:border-blue-600"
                   />
                 </div>

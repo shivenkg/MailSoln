@@ -92,7 +92,7 @@ export function buildMailboxExportArtifact(
     }
 
     const doc = {
-      schemaVersion: 'meridian-mailbox-export/1.0',
+      schemaVersion: 'alphanova-mailbox-export/1.0',
       exportedAt,
       account: {
         name: account.name,
@@ -153,7 +153,7 @@ export function buildMailboxExportArtifact(
       sizeBytes,
       threadsCount: threads.length,
       messagesCount,
-      filename: `meridian-mailbox-${safeEmailSlug}-${dateSlug}.json`,
+      filename: `alphanova-mailbox-${safeEmailSlug}-${dateSlug}.json`,
       sha256Preview: computeDigestPreview(payload),
     };
   }
@@ -183,10 +183,10 @@ export function buildMailboxExportArtifact(
         `To: ${toHeader}`,
         ...(ccHeader ? [ccHeader] : []),
         `Subject: ${thread.subject}`,
-        `X-Meridian-Thread-ID: ${thread.id}`,
-        `X-Meridian-Folder: ${thread.folder}`,
-        ...(thread.labels.length > 0 ? [`X-Meridian-Labels: ${thread.labels.join(', ')}`] : []),
-        `Authentication-Results: mx.meridian; spf=${msg.auth.spf}; dkim=${msg.auth.dkim}; dmarc=${msg.auth.dmarc}`,
+        `X-AlphaNova-Thread-ID: ${thread.id}`,
+        `X-AlphaNova-Folder: ${thread.folder}`,
+        ...(thread.labels.length > 0 ? [`X-AlphaNova-Labels: ${thread.labels.join(', ')}`] : []),
+        `Authentication-Results: mx.alphanova; spf=${msg.auth.spf}; dkim=${msg.auth.dkim}; dmarc=${msg.auth.dmarc}`,
         'MIME-Version: 1.0',
         'Content-Type: text/plain; charset="UTF-8"',
       ];
@@ -213,7 +213,7 @@ export function buildMailboxExportArtifact(
     sizeBytes,
     threadsCount: threads.length,
     messagesCount,
-    filename: `meridian-mailbox-${safeEmailSlug}-${dateSlug}.mbox`,
+    filename: `alphanova-mailbox-${safeEmailSlug}-${dateSlug}.mbox`,
     sha256Preview: computeDigestPreview(payload),
   };
 }

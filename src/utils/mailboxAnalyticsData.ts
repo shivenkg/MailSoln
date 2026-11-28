@@ -224,7 +224,7 @@ export function buildAnalyticsCsv(
 ): string {
   const volumeSlice = analytics.volume30d.slice(-rangeDays);
   const lines: string[] = [
-    `# Meridian Mailbox Analytics Export — ${tenant.name} (${tenant.slug})`,
+    `# AlphaNova Mailbox Analytics Export — ${tenant.name} (${tenant.slug})`,
     `# Range: Last ${rangeDays} days · Storage Used: ${tenant.storageUsedTb} TB / ${tenant.storageQuotaTb} TB`,
     '',
     'Section,Label,MetricA,MetricB,MetricC',

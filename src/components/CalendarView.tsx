@@ -119,7 +119,7 @@ export function CalendarView({
       date,
       startTime,
       endTime,
-      location: location.trim() || 'Meridian Meet',
+      location: location.trim() || 'AlphaNova Meet',
       resourceId: selectedResourceId || undefined,
       organizer: {
         name: CURRENT_USER.name,
@@ -146,7 +146,7 @@ export function CalendarView({
             ]
           : []),
       ],
-      description: description.trim() || 'Scheduled via Meridian CalDAV.',
+      description: description.trim() || 'Scheduled via AlphaNova CalDAV.',
       myRsvp: 'accepted',
     });
     setTitle('');

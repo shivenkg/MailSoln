@@ -86,7 +86,7 @@ export const INITIAL_TEMPLATES: EmailTemplate[] = [
     defaultTo: 'm.kessler@veritas-assurance.eu',
     defaultCc: 'marcus.chen@acme-corp.com',
     subject: 'SOC 2 Type II Control Evidence Package — {{ControlArea}}',
-    body: 'Hello Martin,\n\nAttached is the requested evidence package for {{ControlArea}}, exported directly from Meridian Control Plane immutable audit logs.\n\nIncluded artifacts:\n- SHA-256 verified export manifest\n- PostgreSQL Row-Level Security isolation test results\n- DKIM 90-day key rotation & MTA-STS enforcement logs\n\nPlease let us know if Veritas Assurance needs any supplemental walkthrough during our review session.',
+    body: 'Hello Martin,\n\nAttached is the requested evidence package for {{ControlArea}}, exported directly from AlphaNova Control Plane immutable audit logs.\n\nIncluded artifacts:\n- SHA-256 verified export manifest\n- PostgreSQL Row-Level Security isolation test results\n- DKIM 90-day key rotation & MTA-STS enforcement logs\n\nPlease let us know if Veritas Assurance needs any supplemental walkthrough during our review session.',
     updatedAt: '2026-11-25',
     usageCount: 9,
   },
@@ -230,7 +230,7 @@ export const INITIAL_THREADS: EmailThread[] = [
         bodyParagraphs: [
           'Hi Claire and Marcus,',
           'We completed the canary soak test on the eu-central-1 and us-east-1 Postfix edge clusters overnight. Zero open-relay probes succeeded across 48,000 synthetic security assertions, and outbound queue latency held at 190ms p95.',
-          'Before we flip the primary MX priority for acme-corp.com from legacy Exchange Online to Meridian, can Security sign off on the MTA-STS policy transition from testing to enforce?',
+          'Before we flip the primary MX priority for acme-corp.com from legacy Exchange Online to AlphaNova, can Security sign off on the MTA-STS policy transition from testing to enforce?',
         ],
         attachments: [
           {
@@ -303,7 +303,7 @@ export const INITIAL_THREADS: EmailThread[] = [
     labels: ['Executive', 'Finance'],
     isUnread: true,
     isStarred: false,
-    snippet: 'Migrating 4,200 seats onto our Meridian multi-tenant cluster reduces recurring licensing spend by $612,000 annually.',
+    snippet: 'Migrating 4,200 seats onto our AlphaNova multi-tenant cluster reduces recurring licensing spend by $612,000 annually.',
     updatedAt: '10:18 AM',
     messages: [
       {
@@ -320,7 +320,7 @@ export const INITIAL_THREADS: EmailThread[] = [
         displayTime: '10:18 AM',
         bodyParagraphs: [
           'Claire,',
-          'I reviewed the unit economics model for our internal deployment and the three partner subsidiaries (Northstar Financial and Kestrel BioLabs). Migrating 4,200 seats onto our Meridian multi-tenant cluster reduces recurring licensing spend by $612,000 annually while keeping raw MIME storage in our EU/US sovereign S3 buckets.',
+          'I reviewed the unit economics model for our internal deployment and the three partner subsidiaries (Northstar Financial and Kestrel BioLabs). Migrating 4,200 seats onto our AlphaNova multi-tenant cluster reduces recurring licensing spend by $612,000 annually while keeping raw MIME storage in our EU/US sovereign S3 buckets.',
           'Could you verify the S3 cold-archive tiering assumptions for the 7-year legal retention policy before Monday’s Board Finance Committee deck locks?',
         ],
         attachments: [
@@ -354,6 +354,8 @@ export const INITIAL_THREADS: EmailThread[] = [
     labels: ['Legal Hold'],
     isUnread: false,
     isStarred: true,
+    isFlagged: true,
+    importance: 'high',
     snippet: 'Immutable journaling and litigation hold retention lock have been enabled on 14 custodial mailboxes across Procurement.',
     updatedAt: 'Yesterday',
     messages: [
@@ -466,7 +468,7 @@ export const INITIAL_THREADS: EmailThread[] = [
         bodyParagraphs: [
           'Dear Claire and Marcus,',
           'Thank you for the architecture walkthrough yesterday. To close control CC6.7 and CC7.2 in our audit binder, please upload the PostgreSQL RLS tenant isolation test report and quarterly DKIM key rotation logs by December 4.',
-          'Everything observed in the Meridian Admin Console audit trail met our evidentiary standards.',
+          'Everything observed in the AlphaNova Admin Console audit trail met our evidentiary standards.',
         ],
         attachments: [
           {
@@ -581,13 +583,60 @@ export const INITIAL_THREADS: EmailThread[] = [
     ],
   },
   {
+    id: 'thr-118',
+    subject: 'Draft Figures: FY2027 Infrastructure Capex Allocation (Preliminary)',
+    folder: 'sent',
+    labels: ['Finance'],
+    isUnread: false,
+    isStarred: false,
+    snippet: 'Message recalled · Finalized in system logs (aud-recall-20261127)',
+    updatedAt: 'Yesterday',
+    messages: [
+      {
+        id: 'msg-118-1',
+        from: {
+          name: 'Claire Vance',
+          email: 'claire.vance@acme-corp.com',
+          avatar: AVATARS.claire,
+          title: 'VP of Infrastructure & Mail Platform',
+        },
+        to: [
+          { name: 'Priya Nair', email: 'priya.nair@acme-corp.com' },
+        ],
+        sentAt: '2026-11-26T17:14:00Z',
+        displayTime: 'Nov 26, 5:14 PM',
+        bodyParagraphs: [],
+        attachments: [],
+        auth: {
+          spf: 'pass',
+          dkim: 'pass',
+          dkimSelector: 'm2026q4',
+          dmarc: 'pass',
+          dmarcPolicy: 'reject',
+          tlsVersion: 'TLSv1.3 (TLS_AES_256_GCM_SHA384)',
+          mtaSts: 'enforced',
+          messageId: '<20261126171400.7741C@mx1.acme-corp.com>',
+          returnPath: 'claire.vance@acme-corp.com',
+          sourceIp: '198.51.100.40',
+        },
+        recallRecord: {
+          recalledAt: '2026-11-26 17:16:42 UTC',
+          displayRecalledTime: 'Nov 26, 5:16 PM',
+          auditLogId: 'aud-recall-20261127',
+          retractedFrom: ['priya.nair@acme-corp.com'],
+          finalizedInLogs: true,
+        },
+      },
+    ],
+  },
+  {
     id: 'thr-107',
     subject: 'Draft: Q1 2027 Enterprise Migration Communication — All Staff',
     folder: 'drafts',
     labels: ['Executive'],
     isUnread: false,
     isStarred: false,
-    snippet: 'On Saturday January 16, Acme Global will complete its migration from legacy email servers to Meridian Workspace...',
+    snippet: 'On Saturday January 16, Acme Global will complete its migration from legacy email servers to AlphaNova Workspace...',
     updatedAt: 'Yesterday',
     messages: [
       {
@@ -602,7 +651,7 @@ export const INITIAL_THREADS: EmailThread[] = [
         displayTime: 'Draft saved Nov 26',
         bodyParagraphs: [
           'Colleagues,',
-          'On Saturday January 16, Acme Global will complete its migration from legacy email servers to Meridian Workspace. Your historical mail, calendar invites, and Outlook/mobile profiles will synchronize automatically via IMAP/CalDAV/CardDAV.',
+          'On Saturday January 16, Acme Global will complete its migration from legacy email servers to AlphaNova Workspace. Your historical mail, calendar invites, and Outlook/mobile profiles will synchronize automatically via IMAP/CalDAV/CardDAV.',
           '[TODO: Insert hardware passkey enrollment link before final approval.]',
         ],
         attachments: [],
@@ -685,7 +734,7 @@ export const INITIAL_THREADS: EmailThread[] = [
         sentAt: '2026-11-27T08:04:00Z',
         displayTime: '8:04 AM',
         bodyParagraphs: [
-          '[SECURITY NOTICE: External links and attachments have been neutralized by Meridian Threat Sandbox.]',
+          '[SECURITY NOTICE: External links and attachments have been neutralized by AlphaNova Threat Sandbox.]',
           'Please process immediate wire settlement for invoice #88412 using the updated intermediary routing sheet.',
         ],
         attachments: [],
@@ -706,7 +755,7 @@ export const INITIAL_THREADS: EmailThread[] = [
   },
   {
     id: 'thr-110',
-    subject: 'Board Packet: Meridian Sovereign Email Platform — Phase 1 & 2 Review',
+    subject: 'Board Packet: AlphaNova Sovereign Email Platform — Phase 1 & 2 Review',
     folder: 'Board Materials',
     labels: ['Executive'],
     isUnread: false,
@@ -731,7 +780,7 @@ export const INITIAL_THREADS: EmailThread[] = [
         attachments: [
           {
             id: 'att-6',
-            filename: 'Meridian-Board-Architecture-Brief.pdf',
+            filename: 'AlphaNova-Board-Architecture-Brief.pdf',
             sizeBytes: 3120400,
             mimeType: 'application/pdf',
             sha256: '6b86b273ff34fce19d6b804eff5a3f57',
@@ -766,7 +815,7 @@ export const INITIAL_THREADS: EmailThread[] = [
       {
         id: 'msg-111-1',
         from: {
-          name: 'Meridian Ops Telemetry',
+          name: 'AlphaNova Ops Telemetry',
           email: 'ops-digest@acme-corp.com',
           title: 'Automated Platform Reporting',
         },
@@ -881,7 +930,7 @@ export const INITIAL_THREADS: EmailThread[] = [
   },
   {
     id: 'thr-114',
-    subject: 'Automated Build Digest: Meridian Webmail v2.14 Release Notes',
+    subject: 'Automated Build Digest: AlphaNova Webmail v2.14 Release Notes',
     folder: 'inbox',
     labels: ['Engineering'],
     isUnread: false,
@@ -901,7 +950,7 @@ export const INITIAL_THREADS: EmailThread[] = [
         sentAt: '2026-09-26T17:45:00Z',
         displayTime: 'Sep 26, 5:45 PM',
         bodyParagraphs: [
-          'Meridian Webmail v2.14 successfully deployed across all production rings.',
+          'AlphaNova Webmail v2.14 successfully deployed across all production rings.',
           'Included updates: OpenSearch query highlight tuning, CalDAV recurring event serialization fix, and improved dark-mode contrast tokens.',
         ],
         attachments: [],
@@ -1022,7 +1071,7 @@ export const INITIAL_CALENDAR_EVENTS: CalendarEvent[] = [
     date: '2026-11-27',
     startTime: '14:00',
     endTime: '15:00',
-    location: 'Boardroom A — Floor 12 / Meridian Meet',
+    location: 'Boardroom A — Floor 12 / AlphaNova Meet',
     resourceId: 'res-acme-1',
     organizer: { name: 'Claire Vance', email: 'claire.vance@acme-corp.com', avatar: AVATARS.claire },
     attendees: [
@@ -1088,7 +1137,7 @@ export const INITIAL_CALENDAR_EVENTS: CalendarEvent[] = [
     date: '2026-11-26',
     startTime: '11:00',
     endTime: '12:00',
-    location: 'Meridian Meet · Room 04',
+    location: 'AlphaNova Meet · Room 04',
     organizer: { name: 'Claire Vance', email: 'claire.vance@acme-corp.com', avatar: AVATARS.claire },
     attendees: [
       { name: 'David Okafor', email: 'david.okafor@acme-corp.com', avatar: AVATARS.david, rsvp: 'accepted' },
@@ -1312,7 +1361,7 @@ export const INITIAL_TENANTS: Tenant[] = [
             type: 'MX',
             purpose: 'MX',
             host: '@',
-            value: 'mx1.meridian-edge.net',
+            value: 'mx1.alphanova-edge.net',
             priority: 10,
             status: 'verified',
           },
@@ -1321,7 +1370,7 @@ export const INITIAL_TENANTS: Tenant[] = [
             type: 'TXT',
             purpose: 'SPF',
             host: '@',
-            value: 'v=spf1 include:_spf.meridian-edge.net -all',
+            value: 'v=spf1 include:_spf.alphanova-edge.net -all',
             status: 'verified',
           },
           {
@@ -1372,7 +1421,7 @@ export const INITIAL_TENANTS: Tenant[] = [
             type: 'MX',
             purpose: 'MX',
             host: '@',
-            value: 'mx-eu1.meridian-edge.net',
+            value: 'mx-eu1.alphanova-edge.net',
             priority: 10,
             status: 'verified',
           },
@@ -1381,7 +1430,7 @@ export const INITIAL_TENANTS: Tenant[] = [
             type: 'TXT',
             purpose: 'SPF',
             host: '@',
-            value: 'v=spf1 include:_spf.meridian-edge.net -all',
+            value: 'v=spf1 include:_spf.alphanova-edge.net -all',
             status: 'verified',
           },
           {
@@ -1706,9 +1755,9 @@ export const INITIAL_TENANTS: Tenant[] = [
         jwksUri:
           'https://login.microsoftonline.com/8b4e2f91-acme-4012-9a1b/discovery/v2.0/keys',
         userInfoUrl: 'https://graph.microsoft.com/oidc/userinfo',
-        clientId: 'meridian-entra-acme-01',
+        clientId: 'alphanova-entra-acme-01',
         clientSecretMasked: '••••••••••••9a4c',
-        secretVaultRef: 'kms://meridian-sso/acme/entra-oidc-secret',
+        secretVaultRef: 'kms://alphanova-sso/acme/entra-oidc-secret',
         scopes: ['openid', 'profile', 'email', 'offline_access'],
         pkceRequired: true,
         jitProvisioning: true,
@@ -1736,7 +1785,7 @@ export const INITIAL_TENANTS: Tenant[] = [
         userInfoUrl: 'https://acme-partners.okta.com/oauth2/default/v1/userinfo',
         clientId: '0oa-acme-partner-sso',
         clientSecretMasked: '••••••••••••3e71',
-        secretVaultRef: 'kms://meridian-sso/acme/okta-partner-secret',
+        secretVaultRef: 'kms://alphanova-sso/acme/okta-partner-secret',
         scopes: ['openid', 'profile', 'email', 'groups'],
         pkceRequired: true,
         jitProvisioning: false,
@@ -1957,6 +2006,15 @@ export const INITIAL_TENANTS: Tenant[] = [
     ],
     auditLogs: [
       {
+        id: 'aud-recall-20261127',
+        timestamp: '2026-11-26 17:16:42 UTC',
+        actor: 'claire.vance@acme-corp.com',
+        action: 'MESSAGE_RECALLED',
+        target: 'priya.nair@acme-corp.com (<20261126171400.7741C@mx1.acme-corp.com>)',
+        ipAddress: '198.51.100.40',
+        outcome: 'Success',
+      },
+      {
         id: 'aud-1',
         timestamp: '2026-11-27 11:40:12',
         actor: 'marcus.chen@acme-corp.com',
@@ -2030,7 +2088,7 @@ export const INITIAL_TENANTS: Tenant[] = [
             type: 'MX',
             purpose: 'MX',
             host: '@',
-            value: 'mx1.meridian-edge.net',
+            value: 'mx1.alphanova-edge.net',
             priority: 10,
             status: 'verified',
           },
@@ -2039,7 +2097,7 @@ export const INITIAL_TENANTS: Tenant[] = [
             type: 'TXT',
             purpose: 'SPF',
             host: '@',
-            value: 'v=spf1 include:_spf.meridian-edge.net -all',
+            value: 'v=spf1 include:_spf.alphanova-edge.net -all',
             status: 'verified',
           },
           {
@@ -2203,7 +2261,7 @@ export const INITIAL_TENANTS: Tenant[] = [
         userInfoUrl: 'https://northstarfin.okta.com/oauth2/aus-finra-01/v1/userinfo',
         clientId: '0oa-ns-fips-mail',
         clientSecretMasked: '••••••••••••7b2d',
-        secretVaultRef: 'kms://meridian-sso/northstar/okta-fips-secret',
+        secretVaultRef: 'kms://alphanova-sso/northstar/okta-fips-secret',
         scopes: ['openid', 'profile', 'email', 'groups'],
         pkceRequired: true,
         jitProvisioning: true,
@@ -2309,7 +2367,7 @@ export const INITIAL_TENANTS: Tenant[] = [
         timestamp: '2026-11-27 10:55:00',
         actor: 'a.pendelton@northstarfin.com',
         action: 'WORM_VAULT_VERIFIED',
-        target: 'bucket:meridian-worm-ns-us-east',
+        target: 'bucket:alphanova-worm-ns-us-east',
         ipAddress: '198.51.100.91',
         outcome: 'Success',
       },
@@ -2351,7 +2409,7 @@ export const INITIAL_TENANTS: Tenant[] = [
             type: 'MX',
             purpose: 'MX',
             host: '@',
-            value: 'mx-eu1.meridian-edge.net',
+            value: 'mx-eu1.alphanova-edge.net',
             priority: 10,
             status: 'verified',
           },
@@ -2360,7 +2418,7 @@ export const INITIAL_TENANTS: Tenant[] = [
             type: 'TXT',
             purpose: 'SPF',
             host: '@',
-            value: 'v=spf1 include:_spf.meridian-edge.net -all',
+            value: 'v=spf1 include:_spf.alphanova-edge.net -all',
             status: 'verified',
           },
           {
@@ -2486,9 +2544,9 @@ export const INITIAL_TENANTS: Tenant[] = [
         jwksUri: 'https://sso.kestrelbio.eu/realms/clinical-prod/protocol/openid-connect/certs',
         userInfoUrl:
           'https://sso.kestrelbio.eu/realms/clinical-prod/protocol/openid-connect/userinfo',
-        clientId: 'meridian-mail-eu-prod',
+        clientId: 'alphanova-mail-eu-prod',
         clientSecretMasked: '••••••••••••6c18',
-        secretVaultRef: 'kms://meridian-sso/kestrel/keycloak-eu-secret',
+        secretVaultRef: 'kms://alphanova-sso/kestrel/keycloak-eu-secret',
         scopes: ['openid', 'profile', 'email', 'roles'],
         pkceRequired: true,
         jitProvisioning: true,

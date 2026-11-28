@@ -1,3 +1,5 @@
+import { buildDeploymentManualMarkdown } from './deploymentManualData';
+
 export interface ArchitectureDecision {
   topic: string;
   selection: string;
@@ -54,7 +56,7 @@ export interface RoadmapPhase {
 
 export interface CompetitorRow {
   dimension: string;
-  meridian: string;
+  alphanova: string;
   exchange: string;
   workspace: string;
 }
@@ -173,7 +175,7 @@ export const USER_JOURNEYS: UserJourney[] = [
     id: 'jrn-1',
     title: '01. Tenant Onboarding & Cryptographic Domain Verification',
     actor: 'Enterprise IT Admin',
-    trigger: 'Organization provisions a new Meridian tenant and adds acme-corp.com.',
+    trigger: 'Organization provisions a new AlphaNova tenant and adds acme-corp.com.',
     steps: [
       'Control Plane generates tenant UUID, dedicated KMS encryption key, and PostgreSQL RLS context.',
       'Admin registers custom domain; platform generates MX, SPF, 2048-bit RSA DKIM selector, DMARC p=reject, MTA-STS, and TLS-RPT records.',
@@ -186,7 +188,7 @@ export const USER_JOURNEYS: UserJourney[] = [
     id: 'jrn-2',
     title: '02. Executive Daily Triage, Scheduled Send & Task Conversion',
     actor: 'Executive Knowledge Worker',
-    trigger: 'User authenticates via OIDC Passkey and opens Meridian Webmail.',
+    trigger: 'User authenticates via OIDC Passkey and opens AlphaNova Webmail.',
     steps: [
       'Reads threaded architecture review email and expands Verified TLS header inspector (SPF/DKIM/DMARC Pass).',
       'Clicks Add to Tasks to spawn a linked follow-up in CalDAV VTODO without losing thread context.',
@@ -425,7 +427,7 @@ export const ARCHITECTURE_DIAGRAMS: ArchitectureDiagramSpec[] = [
   PGRLS --> Part["Partitioned Metadata Tables (domains, mailboxes, messages)"]
 
   API -->|"Envelope Encrypt DEK"| KMS["Cloud KMS / Vault (Per-Tenant CMK)"]
-  KMS --> S3Bucket["S3 Bucket: s3://meridian-region/tenant_id/yyyy/mm/sha256.eml"]
+  KMS --> S3Bucket["S3 Bucket: s3://alphanova-region/tenant_id/yyyy/mm/sha256.eml"]
   KMS --> WORM["S3 Object Lock WORM Vault (Legal Hold & Journaling)"]
 
   API -->|"routing=tenant_id + filter"| OSAlias["OpenSearch Tenant Index Alias"]
@@ -565,7 +567,7 @@ export const ARCHITECTURE_DIAGRAMS: ArchitectureDiagramSpec[] = [
     mermaid: `sequenceDiagram
   autonumber
   participant Client as Browser / Mail Client
-  participant IdP as Meridian OIDC / Enterprise IdP
+  participant IdP as AlphaNova OIDC / Enterprise IdP
   participant GW as API Gateway / Dovecot Auth
   participant Redis as Redis Session Store
   participant PG as PostgreSQL RBAC & Audit
@@ -631,25 +633,25 @@ export const MOSCOW_MATRIX: MoscowItem[] = [
 export const COMPETITOR_MATRIX: CompetitorRow[] = [
   {
     dimension: 'Deployment Sovereignty',
-    meridian: 'Cloud-neutral SaaS, Dedicated VPC, or Sovereign On-Prem K8s',
+    alphanova: 'Cloud-neutral SaaS, Dedicated VPC, or Sovereign On-Prem K8s',
     exchange: 'Microsoft Azure Cloud only (Exchange SE legacy on-prem)',
     workspace: 'Google Cloud multi-tenant SaaS only',
   },
   {
     dimension: 'Protocol Openness',
-    meridian: 'First-class SMTP, IMAP4rev2, JMAP-ready, CalDAV, CardDAV',
+    alphanova: 'First-class SMTP, IMAP4rev2, JMAP-ready, CalDAV, CardDAV',
     exchange: 'Proprietary MAPI/EWS/Graph; deprecating standard IMAP flows',
     workspace: 'Gmail API primary; restrictive IMAP app-password friction',
   },
   {
     dimension: 'Tenant Isolation & Encryption',
-    meridian: 'PostgreSQL RLS + Per-Tenant KMS Keys + S3 Object Lock WORM',
+    alphanova: 'PostgreSQL RLS + Per-Tenant KMS Keys + S3 Object Lock WORM',
     exchange: 'Shared Exchange forest; Customer Key requires E5 add-on',
     workspace: 'Shared multi-tenant store; CSE requires Enterprise Plus',
   },
   {
     dimension: 'Target List Price (Enterprise)',
-    meridian: '$8 / user / month (includes compliance journaling & DLP)',
+    alphanova: '$8 / user / month (includes compliance journaling & DLP)',
     exchange: '$12.50–$22 / user / month (E3/E5 for DLP & legal hold)',
     workspace: '$14–$22 / user / month (Enterprise Standard/Plus)',
   },
@@ -845,12 +847,12 @@ export function buildFullMarkdownExport(): string {
     (m) => `| ${m.priority} | ${m.module} | ${m.capabilities} | ${m.milestone} |`
   ).join('\n');
 
-  return `# Meridian Mail — Phase 1 PRD & Phase 2 Complete System Architecture
+  return `# AlphaNova Mail — Master PRD, System Architecture, PostgreSQL Schema & Production Deployment Manual
 
 ## Phase 1: Product Discovery & Requirements (PRD)
 
 ### Vision & Positioning
-Meridian Mail is a cloud-neutral, multi-tenant enterprise email and collaboration platform delivering Microsoft Exchange-grade governance, compliance journaling, and reliability without hyperscaler lock-in.
+AlphaNova Mail is a cloud-neutral, multi-tenant enterprise email and collaboration platform delivering Microsoft Exchange-grade governance, compliance journaling, and reliability without hyperscaler lock-in.
 
 ### Target Segments
 ${TARGET_SEGMENTS.map((s) => `- **${s.segment}** (${s.seatRange}): ${s.primaryPain} — *Model*: ${s.deploymentModel}`).join('\n')}
@@ -868,5 +870,17 @@ ${moscowRows}
 ${TECH_DECISIONS.map((a) => `- **${a.topic} — ${a.selection}** (over ${a.alternative}): ${a.rationale}`).join('\n')}
 
 ${diagramSections}
+
+---
+
+## Phase 3: Executable PostgreSQL 16 Multi-Tenant Schema & RLS
+
+\`\`\`sql
+${POSTGRES_MIGRATION_SQL.trim()}
+\`\`\`
+
+---
+
+${buildDeploymentManualMarkdown()}
 `;
 }
