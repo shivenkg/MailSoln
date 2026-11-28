@@ -1,37 +1,49 @@
 import { useEffect, useRef, useState } from 'react';
 import {
+  Archive,
   BookOpen,
   Calendar as CalendarIcon,
   CheckSquare,
+  FileCode2,
   Mail,
   Moon,
   PenSquare,
   RotateCcw,
   Shield,
+  SlidersHorizontal,
   Sun,
   Undo2,
   Users,
   X,
 } from 'lucide-react';
 import {
+  AuthProvider,
+  AutoArchiveRule,
   CalendarEvent,
   CalendarSource,
   ComposeDraft,
   Contact,
   EmailSignature,
+  EmailTemplate,
   EmailThread,
   FolderId,
+  JournalCopyEntry,
+  JournalingConfig,
   MailRule,
+  MailSyncState,
   ManagedUser,
   MessageTraceEntry,
   ResourceMailbox,
+  RetentionPolicy,
   SearchIndexState,
+  SmartFolder,
   TaskItem,
   Tenant,
   WorkspaceSection,
 } from './types';
 import {
   CURRENT_USER,
+  INITIAL_AUTO_ARCHIVE_RULES,
   INITIAL_CALENDAR_EVENTS,
   INITIAL_CALENDAR_SOURCES,
   INITIAL_CONTACTS,
@@ -39,18 +51,24 @@ import {
   INITIAL_LABELS,
   INITIAL_RULES,
   INITIAL_SIGNATURES,
+  INITIAL_SMART_FOLDERS,
   INITIAL_TASKS,
+  INITIAL_TEMPLATES,
   INITIAL_TENANTS,
   INITIAL_THREADS,
 } from './data/seedData';
 import { buildSearchIndex } from './utils/searchIndex';
+import { runAutoArchiveSweep } from './utils/autoArchiveEngine';
+import { validateExternalHttpsUrl } from './utils/authProviderValidation';
 import { Avatar } from './components/Avatar';
 import { MailView } from './components/MailView';
 import { ComposeModal } from './components/ComposeModal';
+import { ProfileSettingsModal } from './components/ProfileSettingsModal';
 import { CalendarView } from './components/CalendarView';
 import { ContactsView } from './components/ContactsView';
 import { TasksView } from './components/TasksView';
 import { AdminConsoleView } from './components/AdminConsoleView';
+import { NewAuthProviderInput } from './components/AuthProvidersSection';
 import { BlueprintView } from './components/BlueprintView';
 
 interface PendingUndoSend {
@@ -97,6 +115,9 @@ export default function App() {
   const [section, setSection] = useState<WorkspaceSection>('mail');
   const [darkMode, setDarkMode] = useState<boolean>(loadSavedTheme);
   const [showProfileMenu, setShowProfileMenu] = useState(false);
+  const [profileModalTab, setProfileModalTab] = useState<
+    'profile' | 'signatures' | 'autoArchive' | null
+  >(null);
 
   // Mail state + In-memory OpenSearch-style full-text search index
   const [threads, setThreads] = useState<EmailThread[]>(INITIAL_THREADS);
@@ -104,11 +125,25 @@ export default function App() {
     buildSearchIndex(INITIAL_THREADS, 0)
   );
   const [customFolders, setCustomFolders] = useState<string[]>(INITIAL_CUSTOM_FOLDERS);
+  const [smartFolders, setSmartFolders] = useState<SmartFolder[]>(INITIAL_SMART_FOLDERS);
   const [labels] = useState<string[]>(INITIAL_LABELS);
   const [rules, setRules] = useState<MailRule[]>(INITIAL_RULES);
+  const [autoArchiveRules, setAutoArchiveRules] = useState<AutoArchiveRule[]>(
+    INITIAL_AUTO_ARCHIVE_RULES
+  );
+  const [syncState, setSyncState] = useState<MailSyncState>({
+    enabled: true,
+    intervalSeconds: 30,
+    lastSyncAt: 'Not synced yet',
+    syncCount: 0,
+    lastRunArchivedCount: 0,
+    totalAutoArchived: 42,
+  });
   const [signatures, setSignatures] = useState<EmailSignature[]>(INITIAL_SIGNATURES);
+  const [templates, setTemplates] = useState<EmailTemplate[]>(INITIAL_TEMPLATES);
   const [activeFolder, setActiveFolder] = useState<FolderId>('inbox');
   const [activeLabel, setActiveLabel] = useState<string | null>(null);
+  const [activeSmartFolderId, setActiveSmartFolderId] = useState<string | null>(null);
   const [selectedThreadId, setSelectedThreadId] = useState<string | null>(
     INITIAL_THREADS[0]?.id ?? null
   );
@@ -130,6 +165,15 @@ export default function App() {
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const [pendingUndo, setPendingUndo] = useState<PendingUndoSend | null>(null);
   const toastTimerRef = useRef<number | null>(null);
+  const threadsRef = useRef<EmailThread[]>(threads);
+  const autoArchiveRulesRef = useRef<AutoArchiveRule[]>(autoArchiveRules);
+  const selectedThreadIdRef = useRef<string | null>(selectedThreadId);
+  const activeFolderRef = useRef<FolderId>(activeFolder);
+
+  threadsRef.current = threads;
+  autoArchiveRulesRef.current = autoArchiveRules;
+  selectedThreadIdRef.current = selectedThreadId;
+  activeFolderRef.current = activeFolder;
 
   useEffect(() => {
     document.documentElement.classList.toggle('dark', darkMode);
@@ -165,7 +209,62 @@ export default function App() {
     toastTimerRef.current = window.setTimeout(() => setToastMessage(null), 3500);
   };
 
+  const handleRunDataSync = (source: 'periodic' | 'manual') => {
+    const now = new Date();
+    const syncStamp = now.toLocaleTimeString([], {
+      hour: 'numeric',
+      minute: '2-digit',
+      second: '2-digit',
+    });
+
+    const result = runAutoArchiveSweep(threadsRef.current, autoArchiveRulesRef.current, now);
+
+    if (result.archivedCount > 0) {
+      setThreads(result.nextThreads);
+      if (
+        selectedThreadIdRef.current &&
+        result.archivedThreadIds.includes(selectedThreadIdRef.current) &&
+        activeFolderRef.current !== 'archive'
+      ) {
+        setSelectedThreadId(null);
+      }
+    }
+
+    setAutoArchiveRules(result.nextRules);
+    setSyncState((prev) => ({
+      ...prev,
+      lastSyncAt: syncStamp,
+      syncCount: prev.syncCount + 1,
+      lastRunArchivedCount: result.archivedCount,
+      totalAutoArchived: prev.totalAutoArchived + result.archivedCount,
+    }));
+
+    if (result.archivedCount > 0) {
+      const ruleSummary = result.ruleHits
+        .map((h) => `${h.ruleName} (${h.count})`)
+        .join(', ');
+      notify(
+        `Auto-archived ${result.archivedCount} ${
+          result.archivedCount === 1 ? 'conversation' : 'conversations'
+        }: ${ruleSummary}.`
+      );
+    } else if (source === 'manual') {
+      notify('Mailbox synced. No active conversations matched auto-archive criteria.');
+    }
+  };
+
+  // Periodic background data sync that evaluates enabled auto-archive rules
+  useEffect(() => {
+    if (!syncState.enabled) return;
+    const intervalMs = Math.max(5, syncState.intervalSeconds) * 1000;
+    const timerId = window.setInterval(() => {
+      handleRunDataSync('periodic');
+    }, intervalMs);
+    return () => window.clearInterval(timerId);
+  }, [syncState.enabled, syncState.intervalSeconds]);
+
   const unreadInboxCount = threads.filter((t) => t.folder === 'inbox' && t.isUnread).length;
+  const archivedCount = threads.filter((t) => t.folder === 'archive').length;
   const openTaskCount = tasks.filter((t) => !t.completed).length;
 
   // Mail Handlers
@@ -182,6 +281,79 @@ export default function App() {
     setThreads((prev) =>
       prev.map((t) => (t.id === threadId ? { ...t, isStarred: !t.isStarred } : t))
     );
+  };
+
+  const handleToggleFlag = (threadId: string) => {
+    let nextFlagged = false;
+    setThreads((prev) =>
+      prev.map((t) => {
+        if (t.id !== threadId) return t;
+        nextFlagged = !t.isFlagged;
+        return { ...t, isFlagged: nextFlagged };
+      })
+    );
+    notify(
+      nextFlagged
+        ? 'Flagged conversation (exempt from auto-archive rules).'
+        : 'Removed conversation flag.'
+    );
+  };
+
+  // Auto-Archive Rule & Sync Config Handlers
+  const handleAddAutoArchiveRule = (
+    rule: Omit<AutoArchiveRule, 'id' | 'archivedCount' | 'lastRunAt' | 'createdAt'>
+  ) => {
+    const created: AutoArchiveRule = {
+      ...rule,
+      id: `aa-${Date.now()}`,
+      archivedCount: 0,
+      lastRunAt: 'Pending next sync',
+      createdAt: new Date().toISOString().slice(0, 10),
+    };
+    setAutoArchiveRules((prev) => [created, ...prev]);
+    notify(`Created auto-archive rule "${created.name}".`);
+  };
+
+  const handleUpdateAutoArchiveRule = (updated: AutoArchiveRule) => {
+    setAutoArchiveRules((prev) => prev.map((r) => (r.id === updated.id ? updated : r)));
+    notify(`Updated auto-archive rule "${updated.name}".`);
+  };
+
+  const handleToggleAutoArchiveRule = (ruleId: string) => {
+    let targetName = '';
+    let nextEnabled = false;
+    setAutoArchiveRules((prev) =>
+      prev.map((r) => {
+        if (r.id !== ruleId) return r;
+        targetName = r.name;
+        nextEnabled = !r.enabled;
+        return { ...r, enabled: nextEnabled };
+      })
+    );
+    if (targetName) {
+      notify(`Auto-archive rule "${targetName}": ${nextEnabled ? 'Active' : 'Paused'}.`);
+    }
+  };
+
+  const handleDeleteAutoArchiveRule = (ruleId: string) => {
+    const target = autoArchiveRules.find((r) => r.id === ruleId);
+    setAutoArchiveRules((prev) => prev.filter((r) => r.id !== ruleId));
+    notify(`Deleted auto-archive rule "${target?.name ?? ruleId}".`);
+  };
+
+  const handleUpdateSyncConfig = (
+    patch: Partial<Pick<MailSyncState, 'enabled' | 'intervalSeconds'>>
+  ) => {
+    setSyncState((prev) => ({ ...prev, ...patch }));
+    if (typeof patch.enabled === 'boolean') {
+      notify(
+        patch.enabled
+          ? 'Periodic mailbox sync and auto-archive resumed.'
+          : 'Periodic mailbox sync paused.'
+      );
+    } else if (typeof patch.intervalSeconds === 'number') {
+      notify(`Periodic mailbox sync interval set to ${patch.intervalSeconds}s.`);
+    }
   };
 
   const handleToggleRead = (threadId: string, forceUnread?: boolean) => {
@@ -290,33 +462,47 @@ export default function App() {
     setThreads((prev) => [newThread, ...prev]);
     setComposeDraft(null);
 
-    // Log outbound trace in Acme tenant
+    // Log outbound trace & automatic compliance journal copy in Acme tenant
+    const primaryRecipient = recipients[0]?.email ?? draft.to;
+    const isInternal = primaryRecipient.toLowerCase().endsWith('@acme-corp.com');
+    const msgDirection: 'Inbound' | 'Outbound' | 'Internal' = isInternal
+      ? 'Internal'
+      : 'Outbound';
+
     setTenants((prev) =>
-      prev.map((ten) =>
-        ten.id === 'ten-acme'
-          ? {
-              ...ten,
-              traces: [
-                {
-                  id: `trc-${Date.now()}`,
-                  messageId: newThread.messages[0].auth.messageId,
-                  timestamp: new Date().toTimeString().slice(0, 8),
-                  sender: CURRENT_USER.email,
-                  recipient: recipients[0]?.email ?? draft.to,
-                  subject: draft.subject,
-                  direction: 'Outbound',
-                  status: 'Delivered',
-                  tls: 'TLSv1.3 (MTA-STS)',
-                  latencyMs: 148,
-                  spf: 'pass',
-                  dkim: 'pass',
-                  dmarc: 'pass',
-                },
-                ...ten.traces,
-              ],
-            }
-          : ten
-      )
+      prev.map((ten) => {
+        if (ten.id !== 'ten-acme') return ten;
+        const nextTen: Tenant = {
+          ...ten,
+          traces: [
+            {
+              id: `trc-${Date.now()}`,
+              messageId: newThread.messages[0].auth.messageId,
+              timestamp: new Date().toTimeString().slice(0, 8),
+              sender: CURRENT_USER.email,
+              recipient: primaryRecipient,
+              subject: draft.subject,
+              direction: msgDirection,
+              status: 'Delivered',
+              tls: 'TLSv1.3 (MTA-STS)',
+              latencyMs: 148,
+              spf: 'pass',
+              dkim: 'pass',
+              dmarc: 'pass',
+            },
+            ...ten.traces,
+          ],
+        };
+        return isScheduled
+          ? nextTen
+          : maybeRecordJournalCopy(nextTen, {
+              originalMessageId: newThread.messages[0].auth.messageId,
+              direction: msgDirection,
+              sender: CURRENT_USER.email,
+              recipient: primaryRecipient,
+              subject: draft.subject,
+            });
+      })
     );
 
     if (isScheduled) {
@@ -386,6 +572,13 @@ export default function App() {
     forwardTo?: string
   ) => {
     const nowDisplay = formatNowTime();
+    const targetThread = threads.find((t) => t.id === threadId);
+    const replyMsgId = `<${Date.now()}@mx1.acme-corp.com>`;
+    const replyRecipient =
+      mode === 'forward' && forwardTo
+        ? forwardTo
+        : targetThread?.messages[targetThread.messages.length - 1]?.from.email ?? '';
+
     setThreads((prev) =>
       prev.map((thread) => {
         if (thread.id !== threadId) return thread;
@@ -421,7 +614,7 @@ export default function App() {
                 dmarcPolicy: 'reject',
                 tlsVersion: 'TLSv1.3 (TLS_AES_256_GCM_SHA384)',
                 mtaSts: 'enforced',
-                messageId: `<${Date.now()}@mx1.acme-corp.com>`,
+                messageId: replyMsgId,
                 returnPath: CURRENT_USER.email,
                 sourceIp: '198.51.100.40',
               },
@@ -430,6 +623,28 @@ export default function App() {
         };
       })
     );
+
+    if (targetThread && replyRecipient) {
+      const replyDirection: 'Outbound' | 'Internal' = replyRecipient
+        .toLowerCase()
+        .endsWith('@acme-corp.com')
+        ? 'Internal'
+        : 'Outbound';
+      setTenants((prev) =>
+        prev.map((ten) =>
+          ten.id === 'ten-acme'
+            ? maybeRecordJournalCopy(ten, {
+                originalMessageId: replyMsgId,
+                direction: replyDirection,
+                sender: CURRENT_USER.email,
+                recipient: replyRecipient,
+                subject: `${mode === 'forward' ? 'Fwd: ' : 'Re: '}${targetThread.subject}`,
+              })
+            : ten
+        )
+      );
+    }
+
     notify(mode === 'forward' ? `Forwarded to ${forwardTo}.` : 'Reply sent via TLS 1.3.');
   };
 
@@ -449,6 +664,123 @@ export default function App() {
     notify('Created linked follow-up task.');
   };
 
+  // Smart Folder Handlers
+  const handleAddSmartFolder = (folder: Omit<SmartFolder, 'id'>) => {
+    const created: SmartFolder = { ...folder, id: `sf-${Date.now()}` };
+    setSmartFolders((prev) => [...prev, created]);
+    setActiveLabel(null);
+    setActiveSmartFolderId(created.id);
+    notify(`Created Smart Folder "${created.name}".`);
+  };
+
+  const handleUpdateSmartFolder = (updated: SmartFolder) => {
+    setSmartFolders((prev) => prev.map((sf) => (sf.id === updated.id ? updated : sf)));
+    notify(`Updated Smart Folder "${updated.name}".`);
+  };
+
+  const handleDeleteSmartFolder = (id: string) => {
+    const target = smartFolders.find((sf) => sf.id === id);
+    setSmartFolders((prev) => prev.filter((sf) => sf.id !== id));
+    if (activeSmartFolderId === id) {
+      setActiveSmartFolderId(null);
+    }
+    notify(`Deleted Smart Folder "${target?.name ?? id}".`);
+  };
+
+  // HTML Signature Handlers
+  const handleAddSignature = (sig: Omit<EmailSignature, 'id' | 'updatedAt'>) => {
+    const created: EmailSignature = {
+      ...sig,
+      id: `sig-${Date.now()}`,
+      updatedAt: new Date().toISOString().slice(0, 10),
+    };
+    setSignatures((prev) => {
+      const normalized = created.isDefault
+        ? prev.map((s) => ({ ...s, isDefault: false }))
+        : prev;
+      return [...normalized, created];
+    });
+    notify(`Created HTML signature "${created.name}".`);
+  };
+
+  const handleUpdateSignature = (updated: EmailSignature) => {
+    setSignatures((prev) =>
+      prev.map((s) => {
+        if (s.id === updated.id) return updated;
+        return updated.isDefault ? { ...s, isDefault: false } : s;
+      })
+    );
+    notify(`Saved signature "${updated.name}".`);
+  };
+
+  const handleSetDefaultSignature = (sigId: string) => {
+    const target = signatures.find((s) => s.id === sigId);
+    setSignatures((prev) => prev.map((s) => ({ ...s, isDefault: s.id === sigId })));
+    if (target) {
+      notify(`Set "${target.name}" as your default signature.`);
+    }
+  };
+
+  const handleDeleteSignature = (sigId: string) => {
+    const target = signatures.find((s) => s.id === sigId);
+    setSignatures((prev) => {
+      const remaining = prev.filter((s) => s.id !== sigId);
+      if (target?.isDefault && remaining.length > 0) {
+        return remaining.map((s, idx) => (idx === 0 ? { ...s, isDefault: true } : s));
+      }
+      return remaining;
+    });
+    notify(`Deleted signature "${target?.name ?? sigId}".`);
+  };
+
+  // Email Templates Handlers
+  const handleAddTemplate = (
+    tpl: Omit<EmailTemplate, 'id' | 'updatedAt' | 'usageCount'>
+  ) => {
+    const created: EmailTemplate = {
+      ...tpl,
+      id: `tpl-${Date.now()}`,
+      updatedAt: new Date().toISOString().slice(0, 10),
+      usageCount: 0,
+    };
+    setTemplates((prev) => [created, ...prev]);
+    notify(`Saved template "${created.name}".`);
+  };
+
+  const handleUpdateTemplate = (updated: EmailTemplate) => {
+    setTemplates((prev) => prev.map((t) => (t.id === updated.id ? updated : t)));
+    notify(`Updated template "${updated.name}".`);
+  };
+
+  const handleDeleteTemplate = (templateId: string) => {
+    const target = templates.find((t) => t.id === templateId);
+    setTemplates((prev) => prev.filter((t) => t.id !== templateId));
+    notify(`Deleted template "${target?.name ?? templateId}".`);
+  };
+
+  const handleApplyTemplateInCompose = (templateId: string) => {
+    setTemplates((prev) =>
+      prev.map((t) => (t.id === templateId ? { ...t, usageCount: t.usageCount + 1 } : t))
+    );
+    const tpl = templates.find((t) => t.id === templateId);
+    if (tpl) {
+      notify(`Applied template "${tpl.name}".`);
+    }
+  };
+
+  const handleUseTemplate = (tpl: EmailTemplate) => {
+    setTemplates((prev) =>
+      prev.map((t) => (t.id === tpl.id ? { ...t, usageCount: t.usageCount + 1 } : t))
+    );
+    handleOpenCompose({
+      to: tpl.defaultTo ?? '',
+      cc: tpl.defaultCc ?? '',
+      subject: tpl.subject,
+      body: tpl.body,
+    });
+    notify(`Opened "${tpl.name}" in Compose.`);
+  };
+
   // Admin Handlers
   const appendAudit = (
     ten: Tenant,
@@ -466,6 +798,434 @@ export default function App() {
     },
     ...ten.auditLogs,
   ];
+
+  const maybeRecordJournalCopy = (
+    ten: Tenant,
+    meta: {
+      originalMessageId: string;
+      direction: 'Inbound' | 'Outbound' | 'Internal';
+      sender: string;
+      recipient: string;
+      subject: string;
+    }
+  ): Tenant => {
+    const { journaling } = ten;
+    if (!journaling.enabled || !journaling.destinationEmail) return ten;
+    if (journaling.scope === 'inbound' && meta.direction !== 'Inbound') return ten;
+    if (journaling.scope === 'outbound' && meta.direction !== 'Outbound') return ten;
+    if (journaling.scope === 'external_only' && meta.direction === 'Internal') return ten;
+
+    const digestSeed = `${Date.now().toString(16)}${Math.floor(Math.random() * 0xffffff)
+      .toString(16)
+      .padStart(6, '0')}`;
+    const entry: JournalCopyEntry = {
+      id: `jrn-${Date.now()}`,
+      timestamp: formatUtcTimestamp(),
+      originalMessageId: meta.originalMessageId,
+      direction: meta.direction,
+      sender: meta.sender,
+      recipient: meta.recipient,
+      subject: meta.subject,
+      journaledTo: journaling.destinationEmail,
+      sha256: `${digestSeed.slice(0, 8)}…${digestSeed.slice(-4)}`,
+    };
+
+    return {
+      ...ten,
+      journaling: {
+        ...journaling,
+        totalJournaledCount: journaling.totalJournaledCount + 1,
+        recentCopies: [entry, ...journaling.recentCopies].slice(0, 25),
+      },
+    };
+  };
+
+  const handleUpdateJournaling = (tenantId: string, config: Partial<JournalingConfig>) => {
+    setTenants((prev) =>
+      prev.map((ten) => {
+        if (ten.id !== tenantId) return ten;
+        const nextConfig: JournalingConfig = {
+          ...ten.journaling,
+          ...config,
+        };
+        return {
+          ...ten,
+          journaling: nextConfig,
+          auditLogs: appendAudit(
+            ten,
+            'JOURNALING_CONFIG_UPDATED',
+            `${nextConfig.enabled ? 'enabled' : 'disabled'} → ${
+              nextConfig.destinationEmail || 'none'
+            } (${nextConfig.scope})`
+          ),
+        };
+      })
+    );
+    notify(
+      config.enabled
+        ? `Compliance journaling enabled → BCC to ${config.destinationEmail}.`
+        : 'Compliance journaling policy saved.'
+    );
+  };
+
+  const handleSendTestJournal = (tenantId: string) => {
+    let dest = '';
+    setTenants((prev) =>
+      prev.map((ten) => {
+        if (ten.id !== tenantId) return ten;
+        if (!ten.journaling.enabled || !ten.journaling.destinationEmail) return ten;
+        dest = ten.journaling.destinationEmail;
+        const primaryDom =
+          ten.domains.find((d) => d.isPrimary)?.domain ?? ten.domains[0]?.domain ?? 'acme-corp.com';
+        const probeDirection: 'Inbound' | 'Outbound' =
+          ten.journaling.scope === 'inbound' ? 'Inbound' : 'Outbound';
+        const withCopy = maybeRecordJournalCopy(ten, {
+          originalMessageId: `<journal-probe-${Date.now()}@mx1.${primaryDom}>`,
+          direction: probeDirection,
+          sender:
+            probeDirection === 'Inbound'
+              ? 'compliance-probe@meridian-audit.net'
+              : `postmaster@${primaryDom}`,
+          recipient:
+            probeDirection === 'Inbound'
+              ? `postmaster@${primaryDom}`
+              : 'compliance-probe@meridian-audit.net',
+          subject: `[Journaling Probe] Envelope Verification (${ten.name})`,
+        });
+        return {
+          ...withCopy,
+          auditLogs: appendAudit(
+            withCopy,
+            'JOURNALING_TEST_ENVELOPE_SENT',
+            `bcc:${ten.journaling.destinationEmail}`
+          ),
+        };
+      })
+    );
+    if (dest) {
+      notify(`Dispatched test compliance journal envelope to ${dest}.`);
+    }
+  };
+
+  const handleAddRetentionPolicy = (
+    tenantId: string,
+    policy: Omit<
+      RetentionPolicy,
+      'id' | 'tenantId' | 'lastRunAt' | 'messagesEvaluated' | 'messagesPurgedCount' | 'createdAt'
+    >
+  ) => {
+    const created: RetentionPolicy = {
+      ...policy,
+      id: `ret-${Date.now()}`,
+      tenantId,
+      lastRunAt: 'Scheduled (04:00 UTC)',
+      messagesEvaluated: 0,
+      messagesPurgedCount: 0,
+      createdAt: new Date().toISOString().slice(0, 10),
+    };
+    setTenants((prev) =>
+      prev.map((ten) =>
+        ten.id === tenantId
+          ? {
+              ...ten,
+              retentionPolicies: [created, ...ten.retentionPolicies],
+              auditLogs: appendAudit(
+                ten,
+                'RETENTION_POLICY_CREATED',
+                `${created.name} (${created.targetFolder}, ${created.retentionDays}d -> ${created.action})`
+              ),
+            }
+          : ten
+      )
+    );
+    notify(`Created retention policy "${created.name}".`);
+  };
+
+  const handleUpdateRetentionPolicy = (tenantId: string, updated: RetentionPolicy) => {
+    setTenants((prev) =>
+      prev.map((ten) =>
+        ten.id === tenantId
+          ? {
+              ...ten,
+              retentionPolicies: ten.retentionPolicies.map((p) =>
+                p.id === updated.id ? updated : p
+              ),
+              auditLogs: appendAudit(
+                ten,
+                'RETENTION_POLICY_UPDATED',
+                `${updated.name} (${updated.retentionDays}d -> ${updated.action})`
+              ),
+            }
+          : ten
+      )
+    );
+    notify(`Updated retention policy "${updated.name}".`);
+  };
+
+  const handleToggleRetentionPolicy = (tenantId: string, policyId: string) => {
+    let polName = '';
+    let nextEnabled = false;
+    setTenants((prev) =>
+      prev.map((ten) => {
+        if (ten.id !== tenantId) return ten;
+        const nextList = ten.retentionPolicies.map((p) => {
+          if (p.id !== policyId) return p;
+          polName = p.name;
+          nextEnabled = !p.enabled;
+          return { ...p, enabled: nextEnabled };
+        });
+        return {
+          ...ten,
+          retentionPolicies: nextList,
+          auditLogs: appendAudit(
+            ten,
+            nextEnabled ? 'RETENTION_POLICY_ENABLED' : 'RETENTION_POLICY_PAUSED',
+            `retention:${polName}`
+          ),
+        };
+      })
+    );
+    notify(`Retention policy "${polName}": ${nextEnabled ? 'Enforced' : 'Paused'}.`);
+  };
+
+  const handleDeleteRetentionPolicy = (tenantId: string, policyId: string) => {
+    let removedName = '';
+    setTenants((prev) =>
+      prev.map((ten) => {
+        if (ten.id !== tenantId) return ten;
+        const target = ten.retentionPolicies.find((p) => p.id === policyId);
+        if (target) removedName = target.name;
+        return {
+          ...ten,
+          retentionPolicies: ten.retentionPolicies.filter((p) => p.id !== policyId),
+          auditLogs: appendAudit(
+            ten,
+            'RETENTION_POLICY_DELETED',
+            `retention:${target?.name ?? policyId}`
+          ),
+        };
+      })
+    );
+    notify(`Deleted retention policy "${removedName || policyId}".`);
+  };
+
+  const handleRunRetentionSweep = (tenantId: string) => {
+    let sweptPolicies = 0;
+    let totalActed = 0;
+    const runTimestamp = formatUtcTimestamp();
+
+    setTenants((prev) =>
+      prev.map((ten) => {
+        if (ten.id !== tenantId) return ten;
+        const nextPolicies = ten.retentionPolicies.map((pol, idx) => {
+          if (!pol.enabled) return pol;
+          sweptPolicies += 1;
+          const newlyScanned = 1200 + ((idx + 1) * 437);
+          const newlyActed = Math.max(12, Math.round(newlyScanned * (pol.retentionDays <= 30 ? 0.08 : 0.025)));
+          totalActed += newlyActed;
+          return {
+            ...pol,
+            lastRunAt: runTimestamp,
+            messagesEvaluated: pol.messagesEvaluated + newlyScanned,
+            messagesPurgedCount: pol.messagesPurgedCount + newlyActed,
+          };
+        });
+        return {
+          ...ten,
+          retentionPolicies: nextPolicies,
+          auditLogs: appendAudit(
+            ten,
+            'RETENTION_SWEEP_EXECUTED',
+            `${sweptPolicies} active policies · ${totalActed.toLocaleString()} messages processed`
+          ),
+        };
+      })
+    );
+
+    if (sweptPolicies > 0) {
+      notify(
+        `Retention sweep completed across ${sweptPolicies} active ${
+          sweptPolicies === 1 ? 'policy' : 'policies'
+        } (${totalActed.toLocaleString()} aged messages processed).`
+      );
+    }
+  };
+
+  // External OAuth2 / OIDC Authentication Provider Handlers
+  const handleAddAuthProvider = (tenantId: string, provider: NewAuthProviderInput) => {
+    const created: AuthProvider = {
+      ...provider,
+      id: `idp-${Date.now()}`,
+      tenantId,
+      status: 'Pending Test',
+      lastTestedAt: 'Not tested yet',
+      activeSsoUsers: 0,
+      createdAt: new Date().toISOString().slice(0, 10),
+    };
+    setTenants((prev) =>
+      prev.map((ten) => {
+        if (ten.id !== tenantId) return ten;
+        const normalized = created.isDefaultSso
+          ? ten.authProviders.map((p) => ({ ...p, isDefaultSso: false }))
+          : ten.authProviders;
+        return {
+          ...ten,
+          authProviders: [created, ...normalized],
+          auditLogs: appendAudit(
+            ten,
+            'SSO_PROVIDER_ADDED',
+            `${created.name} (${created.protocol} · ${created.vendor})`
+          ),
+        };
+      })
+    );
+    notify(`Added ${created.protocol} identity provider "${created.name}".`);
+  };
+
+  const handleUpdateAuthProvider = (tenantId: string, updated: AuthProvider) => {
+    setTenants((prev) =>
+      prev.map((ten) => {
+        if (ten.id !== tenantId) return ten;
+        const nextList = ten.authProviders.map((p) => {
+          if (p.id === updated.id) return { ...updated, status: 'Pending Test' as const };
+          return updated.isDefaultSso ? { ...p, isDefaultSso: false } : p;
+        });
+        return {
+          ...ten,
+          authProviders: nextList,
+          auditLogs: appendAudit(
+            ten,
+            'SSO_PROVIDER_UPDATED',
+            `${updated.name} (${updated.protocol} · client:${updated.clientId})`
+          ),
+        };
+      })
+    );
+    notify(`Updated identity provider "${updated.name}". Run Test OIDC to re-verify.`);
+  };
+
+  const handleToggleAuthProvider = (tenantId: string, providerId: string) => {
+    let idpName = '';
+    let nextEnabled = false;
+    setTenants((prev) =>
+      prev.map((ten) => {
+        if (ten.id !== tenantId) return ten;
+        const nextList = ten.authProviders.map((p) => {
+          if (p.id !== providerId) return p;
+          idpName = p.name;
+          nextEnabled = !p.enabled;
+          return {
+            ...p,
+            enabled: nextEnabled,
+            isDefaultSso: nextEnabled ? p.isDefaultSso : false,
+          };
+        });
+        return {
+          ...ten,
+          authProviders: nextList,
+          auditLogs: appendAudit(
+            ten,
+            nextEnabled ? 'SSO_PROVIDER_ENABLED' : 'SSO_PROVIDER_DISABLED',
+            `idp:${idpName}`
+          ),
+        };
+      })
+    );
+    notify(`Identity provider "${idpName}": ${nextEnabled ? 'Enabled' : 'Disabled'}.`);
+  };
+
+  const handleSetDefaultAuthProvider = (tenantId: string, providerId: string) => {
+    let idpName = '';
+    setTenants((prev) =>
+      prev.map((ten) => {
+        if (ten.id !== tenantId) return ten;
+        const nextList = ten.authProviders.map((p) => {
+          const isTarget = p.id === providerId;
+          if (isTarget) idpName = p.name;
+          return { ...p, isDefaultSso: isTarget };
+        });
+        return {
+          ...ten,
+          authProviders: nextList,
+          auditLogs: appendAudit(ten, 'SSO_DEFAULT_PROVIDER_CHANGED', `idp:${idpName}`),
+        };
+      })
+    );
+    if (idpName) {
+      notify(`Set "${idpName}" as the default tenant SSO login provider.`);
+    }
+  };
+
+  const handleDeleteAuthProvider = (tenantId: string, providerId: string) => {
+    let removedName = '';
+    setTenants((prev) =>
+      prev.map((ten) => {
+        if (ten.id !== tenantId) return ten;
+        const target = ten.authProviders.find((p) => p.id === providerId);
+        if (target) removedName = target.name;
+        const remaining = ten.authProviders.filter((p) => p.id !== providerId);
+        const promoted =
+          target?.isDefaultSso && remaining.length > 0
+            ? remaining.map((p, idx) => (idx === 0 && p.enabled ? { ...p, isDefaultSso: true } : p))
+            : remaining;
+        return {
+          ...ten,
+          authProviders: promoted,
+          auditLogs: appendAudit(
+            ten,
+            'SSO_PROVIDER_DELETED',
+            `idp:${target?.name ?? providerId}`
+          ),
+        };
+      })
+    );
+    notify(`Removed identity provider "${removedName || providerId}".`);
+  };
+
+  const handleTestAuthProvider = (tenantId: string, providerId: string) => {
+    const testedAt = formatUtcTimestamp();
+    let resultLabel = '';
+    let isValid = false;
+
+    setTenants((prev) =>
+      prev.map((ten) => {
+        if (ten.id !== tenantId) return ten;
+        const nextList = ten.authProviders.map((p) => {
+          if (p.id !== providerId) return p;
+          resultLabel = p.name;
+          const urlsValid =
+            validateExternalHttpsUrl(p.issuerUrl, 'Issuer').valid &&
+            validateExternalHttpsUrl(p.authorizationUrl, 'Authorization').valid &&
+            validateExternalHttpsUrl(p.tokenUrl, 'Token').valid &&
+            (!p.jwksUri || validateExternalHttpsUrl(p.jwksUri, 'JWKS').valid) &&
+            Boolean(p.clientId.trim());
+          isValid = urlsValid;
+          return {
+            ...p,
+            status: urlsValid ? ('Verified' as const) : ('Misconfigured' as const),
+            lastTestedAt: testedAt,
+          };
+        });
+        return {
+          ...ten,
+          authProviders: nextList,
+          auditLogs: appendAudit(
+            ten,
+            isValid ? 'SSO_PROVIDER_VERIFIED' : 'SSO_PROVIDER_TEST_FAILED',
+            `idp:${resultLabel}`
+          ),
+        };
+      })
+    );
+
+    if (resultLabel) {
+      notify(
+        isValid
+          ? `Verified HTTPS endpoints & discovery configuration for "${resultLabel}".`
+          : `Verification failed for "${resultLabel}". Review HTTPS endpoint URLs and Client ID.`
+      );
+    }
+  };
 
   const handleAddDomain = (tenantId: string, domainFqdn: string) => {
     setTenants((prev) =>
@@ -714,11 +1474,11 @@ export default function App() {
   };
 
   const handleReleaseQuarantine = (tenantId: string, trace: MessageTraceEntry) => {
-    // 1. Update message trace disposition
+    // 1. Update message trace disposition & record compliance journal copy
     setTenants((prev) =>
       prev.map((ten) => {
         if (ten.id !== tenantId) return ten;
-        return {
+        const updatedTen: Tenant = {
           ...ten,
           traces: ten.traces.map((tr) =>
             tr.id === trace.id
@@ -732,6 +1492,13 @@ export default function App() {
           ),
           auditLogs: appendAudit(ten, 'QUARANTINE_RELEASED', `msg:${trace.messageId}`),
         };
+        return maybeRecordJournalCopy(updatedTen, {
+          originalMessageId: trace.messageId,
+          direction: trace.direction,
+          sender: trace.sender,
+          recipient: trace.recipient,
+          subject: trace.subject,
+        });
       })
     );
 
@@ -820,8 +1587,19 @@ export default function App() {
   const handleResetDemo = () => {
     setThreads(INITIAL_THREADS);
     setCustomFolders(INITIAL_CUSTOM_FOLDERS);
+    setSmartFolders(INITIAL_SMART_FOLDERS);
     setRules(INITIAL_RULES);
+    setAutoArchiveRules(INITIAL_AUTO_ARCHIVE_RULES);
+    setSyncState({
+      enabled: true,
+      intervalSeconds: 30,
+      lastSyncAt: 'Not synced yet',
+      syncCount: 0,
+      lastRunArchivedCount: 0,
+      totalAutoArchived: 42,
+    });
     setSignatures(INITIAL_SIGNATURES);
+    setTemplates(INITIAL_TEMPLATES);
     setCalendarSources(INITIAL_CALENDAR_SOURCES);
     setCalendarEvents(INITIAL_CALENDAR_EVENTS);
     setContacts(INITIAL_CONTACTS);
@@ -830,6 +1608,7 @@ export default function App() {
     setActiveTenantId(INITIAL_TENANTS[0].id);
     setActiveFolder('inbox');
     setActiveLabel(null);
+    setActiveSmartFolderId(null);
     setSelectedThreadId(INITIAL_THREADS[0]?.id ?? null);
     setShowProfileMenu(false);
     notify('Workspace reset to default enterprise dataset.');
@@ -838,6 +1617,27 @@ export default function App() {
   const activeTenant = tenants.find((t) => t.id === activeTenantId) ?? tenants[0];
   const activeTenantName = activeTenant?.name ?? CURRENT_USER.tenantName;
   const activeTenantResources = activeTenant?.resources ?? [];
+  const isArchiveNavActive =
+    section === 'mail' &&
+    activeFolder === 'archive' &&
+    !activeLabel &&
+    !activeSmartFolderId;
+
+  const handleOpenArchiveFromRail = () => {
+    setSection('mail');
+    setActiveLabel(null);
+    setActiveSmartFolderId(null);
+    setActiveFolder('archive');
+    setSelectedThreadId(null);
+  };
+
+  const handleOpenSectionFromRail = (key: WorkspaceSection) => {
+    setSection(key);
+    if (key === 'mail' && activeFolder === 'archive') {
+      setActiveFolder('inbox');
+      setSelectedThreadId(null);
+    }
+  };
 
   return (
     <div className="h-screen w-screen flex flex-col overflow-hidden bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100">
@@ -865,7 +1665,7 @@ export default function App() {
             /
           </span>
           <span className="text-xs font-semibold text-slate-800 dark:text-slate-200 truncate">
-            {SECTION_META[section].breadcrumb}
+            {isArchiveNavActive ? 'Webmail / Archive' : SECTION_META[section].breadcrumb}
           </span>
         </div>
 
@@ -911,6 +1711,49 @@ export default function App() {
                   <button
                     type="button"
                     onClick={() => {
+                      setShowProfileMenu(false);
+                      setProfileModalTab('profile');
+                    }}
+                    className="w-full flex items-center gap-2 px-4 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                  >
+                    <SlidersHorizontal className="w-3.5 h-3.5" />
+                    Profile Settings
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowProfileMenu(false);
+                      setProfileModalTab('signatures');
+                    }}
+                    className="w-full flex items-center justify-between gap-2 px-4 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                  >
+                    <span className="flex items-center gap-2">
+                      <FileCode2 className="w-3.5 h-3.5" />
+                      HTML Email Signatures
+                    </span>
+                    <span className="font-mono tabular-nums text-[11px] text-slate-400">
+                      {signatures.length}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowProfileMenu(false);
+                      setProfileModalTab('autoArchive');
+                    }}
+                    className="w-full flex items-center justify-between gap-2 px-4 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                  >
+                    <span className="flex items-center gap-2">
+                      <Archive className="w-3.5 h-3.5" />
+                      Auto-Archive Rules
+                    </span>
+                    <span className="font-mono tabular-nums text-[11px] text-slate-400">
+                      {autoArchiveRules.filter((r) => r.enabled).length}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
                       setDarkMode((prev) => !prev);
                       setShowProfileMenu(false);
                     }}
@@ -946,7 +1789,7 @@ export default function App() {
           {(Object.keys(SECTION_META) as WorkspaceSection[]).map((key) => {
             const meta = SECTION_META[key];
             const Icon = meta.icon;
-            const active = section === key;
+            const active = key === 'mail' ? section === 'mail' && !isArchiveNavActive : section === key;
             const badge =
               key === 'mail'
                 ? unreadInboxCount
@@ -955,24 +1798,44 @@ export default function App() {
                   : 0;
 
             return (
-              <button
-                key={key}
-                type="button"
-                onClick={() => setSection(key)}
-                className={`relative w-13 py-2 flex flex-col items-center justify-center gap-1 rounded-md transition-colors cursor-pointer ${
-                  active
-                    ? 'bg-blue-50 text-blue-700 dark:bg-blue-950/70 dark:text-blue-300'
-                    : 'text-slate-600 hover:text-slate-950 hover:bg-slate-200/60 dark:text-slate-400 dark:hover:text-slate-100 dark:hover:bg-slate-800'
-                }`}
-              >
-                <Icon className="w-4 h-4" />
-                <span className="text-[10px] font-medium whitespace-nowrap">{meta.label}</span>
-                {badge > 0 && (
-                  <span className="absolute top-1 right-1.5 text-[10px] font-mono font-semibold tabular-nums text-blue-700 dark:text-blue-300">
-                    {badge}
-                  </span>
+              <div key={key} className="contents">
+                <button
+                  type="button"
+                  onClick={() => handleOpenSectionFromRail(key)}
+                  className={`relative w-13 py-2 flex flex-col items-center justify-center gap-1 rounded-md transition-colors cursor-pointer ${
+                    active
+                      ? 'bg-blue-50 text-blue-700 dark:bg-blue-950/70 dark:text-blue-300'
+                      : 'text-slate-600 hover:text-slate-950 hover:bg-slate-200/60 dark:text-slate-400 dark:hover:text-slate-100 dark:hover:bg-slate-800'
+                  }`}
+                >
+                  <Icon className="w-4 h-4" />
+                  <span className="text-[10px] font-medium whitespace-nowrap">{meta.label}</span>
+                  {badge > 0 && (
+                    <span className="absolute top-1 right-1.5 text-[10px] font-mono font-semibold tabular-nums text-blue-700 dark:text-blue-300">
+                      {badge}
+                    </span>
+                  )}
+                </button>
+                {key === 'mail' && (
+                  <button
+                    type="button"
+                    onClick={handleOpenArchiveFromRail}
+                    className={`relative w-13 py-2 flex flex-col items-center justify-center gap-1 rounded-md transition-colors cursor-pointer ${
+                      isArchiveNavActive
+                        ? 'bg-blue-50 text-blue-700 dark:bg-blue-950/70 dark:text-blue-300'
+                        : 'text-slate-600 hover:text-slate-950 hover:bg-slate-200/60 dark:text-slate-400 dark:hover:text-slate-100 dark:hover:bg-slate-800'
+                    }`}
+                  >
+                    <Archive className="w-4 h-4" />
+                    <span className="text-[10px] font-medium whitespace-nowrap">Archive</span>
+                    {archivedCount > 0 && (
+                      <span className="absolute top-1 right-1.5 text-[10px] font-mono font-semibold tabular-nums text-slate-500 dark:text-slate-400">
+                        {archivedCount}
+                      </span>
+                    )}
+                  </button>
                 )}
-              </button>
+              </div>
             );
           })}
         </nav>
@@ -984,16 +1847,23 @@ export default function App() {
               threads={threads}
               searchIndex={searchIndex}
               customFolders={customFolders}
+              smartFolders={smartFolders}
               labels={labels}
               rules={rules}
+              autoArchiveRules={autoArchiveRules}
+              syncState={syncState}
               signatures={signatures}
+              templates={templates}
               activeFolder={activeFolder}
               activeLabel={activeLabel}
+              activeSmartFolderId={activeSmartFolderId}
               selectedThreadId={selectedThreadId}
               onSelectFolder={setActiveFolder}
               onSelectLabel={setActiveLabel}
+              onSelectSmartFolder={setActiveSmartFolderId}
               onSelectThread={handleSelectThread}
               onToggleStar={handleToggleStar}
+              onToggleFlag={handleToggleFlag}
               onToggleRead={handleToggleRead}
               onMoveThreads={handleMoveThreads}
               onDeleteThreads={handleDeleteThreads}
@@ -1003,6 +1873,9 @@ export default function App() {
                   notify(`Created IMAP folder "${name}".`);
                 }
               }}
+              onAddSmartFolder={handleAddSmartFolder}
+              onUpdateSmartFolder={handleUpdateSmartFolder}
+              onDeleteSmartFolder={handleDeleteSmartFolder}
               onOpenCompose={handleOpenCompose}
               onInlineReply={handleInlineReply}
               onCreateTaskFromThread={handleCreateTaskFromThread}
@@ -1015,9 +1888,14 @@ export default function App() {
                 setRules((prev) => [{ ...rule, id: `rule-${Date.now()}` }, ...prev]);
                 notify(`Added routing rule "${rule.name}".`);
               }}
-              onUpdateSignature={(sig) =>
-                setSignatures((prev) => prev.map((s) => (s.id === sig.id ? sig : s)))
-              }
+              onUpdateSignature={handleUpdateSignature}
+              onAddTemplate={handleAddTemplate}
+              onUpdateTemplate={handleUpdateTemplate}
+              onDeleteTemplate={handleDeleteTemplate}
+              onUseTemplate={handleUseTemplate}
+              onOpenSignatureSettings={() => setProfileModalTab('signatures')}
+              onOpenAutoArchiveSettings={() => setProfileModalTab('autoArchive')}
+              onTriggerSyncNow={() => handleRunDataSync('manual')}
               onRebuildSearchIndex={handleRebuildSearchIndex}
               onNotify={notify}
             />
@@ -1081,6 +1959,7 @@ export default function App() {
                 setSection('mail');
                 setActiveFolder('inbox');
                 setActiveLabel(null);
+                setActiveSmartFolderId(null);
                 handleSelectThread(threadId);
               }}
             />
@@ -1103,6 +1982,19 @@ export default function App() {
               onReleaseQuarantine={handleReleaseQuarantine}
               onPurgeQuarantine={handlePurgeQuarantine}
               onTogglePolicy={handleTogglePolicy}
+              onUpdateJournaling={handleUpdateJournaling}
+              onSendTestJournal={handleSendTestJournal}
+              onAddRetentionPolicy={handleAddRetentionPolicy}
+              onUpdateRetentionPolicy={handleUpdateRetentionPolicy}
+              onToggleRetentionPolicy={handleToggleRetentionPolicy}
+              onDeleteRetentionPolicy={handleDeleteRetentionPolicy}
+              onRunRetentionSweep={handleRunRetentionSweep}
+              onAddAuthProvider={handleAddAuthProvider}
+              onUpdateAuthProvider={handleUpdateAuthProvider}
+              onToggleAuthProvider={handleToggleAuthProvider}
+              onSetDefaultAuthProvider={handleSetDefaultAuthProvider}
+              onDeleteAuthProvider={handleDeleteAuthProvider}
+              onTestAuthProvider={handleTestAuthProvider}
               onNotify={notify}
             />
           )}
@@ -1114,26 +2006,41 @@ export default function App() {
       {/* Mobile Bottom Module Bar */}
       <nav
         aria-label="Mobile workspace modules"
-        className="flex sm:hidden h-14 shrink-0 items-center justify-around border-t border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 px-1"
+        className="flex sm:hidden h-14 shrink-0 items-center justify-around border-t border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 px-1 overflow-x-auto"
       >
         {(Object.keys(SECTION_META) as WorkspaceSection[]).map((key) => {
           const meta = SECTION_META[key];
           const Icon = meta.icon;
-          const active = section === key;
+          const active = key === 'mail' ? section === 'mail' && !isArchiveNavActive : section === key;
           return (
-            <button
-              key={key}
-              type="button"
-              onClick={() => setSection(key)}
-              className={`flex flex-col items-center justify-center gap-0.5 px-2 py-1 rounded ${
-                active
-                  ? 'text-blue-700 dark:text-blue-400 font-semibold'
-                  : 'text-slate-500 dark:text-slate-400'
-              }`}
-            >
-              <Icon className="w-4 h-4" />
-              <span className="text-[10px]">{meta.label}</span>
-            </button>
+            <div key={key} className="contents">
+              <button
+                type="button"
+                onClick={() => handleOpenSectionFromRail(key)}
+                className={`flex flex-col items-center justify-center gap-0.5 px-1.5 py-1 rounded ${
+                  active
+                    ? 'text-blue-700 dark:text-blue-400 font-semibold'
+                    : 'text-slate-500 dark:text-slate-400'
+                }`}
+              >
+                <Icon className="w-4 h-4" />
+                <span className="text-[10px]">{meta.label}</span>
+              </button>
+              {key === 'mail' && (
+                <button
+                  type="button"
+                  onClick={handleOpenArchiveFromRail}
+                  className={`flex flex-col items-center justify-center gap-0.5 px-1.5 py-1 rounded ${
+                    isArchiveNavActive
+                      ? 'text-blue-700 dark:text-blue-400 font-semibold'
+                      : 'text-slate-500 dark:text-slate-400'
+                  }`}
+                >
+                  <Archive className="w-4 h-4" />
+                  <span className="text-[10px]">Archive</span>
+                </button>
+              )}
+            </div>
           );
         })}
       </nav>
@@ -1143,9 +2050,38 @@ export default function App() {
         <ComposeModal
           initialDraft={composeDraft}
           signatures={signatures}
+          templates={templates}
           onClose={() => setComposeDraft(null)}
           onSend={handleSendMessage}
           onSaveDraft={handleSaveDraft}
+          onApplyTemplate={handleApplyTemplateInCompose}
+          onSaveAsTemplate={handleAddTemplate}
+          onOpenSignatureSettings={() => setProfileModalTab('signatures')}
+        />
+      )}
+
+      {/* User Profile Settings, HTML Signatures & Auto-Archive Modal */}
+      {profileModalTab && (
+        <ProfileSettingsModal
+          initialTab={profileModalTab}
+          darkMode={darkMode}
+          onToggleDarkMode={() => setDarkMode((prev) => !prev)}
+          signatures={signatures}
+          threads={threads}
+          labels={labels}
+          autoArchiveRules={autoArchiveRules}
+          syncState={syncState}
+          onAddSignature={handleAddSignature}
+          onUpdateSignature={handleUpdateSignature}
+          onSetDefaultSignature={handleSetDefaultSignature}
+          onDeleteSignature={handleDeleteSignature}
+          onAddAutoArchiveRule={handleAddAutoArchiveRule}
+          onUpdateAutoArchiveRule={handleUpdateAutoArchiveRule}
+          onToggleAutoArchiveRule={handleToggleAutoArchiveRule}
+          onDeleteAutoArchiveRule={handleDeleteAutoArchiveRule}
+          onUpdateSyncConfig={handleUpdateSyncConfig}
+          onRunSyncNow={() => handleRunDataSync('manual')}
+          onClose={() => setProfileModalTab(null)}
         />
       )}
 

@@ -373,16 +373,16 @@ export const ARCHITECTURE_DIAGRAMS: ArchitectureDiagramSpec[] = [
   end
 
   Web --> LB --> GW
-  IdP -.->|OIDC / SCIM 2.0| GW
+  IdP -.->|"OIDC / SCIM 2.0"| GW
   MUA --> LB
-  LB -->|993 / 587| Dovecot
-  LB -->|587 Submit| PostfixOut
-  ExtMTA -->|Port 25| LB --> PostfixIn
+  LB -->|"993 / 587"| Dovecot
+  LB -->|"587 Submit"| PostfixOut
+  ExtMTA -->|"Port 25"| LB --> PostfixIn
 
   PostfixIn <--> Rspamd
-  PostfixIn -->|LMTP| Dovecot
-  PostfixIn -->|Events| Kafka
-  PostfixOut -->|Events| Kafka
+  PostfixIn -->|"LMTP"| Dovecot
+  PostfixIn -->|"Events"| Kafka
+  PostfixOut -->|"Events"| Kafka
 
   GW --> TenantSvc
   GW --> MailAPI
@@ -404,8 +404,8 @@ export const ARCHITECTURE_DIAGRAMS: ArchitectureDiagramSpec[] = [
   AuditSvc --> PG
   Dovecot --> S3
   Dovecot --> PG
-  Kafka -->|Async Index| OS
-  Kafka -->|WORM Journal| S3`,
+  Kafka -->|"Async Index"| OS
+  Kafka -->|"WORM Journal"| S3`,
     explanation: [
       'Control Plane vs. Data Plane Separation: Postfix, Rspamd, and Dovecot execute RFC-compliant wire protocols at the Data Plane while stateless Go services own tenant provisioning, DNS verification, DLP rules, RBAC, and webmail APIs.',
       'Zero Synchronous Coupling: Kafka decouples non-blocking consumers (OpenSearch full-text indexing, 7-year WORM compliance journaling, billing telemetry, and real-time WebSocket inbox push) from the critical SMTP/LMTP delivery path.',
@@ -418,20 +418,20 @@ export const ARCHITECTURE_DIAGRAMS: ArchitectureDiagramSpec[] = [
     subtitle: 'Defense-in-depth tenant isolation across API JWT claims, PostgreSQL RLS, per-tenant KMS keys, and OpenSearch routing',
     mermaid: `flowchart LR
   Req["Authenticated Request / SMTP Envelope"] --> Auth["Identity & Tenant Resolver"]
-  Auth -->|Validates OIDC JWT or Recipient Domain| Ctx["Immutable Tenant Context (tenant_id + region + kms_arn)"]
+  Auth -->|"Validates OIDC JWT or Recipient Domain"| Ctx["Immutable Tenant Context (tenant_id + region + kms_arn)"]
 
   Ctx --> API["Go Service Handler"]
-  API -->|SET LOCAL app.current_tenant_id| PGRLS["PostgreSQL 16 RLS Enforcer"]
+  API -->|"SET LOCAL app.current_tenant_id"| PGRLS["PostgreSQL 16 RLS Enforcer"]
   PGRLS --> Part["Partitioned Metadata Tables (domains, mailboxes, messages)"]
 
-  API -->|Envelope Encrypt DEK| KMS["Cloud KMS / Vault (Per-Tenant CMK)"]
+  API -->|"Envelope Encrypt DEK"| KMS["Cloud KMS / Vault (Per-Tenant CMK)"]
   KMS --> S3Bucket["S3 Bucket: s3://meridian-region/tenant_id/yyyy/mm/sha256.eml"]
   KMS --> WORM["S3 Object Lock WORM Vault (Legal Hold & Journaling)"]
 
-  API -->|routing=tenant_id + filter| OSAlias["OpenSearch Tenant Index Alias"]
-  API -->|Prefix Key: t:tenant_id:*| RedisNS["Redis Logical Namespace"]
+  API -->|"routing=tenant_id + filter"| OSAlias["OpenSearch Tenant Index Alias"]
+  API -->|"Prefix Key: t:tenant_id:*"| RedisNS["Redis Logical Namespace"]
 
-  PGRLS -.->|Cross-Tenant Access Blocked at DB Engine| Deny["Zero-Row Leak Guarantee"]`,
+  PGRLS -.->|"Cross-Tenant Access Blocked at DB Engine"| Deny["Zero-Row Leak Guarantee"]`,
     explanation: [
       'Database Engine Enforcement: Every Go database transaction opens with SET LOCAL app.current_tenant_id = $1; PostgreSQL Row-Level Security (RLS) automatically predicates every SELECT/INSERT/UPDATE/DELETE so an application bug cannot leak cross-tenant rows.',
       'Cryptographic Object Isolation: Raw RFC 5322 MIME files and deduplicated attachments are encrypted using per-tenant Data Encryption Keys wrapped by tenant-specific KMS Customer Managed Keys (BYOK supported on Sovereign tier).',
@@ -543,15 +543,15 @@ export const ARCHITECTURE_DIAGRAMS: ArchitectureDiagramSpec[] = [
   GoPodsB --> PGB
   MailPodsB --> S3B
 
-  PGA ==>|Async/Sync WAL Streaming RPO < 30s| PGB
-  S3A ==>|Cross-Region Replication (Non-Pinned Tenants)| S3B
-  KafkaA -.->|MirrorMaker 2 Audit & Trace Sync| KafkaB
+  PGA ==>|"Async/Sync WAL Streaming (RPO under 30s)"| PGB
+  S3A ==>|"Cross-Region Replication (Non-Pinned Tenants)"| S3B
+  KafkaA -.->|"MirrorMaker 2 Audit & Trace Sync"| KafkaB
 
-  K8sA -.->|Metrics / Traces / Logs| OTel
-  K8sB -.->|Metrics / Traces / Logs| OTel
+  K8sA -.->|"Metrics / Traces / Logs"| OTel
+  K8sB -.->|"Metrics / Traces / Logs"| OTel
   OTel --> Prom
-  TF -.->|Declarative Provisioning| K8sA
-  TF -.->|Declarative Provisioning| K8sB`,
+  TF -.->|"Declarative Provisioning"| K8sA
+  TF -.->|"Declarative Provisioning"| K8sB`,
     explanation: [
       'Cloud-Neutral Portability: Every layer runs on standard Kubernetes, Terraform, Helm, Patroni PostgreSQL, Kafka KRaft, OpenSearch, and S3-compatible object storage (AWS S3, GCS, Azure Blob S3 gateway, or on-prem MinIO/Ceph).',
       'IP Reputation Isolation: Outbound SMTP egress routes through dedicated, warmed static IP pools segmented by tenant reputation tier with automated FBL (Feedback Loop) monitoring and rDNS/PTR alignment.',
@@ -581,7 +581,7 @@ export const ARCHITECTURE_DIAGRAMS: ArchitectureDiagramSpec[] = [
     GW-->>Client: Grant Scoped Access (RLS tenant_id bound)
   else User suspended via Admin or SCIM
     Redis-->>GW: REVOKED
-    GW-->>Client: 401 Unauthorized / IMAP BYE (Socket terminated < 2s)
+    GW-->>Client: 401 Unauthorized / IMAP BYE (Socket terminated under 2s)
   end`,
     explanation: [
       'Elimination of Static Passwords: Desktop and mobile clients authenticate to IMAP (993) and SMTP Submission (587) via OAuth2 XOAUTH2/OAUTHBEARER rather than reusable app passwords.',

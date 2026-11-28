@@ -66,8 +66,11 @@ export interface EmailThread {
   labels: string[];
   isUnread: boolean;
   isStarred: boolean;
+  isFlagged?: boolean;
   isEncrypted?: boolean;
   scheduledFor?: string;
+  archivedByRuleName?: string;
+  archivedAt?: string;
   snippet: string;
   updatedAt: string;
   messages: EmailMessage[];
@@ -83,11 +86,87 @@ export interface MailRule {
   enabled: boolean;
 }
 
+export type AutoArchiveSourceFolder = 'inbox' | 'sent' | 'all_active';
+
+export interface AutoArchiveRule {
+  id: string;
+  name: string;
+  enabled: boolean;
+  sourceFolder: AutoArchiveSourceFolder;
+  olderThanDays: number;
+  excludeStarred: boolean;
+  excludeFlagged: boolean;
+  onlyRead: boolean;
+  senderContains?: string;
+  subjectContains?: string;
+  labelFilter?: string;
+  archivedCount: number;
+  lastRunAt: string;
+  createdAt: string;
+}
+
+export interface MailSyncState {
+  enabled: boolean;
+  intervalSeconds: number;
+  lastSyncAt: string;
+  syncCount: number;
+  lastRunArchivedCount: number;
+  totalAutoArchived: number;
+}
+
+export type SmartFolderField =
+  | 'from'
+  | 'to'
+  | 'subject'
+  | 'body'
+  | 'label'
+  | 'hasAttachment'
+  | 'isUnread'
+  | 'authStatus';
+
+export type SmartFolderOperator = 'contains' | 'notContains' | 'equals';
+
+export interface SmartFolderCondition {
+  id: string;
+  field: SmartFolderField;
+  operator: SmartFolderOperator;
+  value: string;
+}
+
+export interface SmartFolder {
+  id: string;
+  name: string;
+  matchMode: 'all' | 'any';
+  conditions: SmartFolderCondition[];
+  includeSpamAndTrash?: boolean;
+}
+
 export interface EmailSignature {
   id: string;
   name: string;
   isDefault: boolean;
   content: string;
+  htmlContent: string;
+  updatedAt: string;
+}
+
+export type EmailTemplateCategory =
+  | 'Operations'
+  | 'Security'
+  | 'Executive'
+  | 'Vendor & Legal'
+  | 'General';
+
+export interface EmailTemplate {
+  id: string;
+  name: string;
+  category: EmailTemplateCategory;
+  subject: string;
+  body: string;
+  defaultTo?: string;
+  defaultCc?: string;
+  updatedAt: string;
+  usageCount: number;
 }
 
 export interface CalendarSource {
@@ -221,6 +300,19 @@ export interface ManagedUser {
   avatar?: string;
 }
 
+export type TraceHopStatus = 'passed' | 'warning' | 'blocked' | 'skipped';
+
+export interface MessageTraceHop {
+  id: string;
+  stage: string;
+  component: string;
+  offsetMs: number;
+  durationMs: number;
+  status: TraceHopStatus;
+  summary: string;
+  details: Array<{ label: string; value: string }>;
+}
+
 export interface MessageTraceEntry {
   id: string;
   messageId: string;
@@ -237,6 +329,9 @@ export interface MessageTraceEntry {
   dmarc: 'pass' | 'fail';
   reason?: string;
   released?: boolean;
+  spamScore?: number;
+  sourceIp?: string;
+  smtpResponse?: string;
 }
 
 export interface SecurityPolicy {
@@ -246,6 +341,43 @@ export interface SecurityPolicy {
   description: string;
   scope: string;
   enabled: boolean;
+}
+
+export type RetentionTargetFolder =
+  | 'All Mailboxes'
+  | 'Inbox'
+  | 'Sent'
+  | 'Archive'
+  | 'Spam'
+  | 'Trash'
+  | 'Custom Folders';
+
+export type RetentionAction =
+  | 'Permanent Purge'
+  | 'Soft Delete (Trash)'
+  | 'Archive to Cold S3';
+
+export type RetentionScope =
+  | 'All Mailboxes'
+  | 'Department / OU'
+  | 'Specific Mailboxes';
+
+export interface RetentionPolicy {
+  id: string;
+  tenantId: string;
+  name: string;
+  description: string;
+  targetFolder: RetentionTargetFolder;
+  retentionDays: number;
+  action: RetentionAction;
+  scope: RetentionScope;
+  scopeTarget: string;
+  respectLegalHold: boolean;
+  enabled: boolean;
+  lastRunAt: string;
+  messagesEvaluated: number;
+  messagesPurgedCount: number;
+  createdAt: string;
 }
 
 export interface AuditLogEntry {
@@ -265,6 +397,71 @@ export interface MailVolumePoint {
   blocked: number;
 }
 
+export interface JournalCopyEntry {
+  id: string;
+  timestamp: string;
+  originalMessageId: string;
+  direction: 'Inbound' | 'Outbound' | 'Internal';
+  sender: string;
+  recipient: string;
+  subject: string;
+  journaledTo: string;
+  sha256: string;
+}
+
+export interface JournalingConfig {
+  enabled: boolean;
+  destinationEmail: string;
+  scope: 'all' | 'inbound' | 'outbound' | 'external_only';
+  includeAttachments: boolean;
+  envelopeFormat: 'RFC 5322 + X-Envelope-BCC' | 'S/MIME Encrypted Envelope';
+  wormRetentionYears: number;
+  totalJournaledCount: number;
+  recentCopies: JournalCopyEntry[];
+}
+
+export type AuthProviderVendor =
+  | 'Microsoft Entra ID'
+  | 'Okta'
+  | 'Google Workspace'
+  | 'Keycloak'
+  | 'Auth0'
+  | 'Custom OIDC'
+  | 'Custom OAuth2';
+
+export type AuthProviderProtocol = 'OIDC' | 'OAuth2';
+
+export type AuthProviderStatus = 'Verified' | 'Pending Test' | 'Misconfigured';
+
+export interface AuthProvider {
+  id: string;
+  tenantId: string;
+  name: string;
+  vendor: AuthProviderVendor;
+  protocol: AuthProviderProtocol;
+  enabled: boolean;
+  isDefaultSso: boolean;
+  enforceSsoOnly: boolean;
+  issuerUrl: string;
+  authorizationUrl: string;
+  tokenUrl: string;
+  jwksUri?: string;
+  userInfoUrl?: string;
+  clientId: string;
+  clientSecretMasked: string;
+  secretVaultRef?: string;
+  scopes: string[];
+  pkceRequired: boolean;
+  jitProvisioning: boolean;
+  allowedDomains: string[];
+  emailClaim: string;
+  groupsClaim: string;
+  status: AuthProviderStatus;
+  lastTestedAt: string;
+  activeSsoUsers: number;
+  createdAt: string;
+}
+
 export interface Tenant {
   id: string;
   name: string;
@@ -280,6 +477,9 @@ export interface Tenant {
   domains: CustomDomain[];
   users: ManagedUser[];
   resources: ResourceMailbox[];
+  journaling: JournalingConfig;
+  retentionPolicies: RetentionPolicy[];
+  authProviders: AuthProvider[];
   traces: MessageTraceEntry[];
   policies: SecurityPolicy[];
   auditLogs: AuditLogEntry[];

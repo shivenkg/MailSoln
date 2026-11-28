@@ -19,6 +19,7 @@ function initMermaid(isDark: boolean) {
 
   mermaid.initialize({
     startOnLoad: false,
+    suppressErrorRendering: true,
     securityLevel: 'strict',
     theme: 'base',
     fontFamily: "'Public Sans', -apple-system, BlinkMacSystemFont, sans-serif",
@@ -132,6 +133,7 @@ export function MermaidDiagram({
     async function renderChart() {
       try {
         initMermaid(isDark);
+        await mermaid.parse(chart);
         const renderId = `mmd-${reactId}-${isDark ? 'd' : 'l'}-${Date.now()}`;
         const { svg } = await mermaid.render(renderId, chart);
         if (!cancelled) {

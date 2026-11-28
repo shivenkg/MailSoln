@@ -1,7 +1,8 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   Inbox,
   Star,
+  Flag,
   Clock,
   Send,
   FileEdit,
@@ -26,43 +27,83 @@ import {
   X,
   Plus,
   RefreshCw,
+  Filter,
+  Pencil,
+  LayoutTemplate,
+  Copy,
+  PenSquare,
 } from 'lucide-react';
 import {
+  AutoArchiveRule,
   ComposeDraft,
   EmailSignature,
+  EmailTemplate,
+  EmailTemplateCategory,
   EmailThread,
   FolderId,
   MailRule,
+  MailSyncState,
   SearchIndexState,
+  SmartFolder,
+  SmartFolderCondition,
+  SmartFolderField,
+  SmartFolderOperator,
 } from '../types';
 import { Avatar } from './Avatar';
 import { CURRENT_USER } from '../data/seedData';
 import { querySearchIndex } from '../utils/searchIndex';
+import { describeSmartFolder, evaluateSmartFolder } from '../utils/smartFolders';
+import { SafeHtmlSignature, htmlToPlainText } from '../utils/safeHtmlSignature';
+
+const TEMPLATE_CATEGORIES: EmailTemplateCategory[] = [
+  'Operations',
+  'Security',
+  'Executive',
+  'Vendor & Legal',
+  'General',
+];
 
 interface MailViewProps {
   threads: EmailThread[];
   searchIndex: SearchIndexState;
   customFolders: string[];
+  smartFolders: SmartFolder[];
   labels: string[];
   rules: MailRule[];
+  autoArchiveRules: AutoArchiveRule[];
+  syncState: MailSyncState;
   signatures: EmailSignature[];
+  templates: EmailTemplate[];
   activeFolder: FolderId;
   activeLabel: string | null;
+  activeSmartFolderId: string | null;
   selectedThreadId: string | null;
   onSelectFolder: (folder: FolderId) => void;
   onSelectLabel: (label: string | null) => void;
+  onSelectSmartFolder: (smartFolderId: string | null) => void;
   onSelectThread: (threadId: string | null) => void;
   onToggleStar: (threadId: string) => void;
+  onToggleFlag: (threadId: string) => void;
   onToggleRead: (threadId: string, unread?: boolean) => void;
   onMoveThreads: (threadIds: string[], targetFolder: FolderId) => void;
   onDeleteThreads: (threadIds: string[]) => void;
   onAddCustomFolder: (name: string) => void;
+  onAddSmartFolder: (folder: Omit<SmartFolder, 'id'>) => void;
+  onUpdateSmartFolder: (folder: SmartFolder) => void;
+  onDeleteSmartFolder: (id: string) => void;
   onOpenCompose: (prefill?: Partial<ComposeDraft>) => void;
   onInlineReply: (threadId: string, body: string, mode: 'reply' | 'replyAll' | 'forward', forwardTo?: string) => void;
   onCreateTaskFromThread: (thread: EmailThread) => void;
   onToggleRule: (ruleId: string) => void;
   onAddRule: (rule: Omit<MailRule, 'id'>) => void;
   onUpdateSignature: (sig: EmailSignature) => void;
+  onAddTemplate: (tpl: Omit<EmailTemplate, 'id' | 'updatedAt' | 'usageCount'>) => void;
+  onUpdateTemplate: (tpl: EmailTemplate) => void;
+  onDeleteTemplate: (id: string) => void;
+  onUseTemplate: (tpl: EmailTemplate) => void;
+  onOpenSignatureSettings: () => void;
+  onOpenAutoArchiveSettings: () => void;
+  onTriggerSyncNow: () => void;
   onRebuildSearchIndex: () => void;
   onNotify: (message: string) => void;
 }
@@ -97,29 +138,52 @@ export function MailView({
   threads,
   searchIndex,
   customFolders,
+  smartFolders,
   labels,
   rules,
+  autoArchiveRules,
+  syncState,
   signatures,
+  templates,
   activeFolder,
   activeLabel,
+  activeSmartFolderId,
   selectedThreadId,
   onSelectFolder,
   onSelectLabel,
+  onSelectSmartFolder,
   onSelectThread,
   onToggleStar,
+  onToggleFlag,
   onToggleRead,
   onMoveThreads,
   onDeleteThreads,
   onAddCustomFolder,
+  onAddSmartFolder,
+  onUpdateSmartFolder,
+  onDeleteSmartFolder,
   onOpenCompose,
   onInlineReply,
   onCreateTaskFromThread,
   onToggleRule,
   onAddRule,
   onUpdateSignature,
+  onAddTemplate,
+  onUpdateTemplate,
+  onDeleteTemplate,
+  onUseTemplate,
+  onOpenSignatureSettings,
+  onOpenAutoArchiveSettings,
+  onTriggerSyncNow,
   onRebuildSearchIndex,
   onNotify,
 }: MailViewProps) {
+  const [activeMailMode, setActiveMailMode] = useState<'threads' | 'templates'>('threads');
+
+  // Ensure external navigation (e.g. Archive button in Left Navigation Rail) leaves Templates mode
+  useEffect(() => {
+    setActiveMailMode('threads');
+  }, [activeFolder, activeLabel, activeSmartFolderId]);
   const [searchQuery, setSearchQuery] = useState('');
   const [searchScope, setSearchScope] = useState<SearchScope>('all');
   const [filterMode, setFilterMode] = useState<MailFilter>('all');
@@ -131,11 +195,111 @@ export function MailView({
   const [replyText, setReplyText] = useState('');
   const [forwardTo, setForwardTo] = useState('');
   const [showSettingsModal, setShowSettingsModal] = useState(false);
-  const [settingsTab, setSettingsTab] = useState<'rules' | 'signatures'>('rules');
+  const [settingsTab, setSettingsTab] = useState<'rules' | 'smartFolders' | 'signatures'>('rules');
   const [newRuleName, setNewRuleName] = useState('');
   const [newRuleField, setNewRuleField] = useState<'from' | 'subject' | 'to'>('from');
   const [newRuleValue, setNewRuleValue] = useState('');
   const [newRuleActionTarget, setNewRuleActionTarget] = useState(customFolders[0] ?? 'archive');
+
+  // Templates Module State
+  const [templateSearch, setTemplateSearch] = useState('');
+  const [templateCategoryFilter, setTemplateCategoryFilter] = useState<
+    'All' | EmailTemplateCategory
+  >('All');
+  const [selectedTemplateId, setSelectedTemplateId] = useState<string | 'new' | null>(
+    templates[0]?.id ?? null
+  );
+  const [tplName, setTplName] = useState(templates[0]?.name ?? '');
+  const [tplCategory, setTplCategory] = useState<EmailTemplateCategory>(
+    templates[0]?.category ?? 'Operations'
+  );
+  const [tplDefaultTo, setTplDefaultTo] = useState(templates[0]?.defaultTo ?? '');
+  const [tplDefaultCc, setTplDefaultCc] = useState(templates[0]?.defaultCc ?? '');
+  const [tplSubject, setTplSubject] = useState(templates[0]?.subject ?? '');
+  const [tplBody, setTplBody] = useState(templates[0]?.body ?? '');
+
+  // Smart Folder Builder State
+  const [editingSmartFolderId, setEditingSmartFolderId] = useState<string | null>(null);
+  const [sfName, setSfName] = useState('');
+  const [sfMatchMode, setSfMatchMode] = useState<'all' | 'any'>('all');
+  const [sfIncludeSpamTrash, setSfIncludeSpamTrash] = useState(false);
+  const [sfConditions, setSfConditions] = useState<SmartFolderCondition[]>([
+    { id: 'sfc-init-1', field: 'subject', operator: 'contains', value: '' },
+  ]);
+
+  const filteredTemplates = useMemo(() => {
+    const q = templateSearch.trim().toLowerCase();
+    return templates.filter((tpl) => {
+      if (templateCategoryFilter !== 'All' && tpl.category !== templateCategoryFilter) {
+        return false;
+      }
+      if (!q) return true;
+      return (
+        tpl.name.toLowerCase().includes(q) ||
+        tpl.subject.toLowerCase().includes(q) ||
+        tpl.body.toLowerCase().includes(q) ||
+        tpl.category.toLowerCase().includes(q)
+      );
+    });
+  }, [templates, templateSearch, templateCategoryFilter]);
+
+  const activeTemplateObj = useMemo(
+    () =>
+      selectedTemplateId && selectedTemplateId !== 'new'
+        ? templates.find((t) => t.id === selectedTemplateId) ?? null
+        : null,
+    [templates, selectedTemplateId]
+  );
+
+  const selectTemplateForEdit = (tpl: EmailTemplate) => {
+    setSelectedTemplateId(tpl.id);
+    setTplName(tpl.name);
+    setTplCategory(tpl.category);
+    setTplDefaultTo(tpl.defaultTo ?? '');
+    setTplDefaultCc(tpl.defaultCc ?? '');
+    setTplSubject(tpl.subject);
+    setTplBody(tpl.body);
+  };
+
+  const startNewTemplate = () => {
+    setSelectedTemplateId('new');
+    setTplName('');
+    setTplCategory('Operations');
+    setTplDefaultTo('');
+    setTplDefaultCc('');
+    setTplSubject('');
+    setTplBody('');
+  };
+
+  const handleSaveTemplateForm = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!tplName.trim() || !tplSubject.trim()) {
+      onNotify('Provide a template name and subject line.');
+      return;
+    }
+    if (selectedTemplateId === 'new' || !activeTemplateObj) {
+      onAddTemplate({
+        name: tplName.trim(),
+        category: tplCategory,
+        subject: tplSubject.trim(),
+        body: tplBody,
+        defaultTo: tplDefaultTo.trim() || undefined,
+        defaultCc: tplDefaultCc.trim() || undefined,
+      });
+      setSelectedTemplateId(null);
+    } else {
+      onUpdateTemplate({
+        ...activeTemplateObj,
+        name: tplName.trim(),
+        category: tplCategory,
+        subject: tplSubject.trim(),
+        body: tplBody,
+        defaultTo: tplDefaultTo.trim() || undefined,
+        defaultCc: tplDefaultCc.trim() || undefined,
+        updatedAt: new Date().toISOString().slice(0, 10),
+      });
+    }
+  };
 
   const systemFolders: Array<{ id: FolderId; label: string; icon: typeof Inbox }> = [
     { id: 'inbox', label: 'Inbox', icon: Inbox },
@@ -148,12 +312,45 @@ export function MailView({
     { id: 'trash', label: 'Trash', icon: Trash2 },
   ];
 
+  const activeSmartFolder = useMemo(
+    () => smartFolders.find((sf) => sf.id === activeSmartFolderId) ?? null,
+    [smartFolders, activeSmartFolderId]
+  );
+
+  const smartFolderCounts = useMemo(() => {
+    const counts: Record<string, number> = {};
+    for (const sf of smartFolders) {
+      counts[sf.id] = threads.filter((t) => evaluateSmartFolder(t, sf)).length;
+    }
+    return counts;
+  }, [smartFolders, threads]);
+
+  const previewSmartFolderMatches = useMemo(() => {
+    const validConditions = sfConditions.filter(
+      (c) =>
+        c.field === 'hasAttachment' ||
+        c.field === 'isUnread' ||
+        c.field === 'authStatus' ||
+        c.value.trim().length > 0
+    );
+    if (validConditions.length === 0) return 0;
+    const draftSf: SmartFolder = {
+      id: 'preview',
+      name: sfName || 'Preview',
+      matchMode: sfMatchMode,
+      conditions: validConditions,
+      includeSpamAndTrash: sfIncludeSpamTrash,
+    };
+    return threads.filter((t) => evaluateSmartFolder(t, draftSf)).length;
+  }, [threads, sfName, sfMatchMode, sfConditions, sfIncludeSpamTrash]);
+
   const folderCounts = useMemo(() => {
     const map: Record<string, number> = {
       inbox: 0,
       starred: 0,
       scheduled: 0,
       drafts: 0,
+      archive: 0,
       spam: 0,
     };
     for (const t of threads) {
@@ -161,6 +358,7 @@ export function MailView({
       if (t.isStarred && t.folder !== 'trash') map.starred += 1;
       if (t.folder === 'scheduled') map.scheduled += 1;
       if (t.folder === 'drafts') map.drafts += 1;
+      if (t.folder === 'archive') map.archive += 1;
       if (t.folder === 'spam') map.spam += 1;
     }
     return map;
@@ -178,6 +376,8 @@ export function MailView({
       // When searching across 'all' mailboxes, include all non-trash folders
       if (hasActiveSearch && searchScope === 'all') {
         if (thread.folder === 'trash') return false;
+      } else if (activeSmartFolder) {
+        if (!evaluateSmartFolder(thread, activeSmartFolder)) return false;
       } else if (activeLabel) {
         if (!thread.labels.includes(activeLabel) || thread.folder === 'trash') return false;
       } else if (activeFolder === 'starred') {
@@ -202,6 +402,7 @@ export function MailView({
     threads,
     activeFolder,
     activeLabel,
+    activeSmartFolder,
     filterMode,
     hasActiveSearch,
     searchScope,
@@ -270,6 +471,99 @@ export function MailView({
     setNewRuleValue('');
   };
 
+  const resetSmartFolderForm = () => {
+    setEditingSmartFolderId(null);
+    setSfName('');
+    setSfMatchMode('all');
+    setSfIncludeSpamTrash(false);
+    setSfConditions([
+      { id: `sfc-${Date.now()}`, field: 'subject', operator: 'contains', value: '' },
+    ]);
+  };
+
+  const openSmartFolderCreator = () => {
+    resetSmartFolderForm();
+    setSettingsTab('smartFolders');
+    setShowSettingsModal(true);
+  };
+
+  const openSmartFolderEditor = (sf: SmartFolder) => {
+    setEditingSmartFolderId(sf.id);
+    setSfName(sf.name);
+    setSfMatchMode(sf.matchMode);
+    setSfIncludeSpamTrash(Boolean(sf.includeSpamAndTrash));
+    setSfConditions(sf.conditions.map((c) => ({ ...c })));
+    setSettingsTab('smartFolders');
+    setShowSettingsModal(true);
+  };
+
+  const handleSmartFolderFieldChange = (condId: string, field: SmartFolderField) => {
+    setSfConditions((prev) =>
+      prev.map((c) => {
+        if (c.id !== condId) return c;
+        if (field === 'hasAttachment' || field === 'isUnread') {
+          return { ...c, field, operator: 'equals', value: 'true' };
+        }
+        if (field === 'authStatus') {
+          return { ...c, field, operator: 'equals', value: 'pass' };
+        }
+        if (field === 'label') {
+          return { ...c, field, operator: 'equals', value: labels[0] ?? 'Executive' };
+        }
+        const keepValue =
+          c.field === 'from' || c.field === 'to' || c.field === 'subject' || c.field === 'body'
+            ? c.value
+            : '';
+        return { ...c, field, operator: 'contains', value: keepValue };
+      })
+    );
+  };
+
+  const handleAddConditionRow = () => {
+    setSfConditions((prev) => [
+      ...prev,
+      { id: `sfc-${Date.now()}-${prev.length}`, field: 'from', operator: 'contains', value: '' },
+    ]);
+  };
+
+  const handleRemoveConditionRow = (condId: string) => {
+    setSfConditions((prev) => (prev.length > 1 ? prev.filter((c) => c.id !== condId) : prev));
+  };
+
+  const handleSaveSmartFolder = (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmedName = sfName.trim();
+    const cleanedConditions = sfConditions.filter(
+      (c) =>
+        c.field === 'hasAttachment' ||
+        c.field === 'isUnread' ||
+        c.field === 'authStatus' ||
+        c.value.trim().length > 0
+    );
+    if (!trimmedName || cleanedConditions.length === 0) {
+      onNotify('Provide a Smart Folder name and at least one filter criterion.');
+      return;
+    }
+
+    if (editingSmartFolderId) {
+      onUpdateSmartFolder({
+        id: editingSmartFolderId,
+        name: trimmedName,
+        matchMode: sfMatchMode,
+        conditions: cleanedConditions.map((c) => ({ ...c, value: c.value.trim() })),
+        includeSpamAndTrash: sfIncludeSpamTrash,
+      });
+    } else {
+      onAddSmartFolder({
+        name: trimmedName,
+        matchMode: sfMatchMode,
+        conditions: cleanedConditions.map((c) => ({ ...c, value: c.value.trim() })),
+        includeSpamAndTrash: sfIncludeSpamTrash,
+      });
+    }
+    resetSmartFolderForm();
+  };
+
   const quotaPct = Math.min(
     100,
     Math.round((CURRENT_USER.quotaUsedGb / CURRENT_USER.quotaLimitGb) * 100)
@@ -297,14 +591,20 @@ export function MailView({
           <nav aria-label="System folders" className="space-y-0.5">
             {systemFolders.map((item) => {
               const Icon = item.icon;
-              const isActive = !activeLabel && activeFolder === item.id;
+              const isActive =
+                activeMailMode === 'threads' &&
+                !activeLabel &&
+                !activeSmartFolderId &&
+                activeFolder === item.id;
               const count = folderCounts[item.id] ?? 0;
               return (
                 <button
                   key={item.id}
                   type="button"
                   onClick={() => {
+                    setActiveMailMode('threads');
                     onSelectLabel(null);
+                    onSelectSmartFolder(null);
                     onSelectFolder(item.id);
                   }}
                   className={`w-full flex items-center justify-between gap-2 px-3 py-2 rounded-md text-sm transition-colors cursor-pointer ${
@@ -326,6 +626,84 @@ export function MailView({
               );
             })}
           </nav>
+
+          {/* Draft Templates Module Entry */}
+          <div>
+            <div className="px-3 mb-1.5 text-xs font-semibold text-slate-500 dark:text-slate-400">
+              Reusable Drafts
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setActiveMailMode('templates');
+                if (!selectedTemplateId && templates[0]) {
+                  selectTemplateForEdit(templates[0]);
+                }
+              }}
+              className={`w-full flex items-center justify-between gap-2 px-3 py-2 rounded-md text-sm transition-colors cursor-pointer ${
+                activeMailMode === 'templates'
+                  ? 'bg-blue-50 text-blue-800 font-semibold dark:bg-blue-950/60 dark:text-blue-200'
+                  : 'text-slate-700 hover:bg-slate-200/60 dark:text-slate-300 dark:hover:bg-slate-800/70'
+              }`}
+            >
+              <span className="flex items-center gap-2.5 truncate">
+                <LayoutTemplate className="w-4 h-4 shrink-0" />
+                <span className="truncate">Templates</span>
+              </span>
+              <span className="text-xs font-mono tabular-nums text-slate-500 dark:text-slate-400 shrink-0">
+                {templates.length}
+              </span>
+            </button>
+          </div>
+
+          {/* Smart Folders (Virtual Dynamic Views) */}
+          <div>
+            <div className="flex items-center justify-between px-3 mb-1.5">
+              <span className="text-xs font-semibold text-slate-500 dark:text-slate-400">
+                Smart Folders
+              </span>
+              <button
+                type="button"
+                onClick={openSmartFolderCreator}
+                className="p-1 rounded text-slate-500 hover:text-slate-900 hover:bg-slate-200/70 dark:text-slate-400 dark:hover:text-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                title="Create Smart Folder"
+                aria-label="Create Smart Folder"
+              >
+                <Plus className="w-3.5 h-3.5" />
+              </button>
+            </div>
+            <div className="space-y-0.5">
+              {smartFolders.map((sf) => {
+                const isActive = activeMailMode === 'threads' && activeSmartFolderId === sf.id;
+                const count = smartFolderCounts[sf.id] ?? 0;
+                return (
+                  <button
+                    key={sf.id}
+                    type="button"
+                    onClick={() => {
+                      setActiveMailMode('threads');
+                      onSelectLabel(null);
+                      onSelectSmartFolder(sf.id);
+                    }}
+                    title={describeSmartFolder(sf)}
+                    className={`w-full flex items-center justify-between gap-2 px-3 py-1.5 rounded-md text-sm transition-colors cursor-pointer ${
+                      isActive
+                        ? 'bg-blue-50 text-blue-800 font-semibold dark:bg-blue-950/60 dark:text-blue-200'
+                        : 'text-slate-700 hover:bg-slate-200/60 dark:text-slate-300 dark:hover:bg-slate-800/70'
+                    }`}
+                  >
+                    <span className="flex items-center gap-2.5 truncate">
+                      <Filter className="w-3.5 h-3.5 shrink-0 text-blue-600 dark:text-blue-400" />
+                      <span className="truncate">{sf.name}</span>
+                    </span>
+                    <span className="text-xs font-mono tabular-nums text-slate-400 shrink-0">
+                      {count}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
 
           {/* Custom Folders */}
           <div>
@@ -365,14 +743,20 @@ export function MailView({
 
             <div className="space-y-0.5">
               {customFolders.map((folder) => {
-                const isActive = !activeLabel && activeFolder === folder;
+                const isActive =
+                  activeMailMode === 'threads' &&
+                  !activeLabel &&
+                  !activeSmartFolderId &&
+                  activeFolder === folder;
                 const count = threads.filter((t) => t.folder === folder).length;
                 return (
                   <button
                     key={folder}
                     type="button"
                     onClick={() => {
+                      setActiveMailMode('threads');
                       onSelectLabel(null);
+                      onSelectSmartFolder(null);
                       onSelectFolder(folder);
                     }}
                     className={`w-full flex items-center justify-between gap-2 px-3 py-1.5 rounded-md text-sm transition-colors cursor-pointer ${
@@ -403,12 +787,17 @@ export function MailView({
             </div>
             <div className="space-y-0.5">
               {labels.map((label) => {
-                const isActive = activeLabel === label;
+                const isActive =
+                  activeMailMode === 'threads' && !activeSmartFolderId && activeLabel === label;
                 return (
                   <button
                     key={label}
                     type="button"
-                    onClick={() => onSelectLabel(isActive ? null : label)}
+                    onClick={() => {
+                      setActiveMailMode('threads');
+                      onSelectSmartFolder(null);
+                      onSelectLabel(isActive ? null : label);
+                    }}
                     className={`w-full flex items-center justify-between gap-2 px-3 py-1.5 rounded-md text-sm transition-colors cursor-pointer ${
                       isActive
                         ? 'bg-blue-50 text-blue-800 font-semibold dark:bg-blue-950/60 dark:text-blue-200'
@@ -440,52 +829,505 @@ export function MailView({
         </div>
       </aside>
 
-      {/* Column 2: Thread List */}
-      <section
-        className={`${
-          selectedThread ? 'hidden md:flex' : 'flex'
-        } w-full md:w-[360px] xl:w-[400px] shrink-0 flex-col border-r border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950`}
-      >
-        {/* Mobile Folder Switcher */}
-        <div className="flex lg:hidden items-center gap-2 px-3 py-2 border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900">
-          <select
-            aria-label="Select mailbox folder"
-            value={activeLabel ? `label:${activeLabel}` : activeFolder}
-            onChange={(e) => {
-              const val = e.target.value;
-              if (val.startsWith('label:')) {
-                onSelectLabel(val.slice(6));
-              } else {
-                onSelectLabel(null);
-                onSelectFolder(val);
-              }
-            }}
-            className="flex-1 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded px-2.5 py-1.5 text-xs font-medium text-slate-900 dark:text-slate-100"
+      {/* Columns 2 & 3: Templates Workspace OR Thread List + Reader */}
+      {activeMailMode === 'templates' ? (
+        <>
+          {/* Templates Column 2: Saved Draft Templates List */}
+          <section
+            className={`${
+              selectedTemplateId ? 'hidden md:flex' : 'flex'
+            } w-full md:w-[360px] xl:w-[400px] shrink-0 flex-col border-r border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950`}
           >
-            {systemFolders.map((f) => (
-              <option key={f.id} value={f.id}>
-                {f.label}
-              </option>
-            ))}
-            {customFolders.map((f) => (
-              <option key={f} value={f}>
-                Folder: {f}
-              </option>
-            ))}
-            {labels.map((l) => (
-              <option key={l} value={`label:${l}`}>
-                Label: {l}
-              </option>
-            ))}
-          </select>
-          <button
-            type="button"
-            onClick={() => setShowSettingsModal(true)}
-            className="px-2.5 py-1.5 text-xs font-medium rounded border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 whitespace-nowrap"
+            {/* Mobile Folder Switcher */}
+            <div className="flex lg:hidden items-center gap-2 px-3 py-2 border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900">
+              <select
+                aria-label="Select mailbox folder"
+                value="module:templates"
+                onChange={(e) => {
+                  const val = e.target.value;
+                  if (val === 'module:templates') {
+                    setActiveMailMode('templates');
+                    return;
+                  }
+                  setActiveMailMode('threads');
+                  if (val.startsWith('smart:')) {
+                    onSelectLabel(null);
+                    onSelectSmartFolder(val.slice(6));
+                  } else if (val.startsWith('label:')) {
+                    onSelectSmartFolder(null);
+                    onSelectLabel(val.slice(6));
+                  } else {
+                    onSelectSmartFolder(null);
+                    onSelectLabel(null);
+                    onSelectFolder(val);
+                  }
+                }}
+                className="flex-1 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded px-2.5 py-1.5 text-xs font-medium text-slate-900 dark:text-slate-100"
+              >
+                {systemFolders.map((f) => (
+                  <option key={f.id} value={f.id}>
+                    {f.label}
+                  </option>
+                ))}
+                <option value="module:templates">Templates ({templates.length})</option>
+                {smartFolders.map((sf) => (
+                  <option key={sf.id} value={`smart:${sf.id}`}>
+                    Smart: {sf.name} ({smartFolderCounts[sf.id] ?? 0})
+                  </option>
+                ))}
+                {customFolders.map((f) => (
+                  <option key={f} value={f}>
+                    Folder: {f}
+                  </option>
+                ))}
+                {labels.map((l) => (
+                  <option key={l} value={`label:${l}`}>
+                    Label: {l}
+                  </option>
+                ))}
+              </select>
+              <button
+                type="button"
+                onClick={startNewTemplate}
+                className="px-2.5 py-1.5 text-xs font-semibold rounded bg-blue-700 text-white whitespace-nowrap cursor-pointer"
+              >
+                + New
+              </button>
+            </div>
+
+            <div className="p-3 border-b border-slate-200 dark:border-slate-800 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <h2 className="text-sm font-semibold text-slate-950 dark:text-white">
+                    Email Templates
+                  </h2>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                    {templates.length} reusable{' '}
+                    {templates.length === 1 ? 'draft' : 'drafts'}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={startNewTemplate}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-blue-700 hover:bg-blue-800 text-white text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  New Template
+                </button>
+              </div>
+
+              <div className="relative">
+                <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="text"
+                  value={templateSearch}
+                  onChange={(e) => setTemplateSearch(e.target.value)}
+                  placeholder="Search templates by name, subject, body..."
+                  className="w-full pl-9 pr-8 py-1.5 text-xs rounded-md border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:bg-white dark:focus:bg-slate-900 focus:border-blue-600"
+                />
+                {templateSearch && (
+                  <button
+                    type="button"
+                    onClick={() => setTemplateSearch('')}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
+                    aria-label="Clear template search"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
+
+              <div className="flex items-center justify-between gap-2">
+                <label
+                  htmlFor="template-cat-filter"
+                  className="text-[11px] text-slate-500 dark:text-slate-400"
+                >
+                  Category
+                </label>
+                <select
+                  id="template-cat-filter"
+                  value={templateCategoryFilter}
+                  onChange={(e) =>
+                    setTemplateCategoryFilter(
+                      e.target.value as 'All' | EmailTemplateCategory
+                    )
+                  }
+                  className="flex-1 max-w-[200px] px-2 py-1 text-xs rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-200"
+                >
+                  <option value="All">All Categories</option>
+                  {TEMPLATE_CATEGORIES.map((cat) => (
+                    <option key={cat} value={cat}>
+                      {cat}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            <div className="flex-1 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800/80">
+              {filteredTemplates.map((tpl) => {
+                const isSelected = selectedTemplateId === tpl.id;
+                return (
+                  <button
+                    key={tpl.id}
+                    type="button"
+                    onClick={() => selectTemplateForEdit(tpl)}
+                    className={`w-full text-left px-4 py-3.5 transition-colors cursor-pointer ${
+                      isSelected
+                        ? 'bg-blue-50/80 dark:bg-blue-950/50'
+                        : 'hover:bg-slate-50 dark:hover:bg-slate-900/60'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span
+                        className={`text-sm truncate ${
+                          isSelected
+                            ? 'font-semibold text-blue-950 dark:text-blue-100'
+                            : 'font-medium text-slate-900 dark:text-slate-100'
+                        }`}
+                      >
+                        {tpl.name}
+                      </span>
+                      <span className="text-[11px] font-mono tabular-nums text-slate-400 shrink-0">
+                        {tpl.usageCount} uses
+                      </span>
+                    </div>
+                    <div className="text-xs text-slate-600 dark:text-slate-300 truncate mt-1">
+                      {tpl.subject}
+                    </div>
+                    <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-1 flex items-center gap-1.5">
+                      <span>{tpl.category}</span>
+                      <span>·</span>
+                      <span className="font-mono tabular-nums">Updated {tpl.updatedAt}</span>
+                    </div>
+                  </button>
+                );
+              })}
+
+              {filteredTemplates.length === 0 && (
+                <div className="p-8 text-center text-xs text-slate-500 dark:text-slate-400 space-y-2">
+                  <p>No email templates match your current filter.</p>
+                  <button
+                    type="button"
+                    onClick={startNewTemplate}
+                    className="text-blue-700 dark:text-blue-400 font-medium hover:underline cursor-pointer"
+                  >
+                    Create a new template
+                  </button>
+                </div>
+              )}
+            </div>
+          </section>
+
+          {/* Templates Column 3: Template Editor & Compose Launcher */}
+          <main
+            className={`${
+              selectedTemplateId ? 'flex' : 'hidden md:flex'
+            } flex-1 min-w-0 flex-col bg-white dark:bg-slate-950 overflow-hidden`}
           >
-            Rules
-          </button>
-        </div>
+            {!selectedTemplateId ? (
+              <div className="flex-1 flex flex-col items-center justify-center p-8 text-center text-slate-500 dark:text-slate-400 space-y-3">
+                <LayoutTemplate className="w-8 h-8 text-slate-300 dark:text-slate-700" />
+                <div className="text-sm font-medium text-slate-700 dark:text-slate-300">
+                  Select a template to inspect, edit, or launch in Compose
+                </div>
+                <button
+                  type="button"
+                  onClick={startNewTemplate}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-md bg-blue-700 hover:bg-blue-800 text-white text-xs font-semibold cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  Create New Template
+                </button>
+              </div>
+            ) : (
+              <form
+                onSubmit={handleSaveTemplateForm}
+                className="flex-1 flex flex-col min-h-0 overflow-hidden"
+              >
+                {/* Editor Header Bar */}
+                <div className="flex flex-wrap items-center justify-between gap-3 px-5 py-3.5 border-b border-slate-200 dark:border-slate-800 shrink-0">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <button
+                      type="button"
+                      onClick={() => setSelectedTemplateId(null)}
+                      className="md:hidden p-1.5 rounded text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                      aria-label="Back to templates list"
+                    >
+                      <ArrowLeft className="w-4 h-4" />
+                    </button>
+                    <div className="min-w-0">
+                      <h3 className="text-sm font-semibold text-slate-950 dark:text-white truncate">
+                        {selectedTemplateId === 'new'
+                          ? 'New Reusable Template'
+                          : activeTemplateObj?.name ?? 'Edit Template'}
+                      </h3>
+                      {activeTemplateObj && (
+                        <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 tabular-nums">
+                          {activeTemplateObj.category} · Used {activeTemplateObj.usageCount}{' '}
+                          {activeTemplateObj.usageCount === 1 ? 'time' : 'times'} · Updated{' '}
+                          {activeTemplateObj.updatedAt}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-2 shrink-0">
+                    {activeTemplateObj && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => onUseTemplate(activeTemplateObj)}
+                          className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-md bg-blue-700 hover:bg-blue-800 text-white text-xs font-semibold whitespace-nowrap cursor-pointer"
+                        >
+                          <PenSquare className="w-3.5 h-3.5" />
+                          Use in Compose
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onAddTemplate({
+                              name: `${activeTemplateObj.name} (Copy)`,
+                              category: activeTemplateObj.category,
+                              subject: activeTemplateObj.subject,
+                              body: activeTemplateObj.body,
+                              defaultTo: activeTemplateObj.defaultTo,
+                              defaultCc: activeTemplateObj.defaultCc,
+                            })
+                          }
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap cursor-pointer"
+                        >
+                          <Copy className="w-3.5 h-3.5" />
+                          Duplicate
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const remaining = templates.filter(
+                              (t) => t.id !== activeTemplateObj.id
+                            );
+                            onDeleteTemplate(activeTemplateObj.id);
+                            if (remaining[0]) {
+                              selectTemplateForEdit(remaining[0]);
+                            } else {
+                              setSelectedTemplateId(null);
+                            }
+                          }}
+                          className="p-1.5 rounded-md border border-slate-200 dark:border-slate-700 text-slate-500 hover:text-red-700 hover:border-red-200 dark:text-slate-400 dark:hover:text-red-400 dark:hover:border-red-900 cursor-pointer"
+                          title="Delete template"
+                          aria-label="Delete template"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </>
+                    )}
+                  </div>
+                </div>
+
+                {/* Editor Body Fields */}
+                <div className="flex-1 overflow-y-auto p-5 space-y-4">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    <div>
+                      <label
+                        htmlFor="tpl-name"
+                        className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1"
+                      >
+                        Template Name
+                      </label>
+                      <input
+                        id="tpl-name"
+                        type="text"
+                        required
+                        value={tplName}
+                        onChange={(e) => setTplName(e.target.value)}
+                        placeholder="e.g. Scheduled Maintenance Notice"
+                        className="w-full px-3 py-2 text-sm rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 focus:outline-none focus:border-blue-600"
+                      />
+                    </div>
+                    <div>
+                      <label
+                        htmlFor="tpl-category"
+                        className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1"
+                      >
+                        Category
+                      </label>
+                      <select
+                        id="tpl-category"
+                        value={tplCategory}
+                        onChange={(e) =>
+                          setTplCategory(e.target.value as EmailTemplateCategory)
+                        }
+                        className="w-full px-3 py-2 text-sm rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 focus:outline-none focus:border-blue-600"
+                      >
+                        {TEMPLATE_CATEGORIES.map((cat) => (
+                          <option key={cat} value={cat}>
+                            {cat}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    <div>
+                      <label
+                        htmlFor="tpl-default-to"
+                        className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1"
+                      >
+                        Default Recipients (To, optional)
+                      </label>
+                      <input
+                        id="tpl-default-to"
+                        type="text"
+                        value={tplDefaultTo}
+                        onChange={(e) => setTplDefaultTo(e.target.value)}
+                        placeholder="team@acme-corp.com"
+                        className="w-full px-3 py-2 text-xs font-mono rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 focus:outline-none focus:border-blue-600"
+                      />
+                    </div>
+                    <div>
+                      <label
+                        htmlFor="tpl-default-cc"
+                        className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1"
+                      >
+                        Default CC (optional)
+                      </label>
+                      <input
+                        id="tpl-default-cc"
+                        type="text"
+                        value={tplDefaultCc}
+                        onChange={(e) => setTplDefaultCc(e.target.value)}
+                        placeholder="compliance@acme-corp.com"
+                        className="w-full px-3 py-2 text-xs font-mono rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 focus:outline-none focus:border-blue-600"
+                      />
+                    </div>
+                  </div>
+
+                  <div>
+                    <label
+                      htmlFor="tpl-subject"
+                      className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1"
+                    >
+                      Subject Line
+                    </label>
+                    <input
+                      id="tpl-subject"
+                      type="text"
+                      required
+                      value={tplSubject}
+                      onChange={(e) => setTplSubject(e.target.value)}
+                      placeholder="[Action Required] Subject with {{placeholders}}"
+                      className="w-full px-3 py-2 text-sm font-medium rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 focus:outline-none focus:border-blue-600"
+                    />
+                  </div>
+
+                  <div className="flex-1 flex flex-col">
+                    <label
+                      htmlFor="tpl-body"
+                      className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1"
+                    >
+                      Message Body
+                    </label>
+                    <textarea
+                      id="tpl-body"
+                      rows={12}
+                      value={tplBody}
+                      onChange={(e) => setTplBody(e.target.value)}
+                      placeholder="Draft reusable body text. Use [Placeholder] tokens where recipients or dates vary..."
+                      className="w-full p-3.5 text-sm leading-relaxed rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 focus:outline-none focus:border-blue-600 resize-y"
+                    />
+                  </div>
+                </div>
+
+                {/* Editor Footer */}
+                <div className="px-5 py-3 border-t border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/60 flex items-center justify-between gap-3 shrink-0">
+                  <span className="text-xs text-slate-500 dark:text-slate-400">
+                    Templates are immediately selectable from the Compose modal dropdown.
+                  </span>
+                  <button
+                    type="submit"
+                    className="px-4 py-2 rounded-md bg-blue-700 hover:bg-blue-800 text-white text-xs font-semibold whitespace-nowrap cursor-pointer"
+                  >
+                    {selectedTemplateId === 'new' ? 'Create Template' : 'Save Template'}
+                  </button>
+                </div>
+              </form>
+            )}
+          </main>
+        </>
+      ) : (
+        <>
+          {/* Column 2: Thread List */}
+          <section
+            className={`${
+              selectedThread ? 'hidden md:flex' : 'flex'
+            } w-full md:w-[360px] xl:w-[400px] shrink-0 flex-col border-r border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950`}
+          >
+            {/* Mobile Folder Switcher */}
+            <div className="flex lg:hidden items-center gap-2 px-3 py-2 border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900">
+              <select
+                aria-label="Select mailbox folder"
+                value={
+                  activeSmartFolderId
+                    ? `smart:${activeSmartFolderId}`
+                    : activeLabel
+                      ? `label:${activeLabel}`
+                      : activeFolder
+                }
+                onChange={(e) => {
+                  const val = e.target.value;
+                  if (val === 'module:templates') {
+                    setActiveMailMode('templates');
+                    if (!selectedTemplateId && templates[0]) {
+                      selectTemplateForEdit(templates[0]);
+                    }
+                    return;
+                  }
+                  setActiveMailMode('threads');
+                  if (val.startsWith('smart:')) {
+                    onSelectLabel(null);
+                    onSelectSmartFolder(val.slice(6));
+                  } else if (val.startsWith('label:')) {
+                    onSelectSmartFolder(null);
+                    onSelectLabel(val.slice(6));
+                  } else {
+                    onSelectSmartFolder(null);
+                    onSelectLabel(null);
+                    onSelectFolder(val);
+                  }
+                }}
+                className="flex-1 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded px-2.5 py-1.5 text-xs font-medium text-slate-900 dark:text-slate-100"
+              >
+                {systemFolders.map((f) => (
+                  <option key={f.id} value={f.id}>
+                    {f.label}
+                  </option>
+                ))}
+                <option value="module:templates">Templates ({templates.length})</option>
+                {smartFolders.map((sf) => (
+                  <option key={sf.id} value={`smart:${sf.id}`}>
+                    Smart: {sf.name} ({smartFolderCounts[sf.id] ?? 0})
+                  </option>
+                ))}
+                {customFolders.map((f) => (
+                  <option key={f} value={f}>
+                    Folder: {f}
+                  </option>
+                ))}
+                {labels.map((l) => (
+                  <option key={l} value={`label:${l}`}>
+                    Label: {l}
+                  </option>
+                ))}
+              </select>
+              <button
+                type="button"
+                onClick={() => setShowSettingsModal(true)}
+                className="px-2.5 py-1.5 text-xs font-medium rounded border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 whitespace-nowrap"
+              >
+                Rules
+              </button>
+            </div>
 
         {/* Full-Text Search Bar & Filter Segmented Controls */}
         <div className="p-3 border-b border-slate-200 dark:border-slate-800 space-y-2">
@@ -522,7 +1364,9 @@ export function MailView({
                     }
                     className="text-blue-700 dark:text-blue-400 font-medium hover:underline cursor-pointer"
                   >
-                    {searchScope === 'all' ? 'All Mail' : `In ${activeFolder}`}
+                    {searchScope === 'all'
+                      ? 'All Mail'
+                      : `In ${activeSmartFolder ? activeSmartFolder.name : activeLabel ?? activeFolder}`}
                   </button>
                 </span>
               ) : (
@@ -542,6 +1386,60 @@ export function MailView({
               Reindex
             </button>
           </div>
+
+          {activeSmartFolder && (
+            <div className="flex items-start justify-between gap-2 pt-2 border-t border-slate-100 dark:border-slate-800 text-[11px]">
+              <div className="min-w-0">
+                <div className="font-semibold text-blue-700 dark:text-blue-400 truncate">
+                  Smart Folder · {activeSmartFolder.name}
+                </div>
+                <div className="font-mono text-slate-500 dark:text-slate-400 truncate mt-0.5">
+                  {describeSmartFolder(activeSmartFolder)}
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => openSmartFolderEditor(activeSmartFolder)}
+                className="text-blue-700 dark:text-blue-400 hover:underline font-medium whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                Edit Criteria
+              </button>
+            </div>
+          )}
+
+          {activeFolder === 'archive' && !activeLabel && !activeSmartFolder && (
+            <div className="flex items-center justify-between gap-2 pt-2 border-t border-slate-100 dark:border-slate-800 text-[11px]">
+              <div className="min-w-0">
+                <div className="font-semibold text-slate-800 dark:text-slate-200 truncate">
+                  Auto-Archive · {autoArchiveRules.filter((r) => r.enabled).length} active{' '}
+                  {autoArchiveRules.filter((r) => r.enabled).length === 1 ? 'rule' : 'rules'}
+                </div>
+                <div className="font-mono tabular-nums text-slate-500 dark:text-slate-400 truncate mt-0.5">
+                  {syncState.enabled ? `Sync ${syncState.intervalSeconds}s` : 'Sync paused'} · Last:{' '}
+                  {syncState.lastSyncAt}
+                </div>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={onTriggerSyncNow}
+                  className="text-blue-700 dark:text-blue-400 hover:underline font-medium whitespace-nowrap cursor-pointer"
+                >
+                  Sync Now
+                </button>
+                <span className="text-slate-300 dark:text-slate-700" aria-hidden="true">
+                  ·
+                </span>
+                <button
+                  type="button"
+                  onClick={onOpenAutoArchiveSettings}
+                  className="text-slate-600 dark:text-slate-300 hover:text-slate-950 dark:hover:text-white font-medium whitespace-nowrap cursor-pointer"
+                >
+                  Configure
+                </button>
+              </div>
+            </div>
+          )}
 
           {checkedIds.length > 0 ? (
             <div className="flex items-center justify-between gap-2 px-2 py-1 rounded bg-slate-100 dark:bg-slate-900 text-xs">
@@ -665,6 +1563,26 @@ export function MailView({
                         fill={thread.isStarred ? 'currentColor' : 'none'}
                       />
                     </button>
+                    <button
+                      type="button"
+                      onClick={() => onToggleFlag(thread.id)}
+                      aria-label={thread.isFlagged ? 'Remove flag' : 'Flag conversation'}
+                      title={
+                        thread.isFlagged
+                          ? 'Flagged (protected from auto-archive)'
+                          : 'Flag to protect from auto-archive'
+                      }
+                      className={`p-0.5 rounded transition-colors cursor-pointer ${
+                        thread.isFlagged
+                          ? 'text-orange-600 dark:text-orange-400'
+                          : 'text-slate-300 hover:text-slate-500 dark:text-slate-600 dark:hover:text-slate-400'
+                      }`}
+                    >
+                      <Flag
+                        className="w-3.5 h-3.5"
+                        fill={thread.isFlagged ? 'currentColor' : 'none'}
+                      />
+                    </button>
                   </div>
 
                   <div className="flex-1 min-w-0">
@@ -708,7 +1626,12 @@ export function MailView({
                         : previewText}
                     </p>
 
-                    {(match || thread.labels.length > 0 || hasAttachments || thread.scheduledFor) && (
+                    {(match ||
+                      thread.labels.length > 0 ||
+                      hasAttachments ||
+                      thread.scheduledFor ||
+                      thread.isFlagged ||
+                      thread.archivedByRuleName) && (
                       <div className="flex items-center gap-1.5 mt-1.5 text-[11px] text-slate-500 dark:text-slate-400 truncate">
                         {match && (
                           <span className="text-blue-700 dark:text-blue-400 font-medium">
@@ -716,22 +1639,43 @@ export function MailView({
                             {searchScope === 'all' ? ` · ${thread.folder}` : ''}
                           </span>
                         )}
+                        {thread.isFlagged && (
+                          <span className="text-orange-700 dark:text-orange-400 font-medium">
+                            {match && <span aria-hidden="true">· </span>}
+                            Flagged
+                          </span>
+                        )}
+                        {thread.folder === 'archive' && thread.archivedByRuleName && (
+                          <span className="text-slate-600 dark:text-slate-300 font-medium truncate">
+                            {(match || thread.isFlagged) && <span aria-hidden="true">· </span>}
+                            Auto-archived · {thread.archivedByRuleName}
+                          </span>
+                        )}
                         {thread.scheduledFor && (
                           <span className="text-blue-700 dark:text-blue-400 font-medium">
-                            {match && <span aria-hidden="true">· </span>}
+                            {(match || thread.isFlagged) && <span aria-hidden="true">· </span>}
                             Scheduled {thread.scheduledFor}
                           </span>
                         )}
                         {!match &&
                           thread.labels.map((lbl, idx) => (
                             <span key={lbl} className="inline-flex items-center gap-1.5">
-                              {(idx > 0 || thread.scheduledFor) && <span aria-hidden="true">·</span>}
+                              {(idx > 0 ||
+                                thread.scheduledFor ||
+                                thread.isFlagged ||
+                                (thread.folder === 'archive' && thread.archivedByRuleName)) && (
+                                <span aria-hidden="true">·</span>
+                              )}
                               <span>{lbl}</span>
                             </span>
                           ))}
                         {hasAttachments && (
                           <span className="inline-flex items-center gap-1">
-                            {(match || thread.labels.length > 0 || thread.scheduledFor) && (
+                            {(match ||
+                              thread.labels.length > 0 ||
+                              thread.scheduledFor ||
+                              thread.isFlagged ||
+                              (thread.folder === 'archive' && thread.archivedByRuleName)) && (
                               <span aria-hidden="true">·</span>
                             )}
                             <Paperclip className="w-3 h-3" />
@@ -828,25 +1772,67 @@ export function MailView({
                   <h1 className="text-lg sm:text-xl font-semibold text-slate-950 dark:text-white leading-snug text-balance">
                     {selectedThread.subject}
                   </h1>
-                  <button
-                    type="button"
-                    onClick={() => onToggleStar(selectedThread.id)}
-                    className={`p-1 rounded shrink-0 cursor-pointer ${
-                      selectedThread.isStarred
-                        ? 'text-amber-500'
-                        : 'text-slate-400 hover:text-slate-600 dark:hover:text-slate-200'
-                    }`}
-                    aria-label="Toggle star"
-                  >
-                    <Star
-                      className="w-4 h-4"
-                      fill={selectedThread.isStarred ? 'currentColor' : 'none'}
-                    />
-                  </button>
+                  <div className="flex items-center gap-1 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => onToggleStar(selectedThread.id)}
+                      className={`p-1 rounded cursor-pointer ${
+                        selectedThread.isStarred
+                          ? 'text-amber-500'
+                          : 'text-slate-400 hover:text-slate-600 dark:hover:text-slate-200'
+                      }`}
+                      aria-label="Toggle star"
+                      title={
+                        selectedThread.isStarred ? 'Starred' : 'Star conversation'
+                      }
+                    >
+                      <Star
+                        className="w-4 h-4"
+                        fill={selectedThread.isStarred ? 'currentColor' : 'none'}
+                      />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onToggleFlag(selectedThread.id)}
+                      className={`p-1 rounded cursor-pointer ${
+                        selectedThread.isFlagged
+                          ? 'text-orange-600 dark:text-orange-400'
+                          : 'text-slate-400 hover:text-slate-600 dark:hover:text-slate-200'
+                      }`}
+                      aria-label="Toggle flag"
+                      title={
+                        selectedThread.isFlagged
+                          ? 'Flagged (exempt from auto-archive)'
+                          : 'Flag conversation to exempt from auto-archive'
+                      }
+                    >
+                      <Flag
+                        className="w-4 h-4"
+                        fill={selectedThread.isFlagged ? 'currentColor' : 'none'}
+                      />
+                    </button>
+                  </div>
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2 mt-2 text-xs text-slate-500 dark:text-slate-400">
                   <span className="capitalize">{selectedThread.folder}</span>
+                  {selectedThread.isFlagged && (
+                    <>
+                      <span aria-hidden="true">·</span>
+                      <span className="font-medium text-orange-700 dark:text-orange-400">
+                        Flagged
+                      </span>
+                    </>
+                  )}
+                  {selectedThread.folder === 'archive' && selectedThread.archivedByRuleName && (
+                    <>
+                      <span aria-hidden="true">·</span>
+                      <span className="font-medium text-slate-700 dark:text-slate-300">
+                        Auto-archived by {selectedThread.archivedByRuleName}
+                        {selectedThread.archivedAt ? ` (${selectedThread.archivedAt})` : ''}
+                      </span>
+                    </>
+                  )}
                   {selectedThread.labels.map((label) => (
                     <span key={label} className="inline-flex items-center gap-2">
                       <span aria-hidden="true">·</span>
@@ -1131,19 +2117,21 @@ export function MailView({
           </>
         )}
       </main>
+        </>
+      )}
 
-      {/* Mail Rules & Signatures Modal */}
+      {/* Mail Rules, Smart Folders & Signatures Modal */}
       {showSettingsModal && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/40 p-4"
           role="dialog"
           aria-modal="true"
-          aria-label="Mailbox Rules and Signatures"
+          aria-label="Mailbox Rules, Smart Folders and Signatures"
         >
           <div className="w-full max-w-2xl rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-xl overflow-hidden">
             <div className="flex items-center justify-between px-5 py-4 border-b border-slate-200 dark:border-slate-800">
               <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
-                Mailbox Rules &amp; Signatures
+                Rules, Smart Folders &amp; Signatures
               </h2>
               <button
                 type="button"
@@ -1155,11 +2143,11 @@ export function MailView({
               </button>
             </div>
 
-            <div className="px-5 pt-3 border-b border-slate-200 dark:border-slate-800 flex gap-6 text-sm">
+            <div className="px-5 pt-3 border-b border-slate-200 dark:border-slate-800 flex gap-6 text-sm overflow-x-auto">
               <button
                 type="button"
                 onClick={() => setSettingsTab('rules')}
-                className={`pb-2.5 font-medium border-b-2 transition-colors cursor-pointer ${
+                className={`pb-2.5 font-medium border-b-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                   settingsTab === 'rules'
                     ? 'border-blue-700 text-blue-700 dark:text-blue-400 dark:border-blue-400'
                     : 'border-transparent text-slate-500 hover:text-slate-900 dark:text-slate-400'
@@ -1169,8 +2157,19 @@ export function MailView({
               </button>
               <button
                 type="button"
+                onClick={() => setSettingsTab('smartFolders')}
+                className={`pb-2.5 font-medium border-b-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  settingsTab === 'smartFolders'
+                    ? 'border-blue-700 text-blue-700 dark:text-blue-400 dark:border-blue-400'
+                    : 'border-transparent text-slate-500 hover:text-slate-900 dark:text-slate-400'
+                }`}
+              >
+                Smart Folders ({smartFolders.length})
+              </button>
+              <button
+                type="button"
                 onClick={() => setSettingsTab('signatures')}
-                className={`pb-2.5 font-medium border-b-2 transition-colors cursor-pointer ${
+                className={`pb-2.5 font-medium border-b-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                   settingsTab === 'signatures'
                     ? 'border-blue-700 text-blue-700 dark:text-blue-400 dark:border-blue-400'
                     : 'border-transparent text-slate-500 hover:text-slate-900 dark:text-slate-400'
@@ -1180,8 +2179,8 @@ export function MailView({
               </button>
             </div>
 
-            <div className="p-5 max-h-[65vh] overflow-y-auto space-y-5">
-              {settingsTab === 'rules' ? (
+            <div className="p-5 max-h-[70vh] overflow-y-auto space-y-5">
+              {settingsTab === 'rules' && (
                 <>
                   <div className="divide-y divide-slate-100 dark:divide-slate-800">
                     {rules.map((rule) => (
@@ -1274,12 +2273,319 @@ export function MailView({
                     </div>
                   </form>
                 </>
-              ) : (
+              )}
+
+              {settingsTab === 'smartFolders' && (
+                <>
+                  <div className="divide-y divide-slate-100 dark:divide-slate-800">
+                    {smartFolders.map((sf) => {
+                      const matchesCount = smartFolderCounts[sf.id] ?? 0;
+                      return (
+                        <div key={sf.id} className="py-3 flex items-start justify-between gap-4">
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-2 text-sm font-medium text-slate-900 dark:text-slate-100">
+                              <Filter className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400 shrink-0" />
+                              <span className="truncate">{sf.name}</span>
+                              <span className="text-xs font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                                · {matchesCount} {matchesCount === 1 ? 'thread' : 'threads'}
+                              </span>
+                            </div>
+                            <div className="text-xs text-slate-500 dark:text-slate-400 mt-1 font-mono">
+                              {describeSmartFolder(sf)}
+                            </div>
+                          </div>
+                          <div className="flex items-center gap-2 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => openSmartFolderEditor(sf)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                            >
+                              <Pencil className="w-3 h-3" />
+                              Edit
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (editingSmartFolderId === sf.id) resetSmartFolderForm();
+                                onDeleteSmartFolder(sf.id);
+                              }}
+                              className="p-1.5 rounded text-slate-400 hover:text-red-700 dark:hover:text-red-400 cursor-pointer"
+                              aria-label={`Delete ${sf.name}`}
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                    {smartFolders.length === 0 && (
+                      <div className="py-4 text-xs text-slate-500 dark:text-slate-400">
+                        No Smart Folders configured yet. Define dynamic filter criteria below.
+                      </div>
+                    )}
+                  </div>
+
+                  <form
+                    onSubmit={handleSaveSmartFolder}
+                    className="pt-4 border-t border-slate-200 dark:border-slate-800 space-y-3"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <h3 className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+                        {editingSmartFolderId ? 'Edit Smart Folder Criteria' : 'Create Virtual Smart Folder'}
+                      </h3>
+                      <span className="text-xs font-mono tabular-nums text-blue-700 dark:text-blue-400">
+                        Matches {previewSmartFolderMatches}{' '}
+                        {previewSmartFolderMatches === 1 ? 'conversation' : 'conversations'}
+                      </span>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <input
+                        type="text"
+                        required
+                        value={sfName}
+                        onChange={(e) => setSfName(e.target.value)}
+                        placeholder="Smart folder name (e.g. Q4 Audit Attachments)"
+                        className="px-3 py-2 text-xs rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
+                      />
+                      <div className="flex items-center gap-2 text-xs text-slate-600 dark:text-slate-300">
+                        <span>Match:</span>
+                        <div className="flex-1 flex p-0.5 rounded bg-slate-100 dark:bg-slate-800">
+                          <button
+                            type="button"
+                            onClick={() => setSfMatchMode('all')}
+                            className={`flex-1 py-1 text-xs font-medium rounded cursor-pointer ${
+                              sfMatchMode === 'all'
+                                ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
+                                : 'text-slate-600 dark:text-slate-400'
+                            }`}
+                          >
+                            ALL (AND)
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setSfMatchMode('any')}
+                            className={`flex-1 py-1 text-xs font-medium rounded cursor-pointer ${
+                              sfMatchMode === 'any'
+                                ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
+                                : 'text-slate-600 dark:text-slate-400'
+                            }`}
+                          >
+                            ANY (OR)
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="space-y-2">
+                      {sfConditions.map((cond) => {
+                        const isBooleanField =
+                          cond.field === 'hasAttachment' ||
+                          cond.field === 'isUnread' ||
+                          cond.field === 'authStatus';
+                        return (
+                          <div key={cond.id} className="flex flex-wrap sm:flex-nowrap items-center gap-2">
+                            <select
+                              value={cond.field}
+                              onChange={(e) =>
+                                handleSmartFolderFieldChange(
+                                  cond.id,
+                                  e.target.value as SmartFolderField
+                                )
+                              }
+                              className="px-2.5 py-1.5 text-xs rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
+                            >
+                              <option value="from">Sender</option>
+                              <option value="to">Recipient</option>
+                              <option value="subject">Subject</option>
+                              <option value="body">Body Content</option>
+                              <option value="label">Label</option>
+                              <option value="hasAttachment">Attachment</option>
+                              <option value="isUnread">Read State</option>
+                              <option value="authStatus">SPF/DKIM/DMARC</option>
+                            </select>
+
+                            {!isBooleanField && (
+                              <select
+                                value={cond.operator}
+                                onChange={(e) =>
+                                  setSfConditions((prev) =>
+                                    prev.map((c) =>
+                                      c.id === cond.id
+                                        ? {
+                                            ...c,
+                                            operator: e.target.value as SmartFolderOperator,
+                                          }
+                                        : c
+                                    )
+                                  )
+                                }
+                                className="px-2.5 py-1.5 text-xs rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
+                              >
+                                <option value="contains">contains</option>
+                                <option value="notContains">excludes</option>
+                                <option value="equals">equals</option>
+                              </select>
+                            )}
+
+                            {cond.field === 'hasAttachment' ? (
+                              <select
+                                value={cond.value}
+                                onChange={(e) =>
+                                  setSfConditions((prev) =>
+                                    prev.map((c) =>
+                                      c.id === cond.id ? { ...c, value: e.target.value } : c
+                                    )
+                                  )
+                                }
+                                className="flex-1 min-w-0 px-2.5 py-1.5 text-xs rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
+                              >
+                                <option value="true">Has attachment</option>
+                                <option value="false">No attachments</option>
+                              </select>
+                            ) : cond.field === 'isUnread' ? (
+                              <select
+                                value={cond.value}
+                                onChange={(e) =>
+                                  setSfConditions((prev) =>
+                                    prev.map((c) =>
+                                      c.id === cond.id ? { ...c, value: e.target.value } : c
+                                    )
+                                  )
+                                }
+                                className="flex-1 min-w-0 px-2.5 py-1.5 text-xs rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
+                              >
+                                <option value="true">Unread</option>
+                                <option value="false">Already read</option>
+                              </select>
+                            ) : cond.field === 'authStatus' ? (
+                              <select
+                                value={cond.value}
+                                onChange={(e) =>
+                                  setSfConditions((prev) =>
+                                    prev.map((c) =>
+                                      c.id === cond.id ? { ...c, value: e.target.value } : c
+                                    )
+                                  )
+                                }
+                                className="flex-1 min-w-0 px-2.5 py-1.5 text-xs rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
+                              >
+                                <option value="pass">All Verified (SPF + DKIM + DMARC)</option>
+                                <option value="warning">Warning / Unverified</option>
+                              </select>
+                            ) : cond.field === 'label' ? (
+                              <select
+                                value={cond.value}
+                                onChange={(e) =>
+                                  setSfConditions((prev) =>
+                                    prev.map((c) =>
+                                      c.id === cond.id ? { ...c, value: e.target.value } : c
+                                    )
+                                  )
+                                }
+                                className="flex-1 min-w-0 px-2.5 py-1.5 text-xs rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
+                              >
+                                {labels.map((l) => (
+                                  <option key={l} value={l}>
+                                    {l}
+                                  </option>
+                                ))}
+                              </select>
+                            ) : (
+                              <input
+                                type="text"
+                                value={cond.value}
+                                onChange={(e) =>
+                                  setSfConditions((prev) =>
+                                    prev.map((c) =>
+                                      c.id === cond.id ? { ...c, value: e.target.value } : c
+                                    )
+                                  )
+                                }
+                                placeholder="Match value (e.g. @acme-corp.com, SOC2)"
+                                className="flex-1 min-w-0 px-2.5 py-1.5 text-xs rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
+                              />
+                            )}
+
+                            <button
+                              type="button"
+                              onClick={() => handleRemoveConditionRow(cond.id)}
+                              disabled={sfConditions.length <= 1}
+                              className="p-1.5 text-slate-400 hover:text-red-600 disabled:opacity-30 cursor-pointer"
+                              aria-label="Remove condition"
+                            >
+                              <X className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        );
+                      })}
+                    </div>
+
+                    <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+                      <div className="flex items-center gap-4">
+                        <button
+                          type="button"
+                          onClick={handleAddConditionRow}
+                          className="inline-flex items-center gap-1 text-xs font-medium text-blue-700 dark:text-blue-400 hover:underline cursor-pointer"
+                        >
+                          <Plus className="w-3.5 h-3.5" />
+                          Add Condition
+                        </button>
+                        <label className="inline-flex items-center gap-1.5 text-xs text-slate-600 dark:text-slate-400 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={sfIncludeSpamTrash}
+                            onChange={(e) => setSfIncludeSpamTrash(e.target.checked)}
+                            className="rounded border-slate-300 dark:border-slate-700"
+                          />
+                          Include Spam &amp; Trash
+                        </label>
+                      </div>
+
+                      <div className="flex items-center gap-2">
+                        {editingSmartFolderId && (
+                          <button
+                            type="button"
+                            onClick={resetSmartFolderForm}
+                            className="px-3 py-1.5 text-xs font-medium rounded border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                          >
+                            Cancel Edit
+                          </button>
+                        )}
+                        <button
+                          type="submit"
+                          className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded bg-blue-700 hover:bg-blue-800 text-white text-xs font-semibold cursor-pointer"
+                        >
+                          <Plus className="w-3.5 h-3.5" />
+                          {editingSmartFolderId ? 'Update Smart Folder' : 'Save Smart Folder'}
+                        </button>
+                      </div>
+                    </div>
+                  </form>
+                </>
+              )}
+
+              {settingsTab === 'signatures' && (
                 <div className="space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-100 dark:border-slate-800">
+                    <p className="text-xs text-slate-500 dark:text-slate-400">
+                      Quick HTML source editor. Use Profile Settings to create, duplicate, or delete signatures.
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowSettingsModal(false);
+                        onOpenSignatureSettings();
+                      }}
+                      className="px-3 py-1.5 rounded bg-blue-700 hover:bg-blue-800 text-white text-xs font-semibold whitespace-nowrap cursor-pointer"
+                    >
+                      Open Profile Signature Manager
+                    </button>
+                  </div>
                   {signatures.map((sig) => (
                     <div
                       key={sig.id}
-                      className="p-4 rounded-md border border-slate-200 dark:border-slate-800 space-y-2"
+                      className="p-4 rounded-md border border-slate-200 dark:border-slate-800 space-y-2.5"
                     >
                       <div className="flex items-center justify-between">
                         <span className="text-sm font-semibold text-slate-900 dark:text-slate-100">
@@ -1293,12 +2599,21 @@ export function MailView({
                       </div>
                       <textarea
                         rows={3}
-                        value={sig.content}
-                        onChange={(e) =>
-                          onUpdateSignature({ ...sig, content: e.target.value })
-                        }
+                        value={sig.htmlContent}
+                        onChange={(e) => {
+                          const nextHtml = e.target.value;
+                          onUpdateSignature({
+                            ...sig,
+                            htmlContent: nextHtml,
+                            content: htmlToPlainText(nextHtml),
+                            updatedAt: new Date().toISOString().slice(0, 10),
+                          });
+                        }}
                         className="w-full p-2.5 text-xs font-mono rounded border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-slate-800 dark:text-slate-200 focus:outline-none focus:border-blue-600"
                       />
+                      <div className="p-3 rounded border border-slate-100 dark:border-slate-800 bg-white dark:bg-slate-900">
+                        <SafeHtmlSignature html={sig.htmlContent} />
+                      </div>
                     </div>
                   ))}
                 </div>

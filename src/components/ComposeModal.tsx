@@ -13,16 +13,37 @@ import {
   Maximize2,
   Minimize2,
   FileText,
+  LayoutTemplate,
+  BookmarkPlus,
 } from 'lucide-react';
-import { ComposeDraft, EmailAttachment, EmailSignature } from '../types';
+import {
+  ComposeDraft,
+  EmailAttachment,
+  EmailSignature,
+  EmailTemplate,
+  EmailTemplateCategory,
+} from '../types';
+import { SafeHtmlSignature, htmlToPlainText } from '../utils/safeHtmlSignature';
 
 interface ComposeModalProps {
   initialDraft: ComposeDraft;
   signatures: EmailSignature[];
+  templates: EmailTemplate[];
   onClose: () => void;
   onSend: (draft: ComposeDraft) => void;
   onSaveDraft: (draft: ComposeDraft) => void;
+  onApplyTemplate?: (templateId: string) => void;
+  onSaveAsTemplate: (tpl: Omit<EmailTemplate, 'id' | 'updatedAt' | 'usageCount'>) => void;
+  onOpenSignatureSettings?: () => void;
 }
+
+const TEMPLATE_CATEGORIES: EmailTemplateCategory[] = [
+  'Operations',
+  'Security',
+  'Executive',
+  'Vendor & Legal',
+  'General',
+];
 
 const SCHEDULE_PRESETS = [
   { label: 'Tomorrow morning', value: 'Sat, Nov 28 · 8:00 AM PST' },
@@ -39,19 +60,72 @@ function formatBytes(bytes: number): string {
 export function ComposeModal({
   initialDraft,
   signatures,
+  templates,
   onClose,
   onSend,
   onSaveDraft,
+  onApplyTemplate,
+  onSaveAsTemplate,
+  onOpenSignatureSettings,
 }: ComposeModalProps) {
   const [draft, setDraft] = useState<ComposeDraft>(initialDraft);
   const [showCcBcc, setShowCcBcc] = useState(Boolean(initialDraft.cc || initialDraft.bcc));
   const [expanded, setExpanded] = useState(false);
   const [showScheduleMenu, setShowScheduleMenu] = useState(false);
+  const [selectedTemplateId, setSelectedTemplateId] = useState('');
+  const [showSaveTemplateBar, setShowSaveTemplateBar] = useState(false);
+  const [newTemplateName, setNewTemplateName] = useState('');
+  const [newTemplateCategory, setNewTemplateCategory] =
+    useState<EmailTemplateCategory>('General');
   const [validationError, setValidationError] = useState('');
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const activeSignature = signatures.find((s) => s.id === draft.signatureId);
+
+  const handleSelectTemplate = (templateId: string) => {
+    setSelectedTemplateId(templateId);
+    if (!templateId) return;
+    const tpl = templates.find((t) => t.id === templateId);
+    if (!tpl) return;
+    setDraft((prev) => ({
+      ...prev,
+      to: prev.to.trim() ? prev.to : tpl.defaultTo ?? '',
+      cc: prev.cc.trim() ? prev.cc : tpl.defaultCc ?? '',
+      subject: tpl.subject,
+      body: tpl.body,
+    }));
+    if (tpl.defaultCc) {
+      setShowCcBcc(true);
+    }
+    setValidationError('');
+    onApplyTemplate?.(tpl.id);
+  };
+
+  const handleConfirmSaveTemplate = (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleanedName = newTemplateName.trim();
+    if (!cleanedName) {
+      setValidationError('Enter a name before saving this draft as a template.');
+      return;
+    }
+    if (!draft.subject.trim() && !draft.body.trim()) {
+      setValidationError('Add a subject or message body before saving a template.');
+      return;
+    }
+    setValidationError('');
+    onSaveAsTemplate({
+      name: cleanedName,
+      category: newTemplateCategory,
+      subject: draft.subject.trim() || cleanedName,
+      body: draft.body,
+      defaultTo: draft.to.trim() || undefined,
+      defaultCc: draft.cc.trim() || undefined,
+    });
+    setNewTemplateName('');
+    setNewTemplateCategory('General');
+    setShowSaveTemplateBar(false);
+  };
 
   const applyFormat = (prefix: string, suffix = prefix) => {
     const el = textareaRef.current;
@@ -110,8 +184,11 @@ export function ComposeModal({
       return;
     }
     setValidationError('');
-    const finalBody = activeSignature
-      ? `${draft.body.trim()}\n\n--\n${activeSignature.content}`
+    const signaturePlain = activeSignature
+      ? htmlToPlainText(activeSignature.htmlContent) || activeSignature.content
+      : '';
+    const finalBody = signaturePlain
+      ? `${draft.body.trim()}\n\n--\n${signaturePlain}`
       : draft.body.trim();
     onSend({
       ...draft,
@@ -131,7 +208,7 @@ export function ComposeModal({
         className={`flex flex-col bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg shadow-xl overflow-hidden transition-all duration-150 ${
           expanded
             ? 'w-full max-w-4xl h-[86vh] m-auto'
-            : 'w-full max-w-2xl h-[620px] max-h-[90vh]'
+            : 'w-full max-w-2xl h-[640px] max-h-[90vh]'
         }`}
       >
         {/* Header */}
@@ -143,7 +220,7 @@ export function ComposeModal({
             <button
               type="button"
               onClick={() => setExpanded((prev) => !prev)}
-              className="p-1.5 rounded text-slate-500 hover:text-slate-900 hover:bg-slate-200/60 dark:text-slate-400 dark:hover:text-slate-100 dark:hover:bg-slate-800 transition-colors"
+              className="p-1.5 rounded text-slate-500 hover:text-slate-900 hover:bg-slate-200/60 dark:text-slate-400 dark:hover:text-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
               title={expanded ? 'Compact view' : 'Expand composer'}
               aria-label={expanded ? 'Compact view' : 'Expand composer'}
             >
@@ -158,7 +235,7 @@ export function ComposeModal({
                   onClose();
                 }
               }}
-              className="p-1.5 rounded text-slate-500 hover:text-slate-900 hover:bg-slate-200/60 dark:text-slate-400 dark:hover:text-slate-100 dark:hover:bg-slate-800 transition-colors"
+              className="p-1.5 rounded text-slate-500 hover:text-slate-900 hover:bg-slate-200/60 dark:text-slate-400 dark:hover:text-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
               title="Save draft and close"
               aria-label="Save draft and close"
             >
@@ -185,7 +262,7 @@ export function ComposeModal({
               <button
                 type="button"
                 onClick={() => setShowCcBcc(true)}
-                className="text-xs font-medium text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100 whitespace-nowrap shrink-0"
+                className="text-xs font-medium text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100 whitespace-nowrap shrink-0 cursor-pointer"
               >
                 CC / BCC
               </button>
@@ -238,13 +315,13 @@ export function ComposeModal({
           </div>
         </div>
 
-        {/* Formatting Toolbar */}
-        <div className="flex items-center justify-between gap-2 px-4 py-1.5 border-y border-slate-100 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/60">
+        {/* Formatting, Template & Signature Toolbar */}
+        <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-1.5 border-y border-slate-100 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/60">
           <div className="flex items-center gap-1">
             <button
               type="button"
               onClick={() => applyFormat('**')}
-              className="p-1.5 rounded text-slate-600 hover:text-slate-900 hover:bg-slate-200/70 dark:text-slate-400 dark:hover:text-slate-100 dark:hover:bg-slate-800"
+              className="p-1.5 rounded text-slate-600 hover:text-slate-900 hover:bg-slate-200/70 dark:text-slate-400 dark:hover:text-slate-100 dark:hover:bg-slate-800 cursor-pointer"
               title="Bold"
               aria-label="Bold"
             >
@@ -253,7 +330,7 @@ export function ComposeModal({
             <button
               type="button"
               onClick={() => applyFormat('_')}
-              className="p-1.5 rounded text-slate-600 hover:text-slate-900 hover:bg-slate-200/70 dark:text-slate-400 dark:hover:text-slate-100 dark:hover:bg-slate-800"
+              className="p-1.5 rounded text-slate-600 hover:text-slate-900 hover:bg-slate-200/70 dark:text-slate-400 dark:hover:text-slate-100 dark:hover:bg-slate-800 cursor-pointer"
               title="Italic"
               aria-label="Italic"
             >
@@ -262,7 +339,7 @@ export function ComposeModal({
             <button
               type="button"
               onClick={() => applyFormat('\n- ', '')}
-              className="p-1.5 rounded text-slate-600 hover:text-slate-900 hover:bg-slate-200/70 dark:text-slate-400 dark:hover:text-slate-100 dark:hover:bg-slate-800"
+              className="p-1.5 rounded text-slate-600 hover:text-slate-900 hover:bg-slate-200/70 dark:text-slate-400 dark:hover:text-slate-100 dark:hover:bg-slate-800 cursor-pointer"
               title="Bullet list"
               aria-label="Bullet list"
             >
@@ -271,7 +348,7 @@ export function ComposeModal({
             <button
               type="button"
               onClick={() => applyFormat('\n> ', '')}
-              className="p-1.5 rounded text-slate-600 hover:text-slate-900 hover:bg-slate-200/70 dark:text-slate-400 dark:hover:text-slate-100 dark:hover:bg-slate-800"
+              className="p-1.5 rounded text-slate-600 hover:text-slate-900 hover:bg-slate-200/70 dark:text-slate-400 dark:hover:text-slate-100 dark:hover:bg-slate-800 cursor-pointer"
               title="Quote"
               aria-label="Quote"
             >
@@ -280,7 +357,7 @@ export function ComposeModal({
             <button
               type="button"
               onClick={() => applyFormat('`')}
-              className="p-1.5 rounded text-slate-600 hover:text-slate-900 hover:bg-slate-200/70 dark:text-slate-400 dark:hover:text-slate-100 dark:hover:bg-slate-800"
+              className="p-1.5 rounded text-slate-600 hover:text-slate-900 hover:bg-slate-200/70 dark:text-slate-400 dark:hover:text-slate-100 dark:hover:bg-slate-800 cursor-pointer"
               title="Inline code"
               aria-label="Inline code"
             >
@@ -288,23 +365,56 @@ export function ComposeModal({
             </button>
           </div>
 
-          <div className="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
-            <label htmlFor="compose-sig" className="hidden sm:inline whitespace-nowrap">
-              Signature
-            </label>
-            <select
-              id="compose-sig"
-              value={draft.signatureId}
-              onChange={(e) => setDraft((prev) => ({ ...prev, signatureId: e.target.value }))}
-              className="bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded px-2 py-1 text-xs text-slate-700 dark:text-slate-200 focus:outline-none focus:ring-1 focus:ring-blue-600"
-            >
-              <option value="">No signature</option>
-              {signatures.map((sig) => (
-                <option key={sig.id} value={sig.id}>
-                  {sig.name}
-                </option>
-              ))}
-            </select>
+          <div className="flex flex-wrap items-center gap-2.5 text-xs text-slate-500 dark:text-slate-400">
+            {/* Template Selector Dropdown */}
+            <div className="flex items-center gap-1.5">
+              <LayoutTemplate className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+              <label htmlFor="compose-template" className="sr-only">
+                Insert template
+              </label>
+              <select
+                id="compose-template"
+                value={selectedTemplateId}
+                onChange={(e) => handleSelectTemplate(e.target.value)}
+                className="max-w-[170px] bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded px-2 py-1 text-xs text-slate-700 dark:text-slate-200 focus:outline-none focus:ring-1 focus:ring-blue-600"
+              >
+                <option value="">Insert template...</option>
+                {templates.map((tpl) => (
+                  <option key={tpl.id} value={tpl.id}>
+                    {tpl.name} ({tpl.category})
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            {/* Signature Selector Dropdown */}
+            <div className="flex items-center gap-1.5">
+              <label htmlFor="compose-sig" className="hidden sm:inline whitespace-nowrap">
+                Signature
+              </label>
+              <select
+                id="compose-sig"
+                value={draft.signatureId}
+                onChange={(e) => setDraft((prev) => ({ ...prev, signatureId: e.target.value }))}
+                className="max-w-[165px] bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 rounded px-2 py-1 text-xs text-slate-700 dark:text-slate-200 focus:outline-none focus:ring-1 focus:ring-blue-600"
+              >
+                <option value="">No signature</option>
+                {signatures.map((sig) => (
+                  <option key={sig.id} value={sig.id}>
+                    {sig.name}
+                  </option>
+                ))}
+              </select>
+              {onOpenSignatureSettings && (
+                <button
+                  type="button"
+                  onClick={onOpenSignatureSettings}
+                  className="text-[11px] font-medium text-blue-700 dark:text-blue-400 hover:underline whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  Manage
+                </button>
+              )}
+            </div>
           </div>
         </div>
 
@@ -321,12 +431,15 @@ export function ComposeModal({
             value={draft.body}
             onChange={(e) => setDraft((prev) => ({ ...prev, body: e.target.value }))}
             placeholder="Write your message..."
-            className="flex-1 w-full min-h-[180px] resize-none bg-transparent text-sm leading-relaxed text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none"
+            className="flex-1 w-full min-h-[160px] resize-none bg-transparent text-sm leading-relaxed text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none"
           />
 
           {activeSignature && (
-            <div className="pt-3 border-t border-slate-100 dark:border-slate-800 text-xs text-slate-500 dark:text-slate-400 whitespace-pre-line">
-              {activeSignature.content}
+            <div className="pt-3 border-t border-slate-100 dark:border-slate-800 space-y-1">
+              <div className="text-[11px] font-medium text-slate-400 dark:text-slate-500">
+                HTML Signature · {activeSignature.name}
+              </div>
+              <SafeHtmlSignature html={activeSignature.htmlContent} />
             </div>
           )}
 
@@ -349,7 +462,7 @@ export function ComposeModal({
                   <button
                     type="button"
                     onClick={() => handleRemoveAttachment(att.id)}
-                    className="text-slate-400 hover:text-red-600 dark:hover:text-red-400 shrink-0"
+                    className="text-slate-400 hover:text-red-600 dark:hover:text-red-400 shrink-0 cursor-pointer"
                     aria-label={`Remove ${att.filename}`}
                   >
                     <X className="w-3.5 h-3.5" />
@@ -360,8 +473,56 @@ export function ComposeModal({
           )}
         </div>
 
+        {/* Inline Save as Template Bar */}
+        {showSaveTemplateBar && (
+          <form
+            onSubmit={handleConfirmSaveTemplate}
+            className="px-4 py-2.5 border-t border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 flex flex-wrap items-center gap-2"
+          >
+            <span className="text-xs font-medium text-slate-600 dark:text-slate-300 whitespace-nowrap">
+              Save as Template:
+            </span>
+            <input
+              type="text"
+              required
+              value={newTemplateName}
+              onChange={(e) => setNewTemplateName(e.target.value)}
+              placeholder="Template name (e.g. Incident Postmortem)"
+              autoFocus
+              className="flex-1 min-w-[160px] px-2.5 py-1.5 text-xs rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 focus:outline-none focus:border-blue-600"
+            />
+            <select
+              value={newTemplateCategory}
+              onChange={(e) =>
+                setNewTemplateCategory(e.target.value as EmailTemplateCategory)
+              }
+              aria-label="Template category"
+              className="px-2 py-1.5 text-xs rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100"
+            >
+              {TEMPLATE_CATEGORIES.map((cat) => (
+                <option key={cat} value={cat}>
+                  {cat}
+                </option>
+              ))}
+            </select>
+            <button
+              type="submit"
+              className="px-3 py-1.5 rounded bg-blue-700 hover:bg-blue-800 text-white text-xs font-semibold whitespace-nowrap cursor-pointer"
+            >
+              Save
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowSaveTemplateBar(false)}
+              className="px-2 py-1.5 text-xs font-medium text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200 cursor-pointer"
+            >
+              Cancel
+            </button>
+          </form>
+        )}
+
         {/* Footer Actions */}
-        <div className="relative flex items-center justify-between gap-3 px-4 py-3 border-t border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-900">
+        <div className="relative flex flex-wrap items-center justify-between gap-3 px-4 py-3 border-t border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-900">
           <div className="flex items-center gap-2">
             <button
               type="button"
@@ -434,7 +595,21 @@ export function ComposeModal({
             </button>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => {
+                setShowSaveTemplateBar((prev) => !prev);
+                if (!newTemplateName && draft.subject.trim()) {
+                  setNewTemplateName(draft.subject.trim().slice(0, 48));
+                }
+              }}
+              className="inline-flex items-center gap-1.5 px-2.5 py-2 rounded-md text-xs font-medium text-slate-600 hover:text-slate-900 hover:bg-slate-200/70 dark:text-slate-400 dark:hover:text-slate-100 dark:hover:bg-slate-800 transition-colors whitespace-nowrap cursor-pointer"
+              title="Save current draft as reusable template"
+            >
+              <BookmarkPlus className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">Save as Template</span>
+            </button>
             <button
               type="button"
               onClick={() => onSaveDraft(draft)}

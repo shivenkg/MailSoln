@@ -1,29 +1,46 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
+  AlertTriangle,
+  ArrowRight,
   Building2,
   Calendar as CalendarIcon,
   Check,
+  CheckCircle2,
+  Clock,
   Copy,
   Globe,
   Lock,
+  MailCheck,
+  MinusCircle,
   Pencil,
+  Play,
   Plus,
   RefreshCw,
   Search,
+  Send,
   Shield,
   Trash2,
   UserPlus,
   X,
+  XCircle,
 } from 'lucide-react';
 import {
+  AuthProvider,
   CalendarEvent,
   CustomDomain,
+  JournalingConfig,
   ManagedUser,
   MessageTraceEntry,
   ResourceMailbox,
+  RetentionAction,
+  RetentionPolicy,
+  RetentionScope,
+  RetentionTargetFolder,
   Tenant,
 } from '../types';
 import { Avatar } from './Avatar';
+import { AuthProvidersSection, NewAuthProviderInput } from './AuthProvidersSection';
+import { buildMessageTracePipeline, formatRetentionDays } from '../utils/tracePipeline';
 
 interface AdminConsoleViewProps {
   tenants: Tenant[];
@@ -51,10 +68,38 @@ interface AdminConsoleViewProps {
   onReleaseQuarantine: (tenantId: string, trace: MessageTraceEntry) => void;
   onPurgeQuarantine: (tenantId: string, traceId: string) => void;
   onTogglePolicy: (tenantId: string, policyId: string) => void;
+  onUpdateJournaling: (tenantId: string, config: Partial<JournalingConfig>) => void;
+  onSendTestJournal: (tenantId: string) => void;
+  onAddRetentionPolicy: (
+    tenantId: string,
+    policy: Omit<
+      RetentionPolicy,
+      'id' | 'tenantId' | 'lastRunAt' | 'messagesEvaluated' | 'messagesPurgedCount' | 'createdAt'
+    >
+  ) => void;
+  onUpdateRetentionPolicy: (tenantId: string, policy: RetentionPolicy) => void;
+  onToggleRetentionPolicy: (tenantId: string, policyId: string) => void;
+  onDeleteRetentionPolicy: (tenantId: string, policyId: string) => void;
+  onRunRetentionSweep: (tenantId: string) => void;
+  onAddAuthProvider: (tenantId: string, provider: NewAuthProviderInput) => void;
+  onUpdateAuthProvider: (tenantId: string, provider: AuthProvider) => void;
+  onToggleAuthProvider: (tenantId: string, providerId: string) => void;
+  onSetDefaultAuthProvider: (tenantId: string, providerId: string) => void;
+  onDeleteAuthProvider: (tenantId: string, providerId: string) => void;
+  onTestAuthProvider: (tenantId: string, providerId: string) => void;
   onNotify: (message: string) => void;
 }
 
-type AdminTab = 'overview' | 'domains' | 'users' | 'resources' | 'trace' | 'security';
+type AdminTab =
+  | 'overview'
+  | 'domains'
+  | 'users'
+  | 'resources'
+  | 'authProviders'
+  | 'trace'
+  | 'journaling'
+  | 'retention'
+  | 'security';
 
 export function AdminConsoleView({
   tenants,
@@ -72,6 +117,19 @@ export function AdminConsoleView({
   onReleaseQuarantine,
   onPurgeQuarantine,
   onTogglePolicy,
+  onUpdateJournaling,
+  onSendTestJournal,
+  onAddRetentionPolicy,
+  onUpdateRetentionPolicy,
+  onToggleRetentionPolicy,
+  onDeleteRetentionPolicy,
+  onRunRetentionSweep,
+  onAddAuthProvider,
+  onUpdateAuthProvider,
+  onToggleAuthProvider,
+  onSetDefaultAuthProvider,
+  onDeleteAuthProvider,
+  onTestAuthProvider,
   onNotify,
 }: AdminConsoleViewProps) {
   const [activeTab, setActiveTab] = useState<AdminTab>('overview');
@@ -79,6 +137,8 @@ export function AdminConsoleView({
   const [verifyingDomainId, setVerifyingDomainId] = useState<string | null>(null);
   const [traceSearch, setTraceSearch] = useState('');
   const [traceStatusFilter, setTraceStatusFilter] = useState<string>('all');
+  const [selectedTraceId, setSelectedTraceId] = useState<string | null>(null);
+  const [selectedHopIndex, setSelectedHopIndex] = useState<number>(0);
   const [userSearch, setUserSearch] = useState('');
   const [resourceSearch, setResourceSearch] = useState('');
   const [resourceTypeFilter, setResourceTypeFilter] = useState<'all' | 'Room' | 'Equipment'>('all');
@@ -92,6 +152,19 @@ export function AdminConsoleView({
   const [newUserRole, setNewUserRole] = useState<ManagedUser['role']>('Member');
   const [newUserDept, setNewUserDept] = useState('Engineering');
   const [newUserQuota, setNewUserQuota] = useState(50);
+
+  // Retention Policy Add/Edit Modal State
+  const [showRetentionModal, setShowRetentionModal] = useState(false);
+  const [editingRetention, setEditingRetention] = useState<RetentionPolicy | null>(null);
+  const [retName, setRetName] = useState('');
+  const [retDesc, setRetDesc] = useState('');
+  const [retFolder, setRetFolder] = useState<RetentionTargetFolder>('All Mailboxes');
+  const [retDays, setRetDays] = useState<number>(365);
+  const [retAction, setRetAction] = useState<RetentionAction>('Permanent Purge');
+  const [retScope, setRetScope] = useState<RetentionScope>('All Mailboxes');
+  const [retScopeTarget, setRetScopeTarget] = useState('');
+  const [retRespectHold, setRetRespectHold] = useState(true);
+  const [retEnabled, setRetEnabled] = useState(true);
 
   // Resource Add/Edit modal state
   const [showResourceModal, setShowResourceModal] = useState(false);
@@ -114,6 +187,44 @@ export function AdminConsoleView({
     () => tenants.find((t) => t.id === activeTenantId) ?? tenants[0],
     [tenants, activeTenantId]
   );
+
+  // Email Journaling Form State (synced to active tenant)
+  const [jEnabled, setJEnabled] = useState(tenant.journaling.enabled);
+  const [jDestEmail, setJDestEmail] = useState(tenant.journaling.destinationEmail);
+  const [jScope, setJScope] = useState<JournalingConfig['scope']>(tenant.journaling.scope);
+  const [jEnvelopeFormat, setJEnvelopeFormat] = useState<JournalingConfig['envelopeFormat']>(
+    tenant.journaling.envelopeFormat
+  );
+  const [jRetentionYears, setJRetentionYears] = useState(tenant.journaling.wormRetentionYears);
+  const [jIncludeAttachments, setJIncludeAttachments] = useState(
+    tenant.journaling.includeAttachments
+  );
+
+  useEffect(() => {
+    setJEnabled(tenant.journaling.enabled);
+    setJDestEmail(tenant.journaling.destinationEmail);
+    setJScope(tenant.journaling.scope);
+    setJEnvelopeFormat(tenant.journaling.envelopeFormat);
+    setJRetentionYears(tenant.journaling.wormRetentionYears);
+    setJIncludeAttachments(tenant.journaling.includeAttachments);
+  }, [tenant.id, tenant.journaling]);
+
+  const handleSaveJournaling = (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleanedDest = jDestEmail.trim().toLowerCase();
+    if (jEnabled && (!cleanedDest || !cleanedDest.includes('@'))) {
+      onNotify('Enter a valid destination mailbox address to enable compliance journaling.');
+      return;
+    }
+    onUpdateJournaling(tenant.id, {
+      enabled: jEnabled,
+      destinationEmail: cleanedDest,
+      scope: jScope,
+      envelopeFormat: jEnvelopeFormat,
+      wormRetentionYears: Number(jRetentionYears) || 7,
+      includeAttachments: jIncludeAttachments,
+    });
+  };
 
   const primaryDomain = tenant.domains.find((d) => d.isPrimary)?.domain ?? tenant.domains[0]?.domain ?? 'acme-corp.com';
 
@@ -245,6 +356,98 @@ export function AdminConsoleView({
     });
   }, [tenant.traces, traceSearch, traceStatusFilter]);
 
+  const activeTrace = useMemo(
+    () =>
+      filteredTraces.find((tr) => tr.id === selectedTraceId) ??
+      filteredTraces[0] ??
+      null,
+    [filteredTraces, selectedTraceId]
+  );
+
+  const activeTracePipeline = useMemo(
+    () => (activeTrace ? buildMessageTracePipeline(activeTrace, tenant) : null),
+    [activeTrace, tenant]
+  );
+
+  useEffect(() => {
+    if (!activeTracePipeline) return;
+    const issueIdx = activeTracePipeline.hops.findIndex(
+      (h) => h.status === 'blocked' || h.status === 'warning'
+    );
+    setSelectedHopIndex(
+      issueIdx >= 0 ? issueIdx : Math.max(0, activeTracePipeline.hops.length - 1)
+    );
+  }, [activeTrace?.id]);
+
+  const openAddRetentionModal = () => {
+    setEditingRetention(null);
+    setRetName('');
+    setRetDesc('');
+    setRetFolder('All Mailboxes');
+    setRetDays(365);
+    setRetAction('Permanent Purge');
+    setRetScope('All Mailboxes');
+    setRetScopeTarget(`All ${tenant.seatsUsed.toLocaleString()} Users`);
+    setRetRespectHold(true);
+    setRetEnabled(true);
+    setShowRetentionModal(true);
+  };
+
+  const openEditRetentionModal = (pol: RetentionPolicy) => {
+    setEditingRetention(pol);
+    setRetName(pol.name);
+    setRetDesc(pol.description);
+    setRetFolder(pol.targetFolder);
+    setRetDays(pol.retentionDays);
+    setRetAction(pol.action);
+    setRetScope(pol.scope);
+    setRetScopeTarget(pol.scopeTarget);
+    setRetRespectHold(pol.respectLegalHold);
+    setRetEnabled(pol.enabled);
+    setShowRetentionModal(true);
+  };
+
+  const handleRetentionSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleanedName = retName.trim();
+    const daysNum = Math.max(1, Math.min(3650, Number(retDays) || 30));
+    if (!cleanedName) return;
+
+    const resolvedTarget =
+      retScopeTarget.trim() ||
+      (retScope === 'All Mailboxes'
+        ? `All ${tenant.seatsUsed.toLocaleString()} Users`
+        : retScope);
+
+    if (editingRetention) {
+      onUpdateRetentionPolicy(tenant.id, {
+        ...editingRetention,
+        name: cleanedName,
+        description: retDesc.trim() || `Automatically apply ${retAction} after ${daysNum} days.`,
+        targetFolder: retFolder,
+        retentionDays: daysNum,
+        action: retAction,
+        scope: retScope,
+        scopeTarget: resolvedTarget,
+        respectLegalHold: retRespectHold,
+        enabled: retEnabled,
+      });
+    } else {
+      onAddRetentionPolicy(tenant.id, {
+        name: cleanedName,
+        description: retDesc.trim() || `Automatically apply ${retAction} after ${daysNum} days.`,
+        targetFolder: retFolder,
+        retentionDays: daysNum,
+        action: retAction,
+        scope: retScope,
+        scopeTarget: resolvedTarget,
+        respectLegalHold: retRespectHold,
+        enabled: retEnabled,
+      });
+    }
+    setShowRetentionModal(false);
+  };
+
   const copyText = (id: string, value: string) => {
     navigator.clipboard?.writeText(value).catch(() => {});
     setCopiedId(id);
@@ -346,7 +549,13 @@ export function AdminConsoleView({
               { id: 'domains', label: `Domains & DNS (${tenant.domains.length})` },
               { id: 'users', label: `Users & Mailboxes (${tenant.users.length})` },
               { id: 'resources', label: `Resources (${tenant.resources.length})` },
+              {
+                id: 'authProviders',
+                label: `Authentication Providers (${tenant.authProviders.length})`,
+              },
               { id: 'trace', label: `Message Trace (${tenant.traces.length})` },
+              { id: 'journaling', label: 'Journaling' },
+              { id: 'retention', label: `Retention (${tenant.retentionPolicies.length})` },
               { id: 'security', label: 'Security & Audit' },
             ] as Array<{ id: AdminTab; label: string }>
           ).map((tab) => (
@@ -1024,9 +1233,9 @@ export function AdminConsoleView({
             </div>
           )}
 
-          {/* TAB 4: MESSAGE TRACE & QUARANTINE */}
+          {/* TAB 4: VISUAL MESSAGE TRACE EXPLORER & QUARANTINE */}
           {activeTab === 'trace' && (
-            <div className="space-y-4">
+            <div className="space-y-6">
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div className="flex items-center p-0.5 bg-slate-100 dark:bg-slate-900 rounded-md">
                   {(['all', 'delivered', 'quarantined', 'rejected'] as const).map((status) => (
@@ -1057,6 +1266,239 @@ export function AdminConsoleView({
                 </div>
               </div>
 
+              {/* Visual Message Trace Pipeline Explorer */}
+              {activeTrace && activeTracePipeline && (
+                <section
+                  aria-label="Visual Message Trace Explorer"
+                  className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 overflow-hidden"
+                >
+                  {/* Explorer Header */}
+                  <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/50 flex flex-wrap items-start justify-between gap-4">
+                    <div className="min-w-0 space-y-1">
+                      <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
+                        <span className="font-semibold text-slate-800 dark:text-slate-200">
+                          Visual Trace Explorer
+                        </span>
+                        <span>·</span>
+                        <span>{activeTrace.direction}</span>
+                        <span>·</span>
+                        <span className="font-mono tabular-nums">{activeTrace.timestamp} UTC</span>
+                        <span>·</span>
+                        <span
+                          className={
+                            activeTrace.status === 'Delivered'
+                              ? 'font-semibold text-emerald-700 dark:text-emerald-400'
+                              : activeTrace.status === 'Quarantined'
+                                ? 'font-semibold text-amber-700 dark:text-amber-400'
+                                : 'font-semibold text-red-700 dark:text-red-400'
+                          }
+                        >
+                          {activeTrace.status}
+                        </span>
+                      </div>
+                      <h3 className="text-sm font-semibold text-slate-950 dark:text-white truncate">
+                        {activeTrace.subject}
+                      </h3>
+                      <div className="text-[11px] font-mono text-slate-500 dark:text-slate-400 flex flex-wrap items-center gap-x-3 gap-y-0.5">
+                        <span>
+                          {activeTrace.sender} → {activeTrace.recipient}
+                        </span>
+                        <span>·</span>
+                        <span>{activeTrace.messageId}</span>
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-4 shrink-0">
+                      <div className="text-right text-xs">
+                        <div className="text-slate-500 dark:text-slate-400">
+                          Total Latency · Rspamd Score
+                        </div>
+                        <div className="font-mono font-semibold tabular-nums text-slate-900 dark:text-slate-100 mt-0.5">
+                          {activeTrace.latencyMs} ms ·{' '}
+                          <span
+                            className={
+                              activeTracePipeline.spamScore >= activeTracePipeline.spamThreshold
+                                ? 'text-red-700 dark:text-red-400'
+                                : activeTracePipeline.spamScore >= 4.0
+                                  ? 'text-amber-700 dark:text-amber-400'
+                                  : 'text-emerald-700 dark:text-emerald-400'
+                            }
+                          >
+                            {activeTracePipeline.spamScore.toFixed(1)} /{' '}
+                            {activeTracePipeline.spamThreshold.toFixed(1)}
+                          </span>
+                        </div>
+                      </div>
+
+                      {activeTrace.status === 'Quarantined' && (
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => onReleaseQuarantine(tenant.id, activeTrace)}
+                            className="px-3 py-1.5 rounded bg-blue-700 hover:bg-blue-800 text-white text-xs font-semibold whitespace-nowrap cursor-pointer"
+                          >
+                            Release to Inbox
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => onPurgeQuarantine(tenant.id, activeTrace.id)}
+                            className="px-3 py-1.5 rounded border border-red-200 dark:border-red-900 text-red-700 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 text-xs font-medium whitespace-nowrap cursor-pointer"
+                          >
+                            Purge
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Interactive Flow Diagram (5 Connected Pipeline Stages) */}
+                  <div className="p-5 space-y-5">
+                    <div className="grid grid-cols-1 lg:grid-cols-5 gap-3 items-stretch">
+                      {activeTracePipeline.hops.map((hop, idx) => {
+                        const isSelected = idx === selectedHopIndex;
+                        const StatusIcon =
+                          hop.status === 'passed'
+                            ? CheckCircle2
+                            : hop.status === 'warning'
+                              ? AlertTriangle
+                              : hop.status === 'blocked'
+                                ? XCircle
+                                : MinusCircle;
+                        const iconClass =
+                          hop.status === 'passed'
+                            ? 'text-emerald-600 dark:text-emerald-400'
+                            : hop.status === 'warning'
+                              ? 'text-amber-600 dark:text-amber-400'
+                              : hop.status === 'blocked'
+                                ? 'text-red-600 dark:text-red-400'
+                                : 'text-slate-400 dark:text-slate-600';
+
+                        return (
+                          <div key={hop.id} className="flex items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() => setSelectedHopIndex(idx)}
+                              className={`flex-1 h-full text-left p-3.5 rounded-md border transition-colors cursor-pointer ${
+                                isSelected
+                                  ? 'border-blue-600 bg-blue-50/50 dark:border-blue-500 dark:bg-blue-950/30'
+                                  : hop.status === 'skipped'
+                                    ? 'border-dashed border-slate-200 dark:border-slate-800 bg-slate-50/40 dark:bg-slate-900/20 opacity-65 hover:opacity-100'
+                                    : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 hover:bg-slate-50 dark:hover:bg-slate-900/60'
+                              }`}
+                            >
+                              <div className="flex items-center justify-between gap-2 mb-1.5">
+                                <span className="inline-flex items-center gap-1.5 text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                                  <StatusIcon className={`w-3.5 h-3.5 shrink-0 ${iconClass}`} />
+                                  Step {idx + 1}
+                                </span>
+                                <span className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                                  +{hop.offsetMs}ms
+                                </span>
+                              </div>
+                              <div className="text-xs font-semibold text-slate-950 dark:text-white truncate">
+                                {hop.stage}
+                              </div>
+                              <div className="text-[11px] font-mono text-slate-500 dark:text-slate-400 truncate mt-0.5">
+                                {hop.component}
+                              </div>
+                              <div className="text-[11px] text-slate-600 dark:text-slate-300 mt-2 line-clamp-2 leading-snug">
+                                {hop.summary}
+                              </div>
+                            </button>
+
+                            {idx < activeTracePipeline.hops.length - 1 && (
+                              <ArrowRight
+                                className={`hidden lg:block w-3.5 h-3.5 shrink-0 ${
+                                  hop.status === 'blocked' || hop.status === 'skipped'
+                                    ? 'text-slate-300 dark:text-slate-700'
+                                    : 'text-slate-400 dark:text-slate-500'
+                                }`}
+                                aria-hidden="true"
+                              />
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+
+                    {/* Proportional Stage Latency Timeline Bar */}
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400">
+                        <span>Pipeline Latency Distribution (click any stage above to inspect)</span>
+                        <span className="font-mono tabular-nums">
+                          {activeTrace.latencyMs} ms total · {activeTracePipeline.smtpCode}
+                        </span>
+                      </div>
+                      <div className="h-2 w-full rounded bg-slate-100 dark:bg-slate-900 overflow-hidden flex gap-px">
+                        {activeTracePipeline.hops.map((hop, idx) => {
+                          if (hop.durationMs <= 0) return null;
+                          const pct = Math.max(
+                            4,
+                            Math.round((hop.durationMs / Math.max(activeTrace.latencyMs, 1)) * 100)
+                          );
+                          const segColor =
+                            hop.status === 'blocked'
+                              ? 'bg-red-500 dark:bg-red-500'
+                              : hop.status === 'warning'
+                                ? 'bg-amber-500 dark:bg-amber-500'
+                                : idx === selectedHopIndex
+                                  ? 'bg-blue-700 dark:bg-blue-500'
+                                  : 'bg-emerald-600/80 dark:bg-emerald-500/75';
+                          return (
+                            <button
+                              key={hop.id}
+                              type="button"
+                              onClick={() => setSelectedHopIndex(idx)}
+                              style={{ width: `${pct}%` }}
+                              title={`${hop.stage}: ${hop.durationMs} ms`}
+                              aria-label={`${hop.stage} duration ${hop.durationMs} milliseconds`}
+                              className={`h-full transition-opacity hover:opacity-85 cursor-pointer ${segColor}`}
+                            />
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    {/* Selected Stage Telemetry Details */}
+                    {activeTracePipeline.hops[selectedHopIndex] && (
+                      <div className="pt-4 border-t border-slate-100 dark:border-slate-800 space-y-3">
+                        <div className="flex flex-wrap items-baseline justify-between gap-2">
+                          <div className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                            Stage {selectedHopIndex + 1} Telemetry:{' '}
+                            {activeTracePipeline.hops[selectedHopIndex].stage}
+                            <span className="font-normal text-slate-500 dark:text-slate-400">
+                              {' '}
+                              · {activeTracePipeline.hops[selectedHopIndex].component}
+                            </span>
+                          </div>
+                          <span className="text-xs font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                            Duration: {activeTracePipeline.hops[selectedHopIndex].durationMs} ms ·
+                            Offset: +{activeTracePipeline.hops[selectedHopIndex].offsetMs} ms
+                          </span>
+                        </div>
+
+                        <dl className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
+                          {activeTracePipeline.hops[selectedHopIndex].details.map((item) => (
+                            <div
+                              key={item.label}
+                              className="p-2.5 rounded border border-slate-100 dark:border-slate-800/90 bg-slate-50/50 dark:bg-slate-900/40"
+                            >
+                              <dt className="text-[11px] text-slate-500 dark:text-slate-400">
+                                {item.label}
+                              </dt>
+                              <dd className="font-mono text-slate-900 dark:text-slate-100 mt-0.5 break-all">
+                                {item.value}
+                              </dd>
+                            </div>
+                          ))}
+                        </dl>
+                      </div>
+                    )}
+                  </div>
+                </section>
+              )}
+
+              {/* Message Trace Events Table */}
               <div className="rounded-lg border border-slate-200 dark:border-slate-800 overflow-x-auto bg-white dark:bg-slate-950">
                 <table className="w-full text-left border-collapse text-xs">
                   <thead className="border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-slate-500 dark:text-slate-400">
@@ -1066,81 +1508,134 @@ export function AdminConsoleView({
                       <th className="py-2.5 px-3 font-medium">Auth (SPF/DKIM/DMARC)</th>
                       <th className="py-2.5 px-3 font-medium">TLS / Latency</th>
                       <th className="py-2.5 px-3 font-medium">Disposition</th>
-                      <th className="py-2.5 pl-3 pr-5 font-medium text-right">Quarantine Action</th>
+                      <th className="py-2.5 pl-3 pr-5 font-medium text-right">Actions</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80">
-                    {filteredTraces.map((tr) => (
-                      <tr key={tr.id} className="hover:bg-slate-50/70 dark:hover:bg-slate-900/40">
-                        <td className="py-3 pl-5 pr-3 font-mono tabular-nums text-slate-500 whitespace-nowrap">
-                          {tr.timestamp}
-                        </td>
-                        <td className="py-3 px-3 max-w-md">
-                          <div className="font-medium text-slate-900 dark:text-slate-100 truncate">
-                            {tr.subject}
-                          </div>
-                          <div className="font-mono text-[11px] text-slate-500 dark:text-slate-400 truncate mt-0.5">
-                            {tr.sender} → {tr.recipient}
-                          </div>
-                          {tr.reason && (
-                            <div className="text-[11px] text-amber-700 dark:text-amber-400 mt-0.5">
-                              {tr.reason}
+                    {filteredTraces.map((tr) => {
+                      const isRowSelected = activeTrace?.id === tr.id;
+                      return (
+                        <tr
+                          key={tr.id}
+                          onClick={() => setSelectedTraceId(tr.id)}
+                          className={`cursor-pointer transition-colors ${
+                            isRowSelected
+                              ? 'bg-blue-50/60 dark:bg-blue-950/30'
+                              : 'hover:bg-slate-50/70 dark:hover:bg-slate-900/40'
+                          }`}
+                        >
+                          <td className="py-3 pl-5 pr-3 font-mono tabular-nums text-slate-500 whitespace-nowrap">
+                            {tr.timestamp}
+                          </td>
+                          <td className="py-3 px-3 max-w-md">
+                            <div className="font-medium text-slate-900 dark:text-slate-100 truncate">
+                              {tr.subject}
                             </div>
-                          )}
-                        </td>
-                        <td className="py-3 px-3 font-mono text-[11px] whitespace-nowrap">
-                          <span className={tr.spf === 'pass' ? 'text-emerald-700 dark:text-emerald-400' : 'text-red-700 dark:text-red-400'}>
-                            {tr.spf}
-                          </span>
-                          {' / '}
-                          <span className={tr.dkim === 'pass' ? 'text-emerald-700 dark:text-emerald-400' : 'text-red-700 dark:text-red-400'}>
-                            {tr.dkim}
-                          </span>
-                          {' / '}
-                          <span className={tr.dmarc === 'pass' ? 'text-emerald-700 dark:text-emerald-400' : 'text-red-700 dark:text-red-400'}>
-                            {tr.dmarc}
-                          </span>
-                        </td>
-                        <td className="py-3 px-3 font-mono tabular-nums text-slate-600 dark:text-slate-400 whitespace-nowrap">
-                          {tr.tls} · {tr.latencyMs} ms
-                        </td>
-                        <td className="py-3 px-3 whitespace-nowrap font-medium">
-                          <span
-                            className={
-                              tr.status === 'Delivered'
-                                ? 'text-emerald-700 dark:text-emerald-400'
-                                : tr.status === 'Quarantined'
-                                  ? 'text-amber-700 dark:text-amber-400'
+                            <div className="font-mono text-[11px] text-slate-500 dark:text-slate-400 truncate mt-0.5">
+                              {tr.sender} → {tr.recipient}
+                            </div>
+                            {tr.reason && (
+                              <div className="text-[11px] text-amber-700 dark:text-amber-400 mt-0.5">
+                                {tr.reason}
+                              </div>
+                            )}
+                          </td>
+                          <td className="py-3 px-3 font-mono text-[11px] whitespace-nowrap">
+                            <span
+                              className={
+                                tr.spf === 'pass'
+                                  ? 'text-emerald-700 dark:text-emerald-400'
                                   : 'text-red-700 dark:text-red-400'
-                            }
+                              }
+                            >
+                              {tr.spf}
+                            </span>
+                            {' / '}
+                            <span
+                              className={
+                                tr.dkim === 'pass'
+                                  ? 'text-emerald-700 dark:text-emerald-400'
+                                  : 'text-red-700 dark:text-red-400'
+                              }
+                            >
+                              {tr.dkim}
+                            </span>
+                            {' / '}
+                            <span
+                              className={
+                                tr.dmarc === 'pass'
+                                  ? 'text-emerald-700 dark:text-emerald-400'
+                                  : 'text-red-700 dark:text-red-400'
+                              }
+                            >
+                              {tr.dmarc}
+                            </span>
+                          </td>
+                          <td className="py-3 px-3 font-mono tabular-nums text-slate-600 dark:text-slate-400 whitespace-nowrap">
+                            {tr.tls} · {tr.latencyMs} ms
+                          </td>
+                          <td className="py-3 px-3 whitespace-nowrap font-medium">
+                            <span
+                              className={
+                                tr.status === 'Delivered'
+                                  ? 'text-emerald-700 dark:text-emerald-400'
+                                  : tr.status === 'Quarantined'
+                                    ? 'text-amber-700 dark:text-amber-400'
+                                    : 'text-red-700 dark:text-red-400'
+                              }
+                            >
+                              {tr.status}
+                            </span>
+                          </td>
+                          <td
+                            className="py-3 pl-3 pr-5 text-right whitespace-nowrap"
+                            onClick={(e) => e.stopPropagation()}
                           >
-                            {tr.status}
-                          </span>
-                        </td>
-                        <td className="py-3 pl-3 pr-5 text-right whitespace-nowrap">
-                          {tr.status === 'Quarantined' ? (
                             <div className="inline-flex items-center gap-3">
                               <button
                                 type="button"
-                                onClick={() => onReleaseQuarantine(tenant.id, tr)}
-                                className="text-blue-700 dark:text-blue-400 font-semibold hover:underline cursor-pointer"
+                                onClick={() => setSelectedTraceId(tr.id)}
+                                className={`font-medium hover:underline cursor-pointer ${
+                                  isRowSelected
+                                    ? 'text-blue-700 dark:text-blue-400 font-semibold'
+                                    : 'text-slate-600 dark:text-slate-400'
+                                }`}
                               >
-                                Release to Inbox
+                                {isRowSelected ? 'Inspecting' : 'Inspect Flow'}
                               </button>
-                              <button
-                                type="button"
-                                onClick={() => onPurgeQuarantine(tenant.id, tr.id)}
-                                className="text-red-700 dark:text-red-400 font-medium hover:underline cursor-pointer"
-                              >
-                                Purge
-                              </button>
+                              {tr.status === 'Quarantined' && (
+                                <>
+                                  <button
+                                    type="button"
+                                    onClick={() => onReleaseQuarantine(tenant.id, tr)}
+                                    className="text-blue-700 dark:text-blue-400 font-semibold hover:underline cursor-pointer"
+                                  >
+                                    Release
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => onPurgeQuarantine(tenant.id, tr.id)}
+                                    className="text-red-700 dark:text-red-400 font-medium hover:underline cursor-pointer"
+                                  >
+                                    Purge
+                                  </button>
+                                </>
+                              )}
                             </div>
-                          ) : (
-                            <span className="text-slate-400">—</span>
-                          )}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                    {filteredTraces.length === 0 && (
+                      <tr>
+                        <td
+                          colSpan={6}
+                          className="py-8 px-5 text-center text-xs text-slate-500 dark:text-slate-400"
+                        >
+                          No message traces match the current search or status filter.
                         </td>
                       </tr>
-                    ))}
+                    )}
                   </tbody>
                 </table>
               </div>
@@ -1242,6 +1737,521 @@ export function AdminConsoleView({
                 </div>
               </div>
             </div>
+          )}
+
+          {/* TAB 7: EMAIL JOURNALING */}
+          {activeTab === 'journaling' && (
+            <div className="space-y-6">
+              <div className="flex flex-wrap items-center justify-between gap-4">
+                <div>
+                  <h2 className="text-base font-semibold text-slate-950 dark:text-white">
+                    Compliance Email Journaling (MTA BCC Archiving)
+                  </h2>
+                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+                    Automatically fork immutable BCC envelope copies of inbound and outbound SMTP
+                    traffic to a designated WORM compliance mailbox for SEC 17a-4, FINRA, and eDiscovery
+                    auditing.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => onSendTestJournal(tenant.id)}
+                  disabled={!tenant.journaling.enabled || !tenant.journaling.destinationEmail}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-40 text-xs font-medium text-slate-800 dark:text-slate-200 whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <Send className="w-3.5 h-3.5" />
+                  Send Test Journal Envelope
+                </button>
+              </div>
+
+              {/* 3-Column Journaling Summary Strip */}
+              <div className="grid grid-cols-1 md:grid-cols-3 border border-slate-200 dark:border-slate-800 rounded-lg divide-y md:divide-y-0 md:divide-x divide-slate-200 dark:divide-slate-800 bg-white dark:bg-slate-950">
+                <div className="p-5">
+                  <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                    Journaling Pipeline
+                  </div>
+                  <div
+                    className={`mt-2 text-lg font-semibold ${
+                      tenant.journaling.enabled
+                        ? 'text-emerald-700 dark:text-emerald-400'
+                        : 'text-slate-500 dark:text-slate-400'
+                    }`}
+                  >
+                    {tenant.journaling.enabled ? 'Enforced' : 'Disabled'}
+                  </div>
+                  <div className="mt-1 text-xs font-mono text-slate-600 dark:text-slate-300 truncate">
+                    {tenant.journaling.destinationEmail || 'No destination mailbox configured'}
+                  </div>
+                </div>
+
+                <div className="p-5">
+                  <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                    Journaled Envelopes (Tenant Total)
+                  </div>
+                  <div className="mt-2 text-2xl font-bold font-mono tabular-nums text-slate-950 dark:text-white">
+                    {tenant.journaling.totalJournaledCount.toLocaleString()}
+                  </div>
+                  <div className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                    Scope:{' '}
+                    {tenant.journaling.scope === 'all'
+                      ? 'All Inbound & Outbound'
+                      : tenant.journaling.scope === 'inbound'
+                        ? 'Inbound Only'
+                        : tenant.journaling.scope === 'outbound'
+                          ? 'Outbound Only'
+                          : 'External Traffic Only'}
+                  </div>
+                </div>
+
+                <div className="p-5">
+                  <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                    WORM Immutability &amp; Format
+                  </div>
+                  <div className="mt-2 text-lg font-semibold font-mono tabular-nums text-slate-950 dark:text-white">
+                    {tenant.journaling.wormRetentionYears} Years Object Lock
+                  </div>
+                  <div className="mt-1 text-xs font-mono text-slate-500 dark:text-slate-400 truncate">
+                    {tenant.journaling.envelopeFormat}
+                  </div>
+                </div>
+              </div>
+
+              {/* Journaling Configuration Form */}
+              <form
+                onSubmit={handleSaveJournaling}
+                className="border border-slate-200 dark:border-slate-800 rounded-lg bg-white dark:bg-slate-950 overflow-hidden"
+              >
+                <div className="px-5 py-3.5 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-4 bg-slate-50/70 dark:bg-slate-900/50">
+                  <div className="flex items-center gap-2 text-sm font-semibold text-slate-900 dark:text-slate-100">
+                    <MailCheck className="w-4 h-4 text-blue-700 dark:text-blue-400" />
+                    Journaling Rule Configuration
+                  </div>
+                  <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-700 dark:text-slate-200 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={jEnabled}
+                      onChange={(e) => setJEnabled(e.target.checked)}
+                      className="rounded border-slate-300 dark:border-slate-700"
+                    />
+                    Enable Automatic Compliance BCC
+                  </label>
+                </div>
+
+                <div className="p-5 grid grid-cols-1 md:grid-cols-2 gap-5 text-sm">
+                  <div className="md:col-span-2">
+                    <label
+                      htmlFor="journal-dest-email"
+                      className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5"
+                    >
+                      Destination Compliance Mailbox (BCC Target)
+                    </label>
+                    <input
+                      id="journal-dest-email"
+                      type="email"
+                      value={jDestEmail}
+                      onChange={(e) => setJDestEmail(e.target.value)}
+                      placeholder={`journal-vault@${primaryDomain}`}
+                      className="w-full px-3 py-2 text-xs font-mono rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 focus:outline-none focus:border-blue-600"
+                    />
+                    <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
+                      Postfix <span className="font-mono">always_bcc</span> / Milter envelope fork
+                      delivers an unmodified copy including original <span className="font-mono">RCPT TO</span>{' '}
+                      recipients and BCC headers to this archive address.
+                    </p>
+                  </div>
+
+                  <div>
+                    <label
+                      htmlFor="journal-scope"
+                      className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5"
+                    >
+                      Traffic Capture Scope
+                    </label>
+                    <select
+                      id="journal-scope"
+                      value={jScope}
+                      onChange={(e) =>
+                        setJScope(e.target.value as JournalingConfig['scope'])
+                      }
+                      className="w-full px-3 py-2 text-xs rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100"
+                    >
+                      <option value="all">All Inbound, Outbound &amp; Internal</option>
+                      <option value="external_only">External Inbound &amp; Outbound Only</option>
+                      <option value="inbound">Inbound Traffic Only</option>
+                      <option value="outbound">Outbound Traffic Only</option>
+                    </select>
+                  </div>
+
+                  <div>
+                    <label
+                      htmlFor="journal-format"
+                      className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5"
+                    >
+                      Envelope Wrapping Format
+                    </label>
+                    <select
+                      id="journal-format"
+                      value={jEnvelopeFormat}
+                      onChange={(e) =>
+                        setJEnvelopeFormat(
+                          e.target.value as JournalingConfig['envelopeFormat']
+                        )
+                      }
+                      className="w-full px-3 py-2 text-xs font-mono rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100"
+                    >
+                      <option value="RFC 5322 + X-Envelope-BCC">RFC 5322 + X-Envelope-BCC</option>
+                      <option value="S/MIME Encrypted Envelope">S/MIME Encrypted Envelope</option>
+                    </select>
+                  </div>
+
+                  <div>
+                    <label
+                      htmlFor="journal-retention"
+                      className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5"
+                    >
+                      WORM Retention Lock Duration
+                    </label>
+                    <select
+                      id="journal-retention"
+                      value={jRetentionYears}
+                      onChange={(e) => setJRetentionYears(Number(e.target.value))}
+                      className="w-full px-3 py-2 text-xs font-mono rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100"
+                    >
+                      <option value={1}>1 Year (Operational Audit)</option>
+                      <option value={3}>3 Years (SOC 2 Standard)</option>
+                      <option value={5}>5 Years (GDPR / ISO 27001)</option>
+                      <option value={7}>7 Years (SEC 17a-4 / FINRA)</option>
+                      <option value={10}>10 Years (Healthcare / Sovereign)</option>
+                    </select>
+                  </div>
+
+                  <div className="flex items-end pb-1">
+                    <label className="inline-flex items-center gap-2 text-xs text-slate-700 dark:text-slate-300 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={jIncludeAttachments}
+                        onChange={(e) => setJIncludeAttachments(e.target.checked)}
+                        className="rounded border-slate-300 dark:border-slate-700"
+                      />
+                      Archive full raw MIME attachments &amp; SHA-256 digests
+                    </label>
+                  </div>
+                </div>
+
+                <div className="px-5 py-3 border-t border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/50 flex flex-wrap items-center justify-between gap-3">
+                  <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                    All policy changes are written to the immutable Tenant Audit Trail.
+                  </span>
+                  <button
+                    type="submit"
+                    className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded bg-blue-700 hover:bg-blue-800 text-white text-xs font-semibold whitespace-nowrap cursor-pointer"
+                  >
+                    <Check className="w-3.5 h-3.5" />
+                    Save Journaling Policy
+                  </button>
+                </div>
+              </form>
+
+              {/* Live Compliance Journal Stream Table */}
+              <div className="border border-slate-200 dark:border-slate-800 rounded-lg overflow-hidden bg-white dark:bg-slate-950">
+                <div className="px-5 py-3.5 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-4">
+                  <div>
+                    <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                      Recent Compliance Journal Copies
+                    </h3>
+                    <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                      Live envelope receipts captured from outbound messages, replies, and quarantine
+                      releases.
+                    </p>
+                  </div>
+                  <span className="text-xs font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                    Showing {tenant.journaling.recentCopies.length} latest
+                  </span>
+                </div>
+
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left border-collapse text-xs">
+                    <thead>
+                      <tr className="border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-slate-500 dark:text-slate-400 font-medium">
+                        <th className="py-2.5 px-4">UTC Timestamp</th>
+                        <th className="py-2.5 px-4">Direction</th>
+                        <th className="py-2.5 px-4">Original Traffic &amp; Subject</th>
+                        <th className="py-2.5 px-4">BCC Destination</th>
+                        <th className="py-2.5 px-4">SHA-256 Digest</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80">
+                      {tenant.journaling.recentCopies.map((copy) => (
+                        <tr
+                          key={copy.id}
+                          className="hover:bg-slate-50/70 dark:hover:bg-slate-900/40"
+                        >
+                          <td className="py-3 px-4 font-mono tabular-nums text-slate-600 dark:text-slate-300 whitespace-nowrap">
+                            {copy.timestamp}
+                          </td>
+                          <td className="py-3 px-4 font-medium text-slate-700 dark:text-slate-200 whitespace-nowrap">
+                            {copy.direction}
+                          </td>
+                          <td className="py-3 px-4 max-w-md">
+                            <div className="font-medium text-slate-900 dark:text-slate-100 truncate">
+                              {copy.subject}
+                            </div>
+                            <div className="font-mono text-[11px] text-slate-500 dark:text-slate-400 truncate mt-0.5">
+                              {copy.sender} → {copy.recipient}
+                            </div>
+                          </td>
+                          <td className="py-3 px-4 font-mono text-blue-700 dark:text-blue-400 whitespace-nowrap">
+                            {copy.journaledTo}
+                          </td>
+                          <td className="py-3 px-4 font-mono tabular-nums text-slate-500 dark:text-slate-400 whitespace-nowrap">
+                            {copy.sha256}
+                          </td>
+                        </tr>
+                      ))}
+                      {tenant.journaling.recentCopies.length === 0 && (
+                        <tr>
+                          <td
+                            colSpan={5}
+                            className="py-8 px-4 text-center text-xs text-slate-500 dark:text-slate-400"
+                          >
+                            No journal copies recorded for this tenant yet. Enable journaling above
+                            and send a message or trigger a test envelope.
+                          </td>
+                        </tr>
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* TAB 8: MAILBOX RETENTION & AUTO-DELETION POLICIES */}
+          {activeTab === 'retention' && (() => {
+            const activeCount = tenant.retentionPolicies.filter((p) => p.enabled).length;
+            const legalHoldCount = tenant.users.filter((u) => u.status === 'Legal Hold').length;
+            const totalPurged = tenant.retentionPolicies.reduce(
+              (acc, p) => acc + p.messagesPurgedCount,
+              0
+            );
+            const activePolicies = tenant.retentionPolicies.filter((p) => p.enabled);
+            const shortestPolicy =
+              activePolicies.length > 0
+                ? activePolicies.reduce((min, p) =>
+                    p.retentionDays < min.retentionDays ? p : min
+                  )
+                : null;
+
+            return (
+              <div className="space-y-6">
+                <div className="flex flex-wrap items-center justify-between gap-4">
+                  <div>
+                    <h2 className="text-base font-semibold text-slate-950 dark:text-white">
+                      Mailbox Retention &amp; Auto-Deletion Policies
+                    </h2>
+                    <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+                      Define age-based lifecycle rules to automatically purge, soft-delete, or
+                      cold-archive messages per tenant while protecting mailboxes under active Legal
+                      Hold.
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => onRunRetentionSweep(tenant.id)}
+                      disabled={activeCount === 0}
+                      className="inline-flex items-center gap-1.5 px-3 py-2 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-40 text-xs font-medium text-slate-800 dark:text-slate-200 whitespace-nowrap cursor-pointer"
+                    >
+                      <Play className="w-3.5 h-3.5" />
+                      Run Retention Sweep
+                    </button>
+                    <button
+                      type="button"
+                      onClick={openAddRetentionModal}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-md bg-blue-700 hover:bg-blue-800 text-white text-xs font-semibold whitespace-nowrap cursor-pointer"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      New Retention Policy
+                    </button>
+                  </div>
+                </div>
+
+                {/* 3-Column Retention Summary Strip */}
+                <div className="grid grid-cols-1 md:grid-cols-3 border border-slate-200 dark:border-slate-800 rounded-lg divide-y md:divide-y-0 md:divide-x divide-slate-200 dark:divide-slate-800 bg-white dark:bg-slate-950">
+                  <div className="p-5">
+                    <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                      Enforced Lifecycle Rules
+                    </div>
+                    <div className="mt-2 text-2xl font-bold font-mono tabular-nums text-slate-950 dark:text-white">
+                      {activeCount} / {tenant.retentionPolicies.length}
+                    </div>
+                    <div className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                      Daily Dovecot expunge worker at 04:00 UTC
+                    </div>
+                  </div>
+
+                  <div className="p-5">
+                    <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                      Shortest Active Expiration Window
+                    </div>
+                    <div className="mt-2 text-2xl font-bold font-mono tabular-nums text-slate-950 dark:text-white">
+                      {shortestPolicy ? `${shortestPolicy.retentionDays} days` : 'None'}
+                    </div>
+                    <div className="mt-1 text-xs text-slate-500 dark:text-slate-400 truncate">
+                      {shortestPolicy
+                        ? `${shortestPolicy.targetFolder} · ${shortestPolicy.action}`
+                        : 'Enable a policy to enforce age-based cleanup'}
+                    </div>
+                  </div>
+
+                  <div className="p-5">
+                    <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                      Cumulative Messages Processed
+                    </div>
+                    <div className="mt-2 text-2xl font-bold font-mono tabular-nums text-slate-950 dark:text-white">
+                      {totalPurged.toLocaleString()}
+                    </div>
+                    <div className="mt-1 text-xs text-emerald-700 dark:text-emerald-400">
+                      {legalHoldCount} Legal Hold{' '}
+                      {legalHoldCount === 1 ? 'custodian' : 'custodians'} exempted
+                    </div>
+                  </div>
+                </div>
+
+                {/* Retention Policies Table */}
+                <div className="rounded-lg border border-slate-200 dark:border-slate-800 overflow-x-auto bg-white dark:bg-slate-950">
+                  <table className="w-full text-left border-collapse text-xs">
+                    <thead className="border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-slate-500 dark:text-slate-400">
+                      <tr>
+                        <th className="py-2.5 pl-5 pr-3 font-medium">Policy Rule</th>
+                        <th className="py-2.5 px-3 font-medium">Target &amp; Scope</th>
+                        <th className="py-2.5 px-3 font-medium">Age Threshold</th>
+                        <th className="py-2.5 px-3 font-medium">Action &amp; Hold Guard</th>
+                        <th className="py-2.5 px-3 font-medium">Last Sweep / Purged</th>
+                        <th className="py-2.5 px-3 font-medium">State</th>
+                        <th className="py-2.5 pl-3 pr-5 font-medium text-right">Manage</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80">
+                      {tenant.retentionPolicies.map((pol) => (
+                        <tr
+                          key={pol.id}
+                          className="hover:bg-slate-50/70 dark:hover:bg-slate-900/40"
+                        >
+                          <td className="py-3.5 pl-5 pr-3 max-w-xs">
+                            <div className="font-semibold text-slate-950 dark:text-white">
+                              {pol.name}
+                            </div>
+                            <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 line-clamp-2">
+                              {pol.description}
+                            </div>
+                          </td>
+                          <td className="py-3.5 px-3 whitespace-nowrap">
+                            <div className="font-medium text-slate-800 dark:text-slate-200">
+                              {pol.targetFolder}
+                            </div>
+                            <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                              {pol.scopeTarget}
+                            </div>
+                          </td>
+                          <td className="py-3.5 px-3 font-mono tabular-nums font-semibold text-slate-900 dark:text-slate-100 whitespace-nowrap">
+                            <span className="inline-flex items-center gap-1.5">
+                              <Clock className="w-3.5 h-3.5 text-slate-400" />
+                              {formatRetentionDays(pol.retentionDays)}
+                            </span>
+                          </td>
+                          <td className="py-3.5 px-3 whitespace-nowrap">
+                            <div
+                              className={
+                                pol.action === 'Permanent Purge'
+                                  ? 'font-medium text-red-700 dark:text-red-400'
+                                  : pol.action === 'Soft Delete (Trash)'
+                                    ? 'font-medium text-amber-700 dark:text-amber-400'
+                                    : 'font-medium text-blue-700 dark:text-blue-400'
+                              }
+                            >
+                              {pol.action}
+                            </div>
+                            <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                              {pol.respectLegalHold
+                                ? 'Legal Hold protected'
+                                : 'Overrides Legal Hold'}
+                            </div>
+                          </td>
+                          <td className="py-3.5 px-3 font-mono tabular-nums whitespace-nowrap">
+                            <div className="text-slate-700 dark:text-slate-300">
+                              {pol.lastRunAt}
+                            </div>
+                            <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                              {pol.messagesPurgedCount.toLocaleString()} acted ·{' '}
+                              {pol.messagesEvaluated.toLocaleString()} scanned
+                            </div>
+                          </td>
+                          <td className="py-3.5 px-3 whitespace-nowrap">
+                            <button
+                              type="button"
+                              role="switch"
+                              aria-checked={pol.enabled}
+                              onClick={() => onToggleRetentionPolicy(tenant.id, pol.id)}
+                              className={`px-2.5 py-1 rounded text-xs font-semibold border transition-colors cursor-pointer ${
+                                pol.enabled
+                                  ? 'border-emerald-200 bg-emerald-50 text-emerald-800 dark:border-emerald-900 dark:bg-emerald-950/50 dark:text-emerald-300'
+                                  : 'border-slate-200 bg-slate-50 text-slate-600 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-400'
+                              }`}
+                            >
+                              {pol.enabled ? 'Enforced' : 'Paused'}
+                            </button>
+                          </td>
+                          <td className="py-3.5 pl-3 pr-5 text-right whitespace-nowrap space-x-2.5">
+                            <button
+                              type="button"
+                              onClick={() => openEditRetentionModal(pol)}
+                              className="inline-flex items-center gap-1 text-slate-600 hover:text-slate-950 dark:text-slate-400 dark:hover:text-white font-medium cursor-pointer"
+                            >
+                              <Pencil className="w-3 h-3" />
+                              Edit
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => onDeleteRetentionPolicy(tenant.id, pol.id)}
+                              className="text-red-700 dark:text-red-400 hover:underline font-medium cursor-pointer"
+                              aria-label={`Delete ${pol.name}`}
+                            >
+                              <Trash2 className="w-3.5 h-3.5 inline" />
+                            </button>
+                          </td>
+                        </tr>
+                      ))}
+                      {tenant.retentionPolicies.length === 0 && (
+                        <tr>
+                          <td
+                            colSpan={7}
+                            className="py-8 px-5 text-center text-xs text-slate-500 dark:text-slate-400"
+                          >
+                            No retention policies configured for {tenant.name}. Create a rule to
+                            automate age-based mailbox deletion or archival.
+                          </td>
+                        </tr>
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            );
+          })()}
+
+          {/* TAB: AUTHENTICATION PROVIDERS (OAUTH2 / OIDC SSO) */}
+          {activeTab === 'authProviders' && (
+            <AuthProvidersSection
+              tenant={tenant}
+              onAddAuthProvider={onAddAuthProvider}
+              onUpdateAuthProvider={onUpdateAuthProvider}
+              onToggleAuthProvider={onToggleAuthProvider}
+              onSetDefaultAuthProvider={onSetDefaultAuthProvider}
+              onDeleteAuthProvider={onDeleteAuthProvider}
+              onTestAuthProvider={onTestAuthProvider}
+              onNotify={onNotify}
+            />
           )}
         </div>
       </div>
@@ -1589,6 +2599,208 @@ export function AdminConsoleView({
                 className="px-4 py-1.5 text-xs font-semibold bg-blue-700 hover:bg-blue-800 text-white rounded cursor-pointer"
               >
                 {editingResource ? 'Save Changes' : 'Create Resource'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Create / Edit Retention Policy Modal */}
+      {showRetentionModal && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/40 p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label={editingRetention ? 'Edit Retention Policy' : 'Create Retention Policy'}
+        >
+          <form
+            onSubmit={handleRetentionSubmit}
+            className="w-full max-w-lg rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-xl overflow-hidden"
+          >
+            <div className="flex items-center justify-between px-5 py-3.5 border-b border-slate-200 dark:border-slate-800">
+              <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                {editingRetention
+                  ? 'Edit Mailbox Retention Policy'
+                  : 'Create Mailbox Retention Policy'}
+              </h2>
+              <button
+                type="button"
+                onClick={() => setShowRetentionModal(false)}
+                className="p-1 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
+                aria-label="Close modal"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-3.5 text-xs">
+              <div>
+                <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
+                  Policy Name
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={retName}
+                  onChange={(e) => setRetName(e.target.value)}
+                  placeholder="e.g. Sent Items 2-Year Auto-Purge"
+                  className="w-full px-3 py-2 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
+                />
+              </div>
+
+              <div>
+                <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
+                  Compliance Rationale / Description
+                </label>
+                <input
+                  type="text"
+                  value={retDesc}
+                  onChange={(e) => setRetDesc(e.target.value)}
+                  placeholder="Automatically expunge messages once retention threshold expires."
+                  className="w-full px-3 py-2 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
+                />
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
+                    Target Mailbox Folder
+                  </label>
+                  <select
+                    value={retFolder}
+                    onChange={(e) => setRetFolder(e.target.value as RetentionTargetFolder)}
+                    className="w-full px-2.5 py-2 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
+                  >
+                    <option value="All Mailboxes">All Mailboxes (Entire Store)</option>
+                    <option value="Inbox">Inbox</option>
+                    <option value="Sent">Sent</option>
+                    <option value="Archive">Archive</option>
+                    <option value="Spam">Spam</option>
+                    <option value="Trash">Trash</option>
+                    <option value="Custom Folders">Custom Folders</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
+                    Lifecycle Action
+                  </label>
+                  <select
+                    value={retAction}
+                    onChange={(e) => setRetAction(e.target.value as RetentionAction)}
+                    className="w-full px-2.5 py-2 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
+                  >
+                    <option value="Permanent Purge">Permanent Purge (Hard Delete)</option>
+                    <option value="Soft Delete (Trash)">Soft Delete (Move to Trash)</option>
+                    <option value="Archive to Cold S3">Archive to Cold S3 Storage</option>
+                  </select>
+                </div>
+              </div>
+
+              <div>
+                <div className="flex items-center justify-between mb-1">
+                  <label className="font-medium text-slate-700 dark:text-slate-300">
+                    Message Age Threshold (Days)
+                  </label>
+                  <div className="flex items-center gap-1.5">
+                    {[
+                      { label: '30d', days: 30 },
+                      { label: '90d', days: 90 },
+                      { label: '1 yr', days: 365 },
+                      { label: '3 yrs', days: 1095 },
+                      { label: '7 yrs', days: 2555 },
+                    ].map((preset) => (
+                      <button
+                        key={preset.days}
+                        type="button"
+                        onClick={() => setRetDays(preset.days)}
+                        className={`px-1.5 py-0.5 rounded font-mono text-[11px] border cursor-pointer ${
+                          retDays === preset.days
+                            ? 'border-blue-600 text-blue-700 dark:text-blue-400 bg-blue-50 dark:bg-blue-950/50'
+                            : 'border-slate-200 dark:border-slate-700 text-slate-500 hover:text-slate-900 dark:text-slate-400'
+                        }`}
+                      >
+                        {preset.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <input
+                  type="number"
+                  min={1}
+                  max={3650}
+                  required
+                  value={retDays}
+                  onChange={(e) => setRetDays(Number(e.target.value))}
+                  className="w-full px-3 py-2 font-mono tabular-nums rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
+                />
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
+                    Mailbox Scope
+                  </label>
+                  <select
+                    value={retScope}
+                    onChange={(e) => setRetScope(e.target.value as RetentionScope)}
+                    className="w-full px-2.5 py-2 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
+                  >
+                    <option value="All Mailboxes">All Tenant Mailboxes</option>
+                    <option value="Department / OU">Department / OU</option>
+                    <option value="Specific Mailboxes">Specific Mailboxes</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
+                    Target Group / Addresses
+                  </label>
+                  <input
+                    type="text"
+                    value={retScopeTarget}
+                    onChange={(e) => setRetScopeTarget(e.target.value)}
+                    placeholder={`All ${tenant.seatsUsed.toLocaleString()} Users`}
+                    className="w-full px-3 py-2 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
+                  />
+                </div>
+              </div>
+
+              <div className="pt-1 flex flex-col gap-2">
+                <label className="inline-flex items-center gap-2 text-slate-700 dark:text-slate-300 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={retRespectHold}
+                    onChange={(e) => setRetRespectHold(e.target.checked)}
+                    className="rounded border-slate-300 dark:border-slate-700"
+                  />
+                  Exempt mailboxes under active Legal Hold (recommended)
+                </label>
+                <label className="inline-flex items-center gap-2 text-slate-700 dark:text-slate-300 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={retEnabled}
+                    onChange={(e) => setRetEnabled(e.target.checked)}
+                    className="rounded border-slate-300 dark:border-slate-700"
+                  />
+                  Enforce policy immediately on next retention sweep
+                </label>
+              </div>
+            </div>
+
+            <div className="flex justify-end gap-2 px-5 py-3 border-t border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900">
+              <button
+                type="button"
+                onClick={() => setShowRetentionModal(false)}
+                className="px-3 py-1.5 text-xs font-medium text-slate-600 dark:text-slate-300 rounded hover:bg-slate-200/70 dark:hover:bg-slate-800 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                className="px-4 py-1.5 text-xs font-semibold bg-blue-700 hover:bg-blue-800 text-white rounded cursor-pointer"
+              >
+                {editingRetention ? 'Save Policy' : 'Create Policy'}
               </button>
             </div>
           </form>
