@@ -150,6 +150,29 @@ export async function provisionDirectoryUser(payload: {
   }
 }
 
+export async function resetUserDefaultPassword(payload: {
+  email?: string;
+  tenantId?: string;
+  resetAll?: boolean;
+}): Promise<{ ok: boolean; resetCount: number; message: string }> {
+  const token = getAuthToken();
+  if (!token) {
+    throw new Error('Authentication required. Please sign in again.');
+  }
+  const response = await fetch('/api/auth/admin/reset-default-password', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify(payload),
+  });
+  if (!response.ok) {
+    throw new Error(await parseErrorMessage(response, 'Unable to reset user default password.'));
+  }
+  return (await response.json()) as { ok: boolean; resetCount: number; message: string };
+}
+
 export async function logoutFromMailbox(): Promise<void> {
   const token = getAuthToken();
   setAuthToken(null);

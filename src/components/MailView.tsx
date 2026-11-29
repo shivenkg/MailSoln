@@ -51,6 +51,11 @@ import {
   Menu,
   CalendarClock,
   Ban,
+  Printer,
+  FileDown,
+  Globe,
+  Play,
+  Zap,
 } from 'lucide-react';
 import {
   AutoArchiveRule,
@@ -77,7 +82,11 @@ import {
 import { Avatar } from './Avatar';
 import { CURRENT_USER } from '../data/seedData';
 import { querySearchIndex } from '../utils/searchIndex';
-import { describeSmartFolder, evaluateSmartFolder } from '../utils/smartFolders';
+import {
+  describeAutoClassifyActions,
+  describeSmartFolder,
+  evaluateSmartFolder,
+} from '../utils/smartFolders';
 import { getThreadLatestDate } from '../utils/autoArchiveEngine';
 import { SafeHtmlSignature, htmlToPlainText } from '../utils/safeHtmlSignature';
 import {
@@ -90,6 +99,59 @@ import {
   groupThreadsBySmartPriority,
   type ThreadPriorityAssessment,
 } from '../utils/smartSort';
+import { exportEmailThreadToPdf, printEmailThread } from '../utils/mailPrintPdf';
+
+const PANE_SIZES_STORAGE_KEY = 'alphanova.mailPaneSizes.v1';
+const DEFAULT_FOLDER_PANE_WIDTH = 240;
+const DEFAULT_LIST_PANE_WIDTH = 380;
+const DEFAULT_LIST_PANE_HEIGHT_PCT = 42;
+
+interface SavedPaneSizes {
+  folderWidth: number;
+  listWidth: number;
+  listHeightPct: number;
+}
+
+function loadSavedPaneSizes(): SavedPaneSizes {
+  if (typeof window === 'undefined') {
+    return {
+      folderWidth: DEFAULT_FOLDER_PANE_WIDTH,
+      listWidth: DEFAULT_LIST_PANE_WIDTH,
+      listHeightPct: DEFAULT_LIST_PANE_HEIGHT_PCT,
+    };
+  }
+  try {
+    const raw = window.localStorage.getItem(PANE_SIZES_STORAGE_KEY);
+    if (!raw) {
+      return {
+        folderWidth: DEFAULT_FOLDER_PANE_WIDTH,
+        listWidth: DEFAULT_LIST_PANE_WIDTH,
+        listHeightPct: DEFAULT_LIST_PANE_HEIGHT_PCT,
+      };
+    }
+    const parsed = JSON.parse(raw) as Partial<SavedPaneSizes>;
+    return {
+      folderWidth: Math.min(
+        380,
+        Math.max(180, Number(parsed.folderWidth) || DEFAULT_FOLDER_PANE_WIDTH)
+      ),
+      listWidth: Math.min(
+        640,
+        Math.max(260, Number(parsed.listWidth) || DEFAULT_LIST_PANE_WIDTH)
+      ),
+      listHeightPct: Math.min(
+        72,
+        Math.max(22, Number(parsed.listHeightPct) || DEFAULT_LIST_PANE_HEIGHT_PCT)
+      ),
+    };
+  } catch {
+    return {
+      folderWidth: DEFAULT_FOLDER_PANE_WIDTH,
+      listWidth: DEFAULT_LIST_PANE_WIDTH,
+      listHeightPct: DEFAULT_LIST_PANE_HEIGHT_PCT,
+    };
+  }
+}
 
 const TEMPLATE_CATEGORIES: EmailTemplateCategory[] = [
   'Operations',
@@ -144,6 +206,8 @@ interface MailViewProps {
   onAddSmartFolder: (folder: Omit<SmartFolder, 'id'>) => void;
   onUpdateSmartFolder: (folder: SmartFolder) => void;
   onDeleteSmartFolder: (id: string) => void;
+  onRunSmartFolderClassification: (smartFolderId?: string) => void;
+  onToggleSmartFolderAutoClassify: (smartFolderId: string) => void;
   onOpenCompose: (prefill?: Partial<ComposeDraft>) => void;
   onInlineReply: (
     threadId: string,
@@ -252,6 +316,8 @@ export function MailView({
   onAddSmartFolder,
   onUpdateSmartFolder,
   onDeleteSmartFolder,
+  onRunSmartFolderClassification,
+  onToggleSmartFolderAutoClassify,
   onOpenCompose,
   onInlineReply,
   onCreateTaskFromThread,
@@ -290,6 +356,76 @@ export function MailView({
   const [smartSortEnabled, setSmartSortEnabled] = useState(false);
   const [showSmartSortKeywords, setShowSmartSortKeywords] = useState(false);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
+
+  // User-resizable 3-pane layout state (Folder Sidebar, Thread List, Reading Pane)
+  const mailContainerRef = useRef<HTMLDivElement | null>(null);
+  const splitContainerRef = useRef<HTMLDivElement | null>(null);
+  const [paneSizes, setPaneSizes] = useState<SavedPaneSizes>(loadSavedPaneSizes);
+  const [activeResizeHandle, setActiveResizeHandle] = useState<
+    'folder' | 'listWidth' | 'listHeight' | null
+  >(null);
+
+  useEffect(() => {
+    const el = mailContainerRef.current;
+    if (!el) return;
+    el.style.setProperty('--folder-pane-w', `${paneSizes.folderWidth}px`);
+    el.style.setProperty('--list-pane-w', `${paneSizes.listWidth}px`);
+    el.style.setProperty('--list-pane-h', `${paneSizes.listHeightPct}%`);
+    try {
+      window.localStorage.setItem(PANE_SIZES_STORAGE_KEY, JSON.stringify(paneSizes));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [paneSizes]);
+
+  const startPaneResize = (
+    handle: 'folder' | 'listWidth' | 'listHeight',
+    e: React.PointerEvent<HTMLDivElement>
+  ) => {
+    e.preventDefault();
+    const startX = e.clientX;
+    const startY = e.clientY;
+    const initial = { ...paneSizes };
+    const splitRect = splitContainerRef.current?.getBoundingClientRect();
+    setActiveResizeHandle(handle);
+
+    const onPointerMove = (moveEvent: PointerEvent) => {
+      if (handle === 'folder') {
+        const deltaX = moveEvent.clientX - startX;
+        const nextWidth = Math.round(Math.min(380, Math.max(180, initial.folderWidth + deltaX)));
+        setPaneSizes((prev) => (prev.folderWidth === nextWidth ? prev : { ...prev, folderWidth: nextWidth }));
+      } else if (handle === 'listWidth') {
+        const deltaX = moveEvent.clientX - startX;
+        const maxAllowed = splitRect
+          ? Math.min(640, Math.max(280, splitRect.width - 320))
+          : 640;
+        const nextWidth = Math.round(
+          Math.min(maxAllowed, Math.max(260, initial.listWidth + deltaX))
+        );
+        setPaneSizes((prev) => (prev.listWidth === nextWidth ? prev : { ...prev, listWidth: nextWidth }));
+      } else if (handle === 'listHeight' && splitRect && splitRect.height > 0) {
+        const deltaY = moveEvent.clientY - startY;
+        const deltaPct = (deltaY / splitRect.height) * 100;
+        const nextPct = Math.round(
+          Math.min(72, Math.max(22, initial.listHeightPct + deltaPct))
+        );
+        setPaneSizes((prev) =>
+          prev.listHeightPct === nextPct ? prev : { ...prev, listHeightPct: nextPct }
+        );
+      }
+    };
+
+    const onPointerUp = () => {
+      setActiveResizeHandle(null);
+      window.removeEventListener('pointermove', onPointerMove);
+      window.removeEventListener('pointerup', onPointerUp);
+      window.removeEventListener('pointercancel', onPointerUp);
+    };
+
+    window.addEventListener('pointermove', onPointerMove);
+    window.addEventListener('pointerup', onPointerUp);
+    window.addEventListener('pointercancel', onPointerUp);
+  };
   const [checkedIds, setCheckedIds] = useState<string[]>([]);
   const [showBulkMenu, setShowBulkMenu] = useState(false);
   const [showBulkMoveFolders, setShowBulkMoveFolders] = useState(false);
@@ -303,6 +439,15 @@ export function MailView({
   const [replyText, setReplyText] = useState('');
   const [forwardTo, setForwardTo] = useState('');
   const [inlineReadReceipt, setInlineReadReceipt] = useState(false);
+  const [quickReplyText, setQuickReplyText] = useState('');
+  const [quickReplyMode, setQuickReplyMode] = useState<'reply' | 'replyAll'>(
+    mailSettings.defaultReplyMode
+  );
+  const [quickReplyReadReceipt, setQuickReplyReadReceipt] = useState(
+    Boolean(mailSettings.alwaysRequestReadReceipt)
+  );
+  const threadScrollRef = useRef<HTMLDivElement | null>(null);
+  const quickReplyInputRef = useRef<HTMLTextAreaElement | null>(null);
   const [showSettingsModal, setShowSettingsModal] = useState(false);
   const [settingsTab, setSettingsTab] = useState<'rules' | 'smartFolders' | 'signatures'>('rules');
   const [newRuleName, setNewRuleName] = useState('');
@@ -343,14 +488,19 @@ export function MailView({
   const [tplSubject, setTplSubject] = useState(templates[0]?.subject ?? '');
   const [tplBody, setTplBody] = useState(templates[0]?.body ?? '');
 
-  // Smart Folder Builder State
+  // Smart Folder & Automatic Classification Rules Builder State
   const [editingSmartFolderId, setEditingSmartFolderId] = useState<string | null>(null);
   const [sfName, setSfName] = useState('');
   const [sfMatchMode, setSfMatchMode] = useState<'all' | 'any'>('all');
   const [sfIncludeSpamTrash, setSfIncludeSpamTrash] = useState(false);
   const [sfConditions, setSfConditions] = useState<SmartFolderCondition[]>([
-    { id: 'sfc-init-1', field: 'subject', operator: 'contains', value: '' },
+    { id: 'sfc-init-1', field: 'senderDomain', operator: 'equals', value: '' },
   ]);
+  const [sfAutoClassifyEnabled, setSfAutoClassifyEnabled] = useState(true);
+  const [sfAutoLabel, setSfAutoLabel] = useState('');
+  const [sfAutoFlag, setSfAutoFlag] = useState(false);
+  const [sfAutoHighImportance, setSfAutoHighImportance] = useState(false);
+  const [sfAutoPin, setSfAutoPin] = useState(false);
 
   const filteredTemplates = useMemo(() => {
     const q = templateSearch.trim().toLowerCase();
@@ -683,13 +833,22 @@ export function MailView({
     return Boolean(firstSender && firstSender !== activeEmail);
   }, [selectedThread, currentUser]);
 
-  // Sync cached Quick Category suggestions when switching selected threads
+  // Sync cached Quick Category suggestions & reset quick reply state when switching selected threads
   useEffect(() => {
     quickCatAbortRef.current?.abort();
     quickCatAbortRef.current = null;
     setQuickCatLoading(false);
     setQuickCatError(null);
     setRecallPanelMessageId(null);
+    setReplyMode(null);
+    setReplyText('');
+    setForwardTo('');
+    setQuickReplyText('');
+    setQuickReplyMode(mailSettings.defaultReplyMode);
+    setQuickReplyReadReceipt(Boolean(mailSettings.alwaysRequestReadReceipt));
+    if (quickReplyInputRef.current) {
+      quickReplyInputRef.current.style.height = 'auto';
+    }
 
     if (!selectedThreadId) {
       setQuickCatResult(null);
@@ -702,6 +861,54 @@ export function MailView({
       setQuickCatDismissedForId(null);
     }
   }, [selectedThreadId]);
+
+  useEffect(() => {
+    if (!quickReplyText.trim()) {
+      setQuickReplyMode(mailSettings.defaultReplyMode);
+    }
+  }, [mailSettings.defaultReplyMode, quickReplyText]);
+
+  const quickReplyTargets = useMemo(() => {
+    if (!selectedThread) {
+      return {
+        primaryRecipient: null as EmailParticipant | null,
+        ccRecipients: [] as EmailParticipant[],
+        totalCount: 0,
+      };
+    }
+    const lowerMe = (currentUser?.email ?? CURRENT_USER.email).toLowerCase();
+    const lastMsg = selectedThread.messages[selectedThread.messages.length - 1];
+    const lastExternalMsg = [...selectedThread.messages]
+      .reverse()
+      .find((m) => m.from.email.toLowerCase() !== lowerMe);
+
+    const primaryRecipient =
+      lastExternalMsg?.from ??
+      lastMsg?.to.find((p) => p.email.toLowerCase() !== lowerMe) ??
+      lastMsg?.from ??
+      null;
+
+    const seen = new Set<string>([lowerMe]);
+    if (primaryRecipient?.email) {
+      seen.add(primaryRecipient.email.toLowerCase());
+    }
+    const ccRecipients: EmailParticipant[] = [];
+    for (const msg of selectedThread.messages) {
+      for (const p of [msg.from, ...msg.to, ...(msg.cc ?? [])]) {
+        const key = p.email.toLowerCase();
+        if (key && !seen.has(key)) {
+          seen.add(key);
+          ccRecipients.push(p);
+        }
+      }
+    }
+
+    return {
+      primaryRecipient,
+      ccRecipients,
+      totalCount: (primaryRecipient ? 1 : 0) + ccRecipients.length,
+    };
+  }, [selectedThread, currentUser]);
 
   useEffect(() => {
     return () => {
@@ -928,6 +1135,17 @@ export function MailView({
     setCreatingFolder(false);
   };
 
+  const scrollThreadToLatestMessage = () => {
+    requestAnimationFrame(() => {
+      const scroller = threadScrollRef.current;
+      if (!scroller) return;
+      scroller.scrollTo({
+        top: mailSettings.newestMessagesFirst ? 0 : scroller.scrollHeight,
+        behavior: 'smooth',
+      });
+    });
+  };
+
   const handleSendInlineReply = (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedThread || !replyMode || !replyText.trim()) return;
@@ -946,6 +1164,55 @@ export function MailView({
     setForwardTo('');
     setInlineReadReceipt(false);
     setReplyMode(null);
+    scrollThreadToLatestMessage();
+  };
+
+  const handleSendQuickReply = (e?: React.FormEvent) => {
+    e?.preventDefault();
+    const cleaned = quickReplyText.trim();
+    if (!selectedThread || !cleaned) return;
+    onInlineReply(
+      selectedThread.id,
+      cleaned,
+      quickReplyMode,
+      undefined,
+      quickReplyReadReceipt
+    );
+    setQuickReplyText('');
+    if (quickReplyInputRef.current) {
+      quickReplyInputRef.current.style.height = 'auto';
+    }
+    scrollThreadToLatestMessage();
+  };
+
+  const handleFocusQuickReply = (mode: 'reply' | 'replyAll') => {
+    setReplyMode(null);
+    setQuickReplyMode(mode);
+    requestAnimationFrame(() => {
+      quickReplyInputRef.current?.focus();
+    });
+  };
+
+  const handleExpandQuickReplyToCompose = () => {
+    if (!selectedThread) return;
+    const replySubject = /^re:/i.test(selectedThread.subject)
+      ? selectedThread.subject
+      : `Re: ${selectedThread.subject}`;
+    onOpenCompose({
+      to: quickReplyTargets.primaryRecipient?.email ?? '',
+      cc:
+        quickReplyMode === 'replyAll'
+          ? quickReplyTargets.ccRecipients.map((p) => p.email).join(', ')
+          : '',
+      subject: replySubject,
+      body: quickReplyText,
+      replyToThreadId: selectedThread.id,
+      requestReadReceipt: quickReplyReadReceipt,
+    });
+    setQuickReplyText('');
+    if (quickReplyInputRef.current) {
+      quickReplyInputRef.current.style.height = 'auto';
+    }
   };
 
   const handleCreateRuleSubmit = (e: React.FormEvent) => {
@@ -969,8 +1236,13 @@ export function MailView({
     setSfMatchMode('all');
     setSfIncludeSpamTrash(false);
     setSfConditions([
-      { id: `sfc-${Date.now()}`, field: 'subject', operator: 'contains', value: '' },
+      { id: `sfc-${Date.now()}`, field: 'senderDomain', operator: 'equals', value: '' },
     ]);
+    setSfAutoClassifyEnabled(true);
+    setSfAutoLabel('');
+    setSfAutoFlag(false);
+    setSfAutoHighImportance(false);
+    setSfAutoPin(false);
   };
 
   const openSmartFolderCreator = () => {
@@ -985,8 +1257,45 @@ export function MailView({
     setSfMatchMode(sf.matchMode);
     setSfIncludeSpamTrash(Boolean(sf.includeSpamAndTrash));
     setSfConditions(sf.conditions.map((c) => ({ ...c })));
+    setSfAutoClassifyEnabled(Boolean(sf.autoClassify?.enabled));
+    setSfAutoLabel(sf.autoClassify?.applyLabel ?? '');
+    setSfAutoFlag(Boolean(sf.autoClassify?.flagMatched));
+    setSfAutoHighImportance(Boolean(sf.autoClassify?.markHighImportance));
+    setSfAutoPin(Boolean(sf.autoClassify?.pinMatched));
     setSettingsTab('smartFolders');
     setShowSettingsModal(true);
+  };
+
+  const applyClassificationPreset = (preset: 'domain' | 'attachment' | 'bodyKeywords') => {
+    const stamp = Date.now();
+    if (preset === 'domain') {
+      if (!sfName.trim()) setSfName('Partner Domain Mail');
+      setSfMatchMode('all');
+      setSfConditions([
+        { id: `sfc-${stamp}-1`, field: 'senderDomain', operator: 'equals', value: 'acme-corp.com' },
+      ]);
+      setSfAutoClassifyEnabled(true);
+    } else if (preset === 'attachment') {
+      if (!sfName.trim()) setSfName('Attachment Documents');
+      setSfMatchMode('all');
+      setSfConditions([
+        { id: `sfc-${stamp}-1`, field: 'hasAttachment', operator: 'equals', value: 'true' },
+      ]);
+      setSfAutoClassifyEnabled(true);
+    } else {
+      if (!sfName.trim()) setSfName('Audit & Security Keywords');
+      setSfMatchMode('any');
+      setSfConditions([
+        {
+          id: `sfc-${stamp}-1`,
+          field: 'bodyPattern',
+          operator: 'matchesAny',
+          value: 'SOC 2, retention, legal hold, DKIM',
+        },
+      ]);
+      setSfAutoClassifyEnabled(true);
+      setSfAutoFlag(true);
+    }
   };
 
   const handleSmartFolderFieldChange = (condId: string, field: SmartFolderField) => {
@@ -1002,6 +1311,22 @@ export function MailView({
         if (field === 'label') {
           return { ...c, field, operator: 'equals', value: labels[0] ?? 'Executive' };
         }
+        if (field === 'senderDomain') {
+          return {
+            ...c,
+            field,
+            operator: 'equals',
+            value: c.field === 'senderDomain' ? c.value : '',
+          };
+        }
+        if (field === 'bodyPattern') {
+          return {
+            ...c,
+            field,
+            operator: 'matchesAny',
+            value: c.field === 'bodyPattern' || c.field === 'body' ? c.value : '',
+          };
+        }
         const keepValue =
           c.field === 'from' || c.field === 'to' || c.field === 'subject' || c.field === 'body'
             ? c.value
@@ -1014,7 +1339,7 @@ export function MailView({
   const handleAddConditionRow = () => {
     setSfConditions((prev) => [
       ...prev,
-      { id: `sfc-${Date.now()}-${prev.length}`, field: 'from', operator: 'contains', value: '' },
+      { id: `sfc-${Date.now()}-${prev.length}`, field: 'bodyPattern', operator: 'matchesAny', value: '' },
     ]);
   };
 
@@ -1033,9 +1358,23 @@ export function MailView({
         c.value.trim().length > 0
     );
     if (!trimmedName || cleanedConditions.length === 0) {
-      onNotify('Provide a Smart Folder name and at least one filter criterion.');
+      onNotify('Provide a Smart Folder name and at least one classification criterion.');
       return;
     }
+
+    const existingFolder = editingSmartFolderId
+      ? smartFolders.find((sf) => sf.id === editingSmartFolderId)
+      : undefined;
+
+    const autoClassify = {
+      enabled: sfAutoClassifyEnabled,
+      applyLabel: sfAutoLabel.trim() || undefined,
+      flagMatched: sfAutoFlag,
+      markHighImportance: sfAutoHighImportance,
+      pinMatched: sfAutoPin,
+      lastRunAt: existingFolder?.autoClassify?.lastRunAt,
+      classifiedCount: existingFolder?.autoClassify?.classifiedCount,
+    };
 
     if (editingSmartFolderId) {
       onUpdateSmartFolder({
@@ -1044,6 +1383,7 @@ export function MailView({
         matchMode: sfMatchMode,
         conditions: cleanedConditions.map((c) => ({ ...c, value: c.value.trim() })),
         includeSpamAndTrash: sfIncludeSpamTrash,
+        autoClassify,
       });
     } else {
       onAddSmartFolder({
@@ -1051,6 +1391,7 @@ export function MailView({
         matchMode: sfMatchMode,
         conditions: cleanedConditions.map((c) => ({ ...c, value: c.value.trim() })),
         includeSpamAndTrash: sfIncludeSpamTrash,
+        autoClassify,
       });
     }
     resetSmartFolderForm();
@@ -1063,12 +1404,17 @@ export function MailView({
   );
 
   return (
-    <div className="flex flex-1 min-h-0 overflow-hidden bg-white dark:bg-slate-950">
+    <div
+      ref={mailContainerRef}
+      className={`flex flex-1 min-h-0 overflow-hidden bg-white dark:bg-slate-950 ${
+        activeResizeHandle ? 'select-none' : ''
+      }`}
+    >
       {/* Column 1: Mailbox Folders & Labels */}
       <aside
         className={`${
           showFolderSidebar ? 'hidden lg:flex' : 'hidden'
-        } w-60 shrink-0 flex-col border-r border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-900/40`}
+        } lg:w-[var(--folder-pane-w,240px)] shrink-0 flex-col border-r border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-900/40`}
       >
         <div className="p-3 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2">
           <div className="flex items-center gap-1.5 min-w-0">
@@ -1190,26 +1536,40 @@ export function MailView({
             </button>
           </div>
 
-          {/* Smart Folders (Virtual Dynamic Views) */}
+          {/* Smart Folders (Virtual Dynamic Views & Automatic Classification Rules) */}
           <div>
             <div className="flex items-center justify-between px-3 mb-1.5">
               <span className="text-xs font-semibold text-slate-500 dark:text-slate-400">
                 Smart Folders
               </span>
-              <button
-                type="button"
-                onClick={openSmartFolderCreator}
-                className="p-1 rounded text-slate-500 hover:text-slate-900 hover:bg-slate-200/70 dark:text-slate-400 dark:hover:text-slate-100 dark:hover:bg-slate-800 cursor-pointer"
-                title="Create Smart Folder"
-                aria-label="Create Smart Folder"
-              >
-                <Plus className="w-3.5 h-3.5" />
-              </button>
+              <div className="flex items-center gap-0.5">
+                {smartFolders.some((sf) => sf.autoClassify?.enabled) && (
+                  <button
+                    type="button"
+                    onClick={() => onRunSmartFolderClassification()}
+                    className="p-1 rounded text-blue-600 hover:text-blue-800 hover:bg-blue-50 dark:text-blue-400 dark:hover:text-blue-200 dark:hover:bg-blue-950/60 cursor-pointer"
+                    title="Run all Smart Folder automatic classification rules"
+                    aria-label="Run automatic classification rules"
+                  >
+                    <Zap className="w-3.5 h-3.5" />
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={openSmartFolderCreator}
+                  className="p-1 rounded text-slate-500 hover:text-slate-900 hover:bg-slate-200/70 dark:text-slate-400 dark:hover:text-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                  title="Create Smart Folder & Automatic Classification Rule"
+                  aria-label="Create Smart Folder"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                </button>
+              </div>
             </div>
             <div className="space-y-0.5">
               {smartFolders.map((sf) => {
                 const isActive = activeMailMode === 'threads' && activeSmartFolderId === sf.id;
                 const count = smartFolderCounts[sf.id] ?? 0;
+                const isAutoEnabled = Boolean(sf.autoClassify?.enabled);
                 return (
                   <button
                     key={sf.id}
@@ -1219,19 +1579,29 @@ export function MailView({
                       onSelectLabel(null);
                       onSelectSmartFolder(sf.id);
                     }}
-                    title={describeSmartFolder(sf)}
+                    title={`${describeSmartFolder(sf)} · ${describeAutoClassifyActions(sf)}`}
                     className={`w-full flex items-center justify-between gap-2 px-3 py-1.5 rounded-md text-sm transition-colors cursor-pointer ${
                       isActive
                         ? 'bg-blue-50 text-blue-800 font-semibold dark:bg-blue-950/60 dark:text-blue-200'
                         : 'text-slate-700 hover:bg-slate-200/60 dark:text-slate-300 dark:hover:bg-slate-800/70'
                     }`}
                   >
-                    <span className="flex items-center gap-2.5 truncate">
+                    <span className="flex items-center gap-2 truncate min-w-0">
                       <Filter className="w-3.5 h-3.5 shrink-0 text-blue-600 dark:text-blue-400" />
                       <span className="truncate">{sf.name}</span>
                     </span>
-                    <span className="text-xs font-mono tabular-nums text-slate-400 shrink-0">
-                      {count}
+                    <span className="flex items-center gap-1.5 shrink-0">
+                      {isAutoEnabled && (
+                        <span
+                          className="inline-flex items-center gap-0.5 px-1 py-0.5 rounded text-[9px] font-semibold uppercase tracking-wide bg-blue-100/80 text-blue-700 dark:bg-blue-950 dark:text-blue-300"
+                          title={describeAutoClassifyActions(sf)}
+                        >
+                          Auto
+                        </span>
+                      )}
+                      <span className="text-xs font-mono tabular-nums text-slate-400">
+                        {count}
+                      </span>
                     </span>
                   </button>
                 );
@@ -1362,6 +1732,53 @@ export function MailView({
           </div>
         </div>
       </aside>
+
+      {/* Drag Resize Handle: Folder Sidebar <-> Mail List */}
+      {showFolderSidebar && (
+        <div
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="Resize folder sidebar width"
+          aria-valuemin={180}
+          aria-valuemax={380}
+          aria-valuenow={paneSizes.folderWidth}
+          tabIndex={0}
+          onPointerDown={(e) => startPaneResize('folder', e)}
+          onDoubleClick={() =>
+            setPaneSizes((prev) => ({ ...prev, folderWidth: DEFAULT_FOLDER_PANE_WIDTH }))
+          }
+          onKeyDown={(e) => {
+            if (e.key === 'ArrowLeft') {
+              e.preventDefault();
+              setPaneSizes((prev) => ({
+                ...prev,
+                folderWidth: Math.max(180, prev.folderWidth - 16),
+              }));
+            } else if (e.key === 'ArrowRight') {
+              e.preventDefault();
+              setPaneSizes((prev) => ({
+                ...prev,
+                folderWidth: Math.min(380, prev.folderWidth + 16),
+              }));
+            }
+          }}
+          title="Drag to resize folder sidebar · Double-click to reset"
+          className={`hidden lg:flex w-1.5 -ml-[3px] z-20 shrink-0 cursor-col-resize items-center justify-center group transition-colors ${
+            activeResizeHandle === 'folder'
+              ? 'bg-blue-600/25 dark:bg-blue-500/30'
+              : 'hover:bg-blue-600/15 dark:hover:bg-blue-500/20'
+          }`}
+        >
+          <span
+            aria-hidden="true"
+            className={`w-0.5 h-10 rounded-full transition-colors ${
+              activeResizeHandle === 'folder'
+                ? 'bg-blue-600 dark:bg-blue-400'
+                : 'bg-transparent group-hover:bg-blue-500/80 dark:group-hover:bg-blue-400/80'
+            }`}
+          />
+        </div>
+      )}
 
       {/* Columns 2 & 3: Templates Workspace OR Thread List + Reader */}
       {activeMailMode === 'templates' ? (
@@ -1791,6 +2208,7 @@ export function MailView({
         </>
       ) : (
         <div
+          ref={splitContainerRef}
           className={`flex-1 flex min-w-0 min-h-0 overflow-hidden ${
             mailSettings.readingPanePosition === 'bottom' ? 'flex-col' : 'flex-row'
           }`}
@@ -1799,12 +2217,12 @@ export function MailView({
           <section
             className={`${
               mailSettings.readingPanePosition === 'bottom'
-                ? 'flex w-full h-[42%] min-h-[190px] max-h-[55%] shrink-0 border-b border-slate-200 dark:border-slate-800'
+                ? 'flex w-full h-[var(--list-pane-h,42%)] min-h-[160px] max-h-[75%] shrink-0 border-b border-slate-200 dark:border-slate-800'
                 : mailSettings.readingPanePosition === 'off'
                   ? `${selectedThread ? 'hidden' : 'flex'} flex-1 w-full min-w-0`
                   : `${
                       selectedThread ? 'hidden md:flex' : 'flex'
-                    } w-full md:w-[360px] xl:w-[400px] shrink-0 border-r border-slate-200 dark:border-slate-800`
+                    } w-full md:w-[var(--list-pane-w,380px)] shrink-0 border-r border-slate-200 dark:border-slate-800`
             } flex-col bg-white dark:bg-slate-950`}
           >
             {/* Mobile Folder Switcher */}
@@ -2191,22 +2609,46 @@ export function MailView({
           </div>
 
           {activeSmartFolder && (
-            <div className="flex items-start justify-between gap-2 pt-2 border-t border-slate-100 dark:border-slate-800 text-[11px]">
-              <div className="min-w-0">
-                <div className="font-semibold text-blue-700 dark:text-blue-400 truncate">
-                  Smart Folder · {activeSmartFolder.name}
+            <div className="flex flex-wrap items-start justify-between gap-2 pt-2 border-t border-slate-100 dark:border-slate-800 text-[11px]">
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center gap-1.5 font-semibold text-blue-700 dark:text-blue-400">
+                  <span className="truncate">Smart Folder · {activeSmartFolder.name}</span>
+                  {activeSmartFolder.autoClassify?.enabled && (
+                    <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-blue-100/80 dark:bg-blue-950 text-[10px] font-semibold text-blue-800 dark:text-blue-300 shrink-0">
+                      <Zap className="w-2.5 h-2.5" />
+                      Auto-Classify
+                    </span>
+                  )}
                 </div>
                 <div className="font-mono text-slate-500 dark:text-slate-400 truncate mt-0.5">
                   {describeSmartFolder(activeSmartFolder)}
                 </div>
+                <div className="text-[10.5px] text-slate-500 dark:text-slate-400 truncate mt-0.5">
+                  {describeAutoClassifyActions(activeSmartFolder)}
+                  {activeSmartFolder.autoClassify?.lastRunAt
+                    ? ` · Last run ${activeSmartFolder.autoClassify.lastRunAt}`
+                    : ''}
+                </div>
               </div>
-              <button
-                type="button"
-                onClick={() => openSmartFolderEditor(activeSmartFolder)}
-                className="text-blue-700 dark:text-blue-400 hover:underline font-medium whitespace-nowrap shrink-0 cursor-pointer"
-              >
-                Edit Criteria
-              </button>
+              <div className="flex items-center gap-2 shrink-0">
+                {activeSmartFolder.autoClassify?.enabled && (
+                  <button
+                    type="button"
+                    onClick={() => onRunSmartFolderClassification(activeSmartFolder.id)}
+                    className="inline-flex items-center gap-1 px-2 py-1 rounded border border-blue-200 dark:border-blue-800 bg-blue-50/70 dark:bg-blue-950/50 text-blue-700 dark:text-blue-300 hover:bg-blue-100/80 dark:hover:bg-blue-950 font-medium whitespace-nowrap cursor-pointer"
+                  >
+                    <Play className="w-2.5 h-2.5" />
+                    Run Rule
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => openSmartFolderEditor(activeSmartFolder)}
+                  className="text-blue-700 dark:text-blue-400 hover:underline font-medium whitespace-nowrap cursor-pointer"
+                >
+                  Edit Rules
+                </button>
+              </div>
             </div>
           )}
 
@@ -2904,6 +3346,102 @@ export function MailView({
         </div>
       </section>
 
+      {/* Drag Resize Handle: Thread List <-> Reading Pane (Horizontal when Right, Vertical when Bottom) */}
+      {mailSettings.readingPanePosition === 'right' && (
+        <div
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="Resize message list and reading pane width"
+          aria-valuemin={260}
+          aria-valuemax={640}
+          aria-valuenow={paneSizes.listWidth}
+          tabIndex={0}
+          onPointerDown={(e) => startPaneResize('listWidth', e)}
+          onDoubleClick={() =>
+            setPaneSizes((prev) => ({ ...prev, listWidth: DEFAULT_LIST_PANE_WIDTH }))
+          }
+          onKeyDown={(e) => {
+            if (e.key === 'ArrowLeft') {
+              e.preventDefault();
+              setPaneSizes((prev) => ({
+                ...prev,
+                listWidth: Math.max(260, prev.listWidth - 20),
+              }));
+            } else if (e.key === 'ArrowRight') {
+              e.preventDefault();
+              setPaneSizes((prev) => ({
+                ...prev,
+                listWidth: Math.min(640, prev.listWidth + 20),
+              }));
+            }
+          }}
+          title="Drag to resize message list & reading pane · Double-click to reset"
+          className={`hidden md:flex w-1.5 -ml-[3px] z-20 shrink-0 cursor-col-resize items-center justify-center group transition-colors ${
+            activeResizeHandle === 'listWidth'
+              ? 'bg-blue-600/25 dark:bg-blue-500/30'
+              : 'hover:bg-blue-600/15 dark:hover:bg-blue-500/20'
+          }`}
+        >
+          <span
+            aria-hidden="true"
+            className={`w-0.5 h-12 rounded-full transition-colors ${
+              activeResizeHandle === 'listWidth'
+                ? 'bg-blue-600 dark:bg-blue-400'
+                : 'bg-transparent group-hover:bg-blue-500/80 dark:group-hover:bg-blue-400/80'
+            }`}
+          />
+        </div>
+      )}
+
+      {mailSettings.readingPanePosition === 'bottom' && (
+        <div
+          role="separator"
+          aria-orientation="horizontal"
+          aria-label="Resize message list and bottom reading pane height"
+          aria-valuemin={22}
+          aria-valuemax={72}
+          aria-valuenow={paneSizes.listHeightPct}
+          tabIndex={0}
+          onPointerDown={(e) => startPaneResize('listHeight', e)}
+          onDoubleClick={() =>
+            setPaneSizes((prev) => ({
+              ...prev,
+              listHeightPct: DEFAULT_LIST_PANE_HEIGHT_PCT,
+            }))
+          }
+          onKeyDown={(e) => {
+            if (e.key === 'ArrowUp') {
+              e.preventDefault();
+              setPaneSizes((prev) => ({
+                ...prev,
+                listHeightPct: Math.max(22, prev.listHeightPct - 4),
+              }));
+            } else if (e.key === 'ArrowDown') {
+              e.preventDefault();
+              setPaneSizes((prev) => ({
+                ...prev,
+                listHeightPct: Math.min(72, prev.listHeightPct + 4),
+              }));
+            }
+          }}
+          title="Drag vertically to resize message list & reading pane · Double-click to reset"
+          className={`flex h-1.5 -mt-[3px] w-full z-20 shrink-0 cursor-row-resize items-center justify-center group transition-colors ${
+            activeResizeHandle === 'listHeight'
+              ? 'bg-blue-600/25 dark:bg-blue-500/30'
+              : 'hover:bg-blue-600/15 dark:hover:bg-blue-500/20'
+          }`}
+        >
+          <span
+            aria-hidden="true"
+            className={`h-0.5 w-14 rounded-full transition-colors ${
+              activeResizeHandle === 'listHeight'
+                ? 'bg-blue-600 dark:bg-blue-400'
+                : 'bg-transparent group-hover:bg-blue-500/80 dark:group-hover:bg-blue-400/80'
+            }`}
+          />
+        </div>
+      )}
+
       {/* Column 3: Conversation Reading Pane */}
       <main
         className={`${
@@ -2994,7 +3532,53 @@ export function MailView({
                 </button>
               </div>
 
-              <div className="flex items-center gap-2 shrink-0">
+              <div className="flex flex-wrap items-center justify-end gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => {
+                    printEmailThread(selectedThread, {
+                      name: activeMailboxUser.name,
+                      email: activeMailboxUser.email,
+                      department: activeMailboxUser.department,
+                      includeBookmark: mailSettings.includeBookmarkInPrintExport,
+                    });
+                    onNotify(
+                      `Opened print view for "${selectedThread.subject}"${
+                        mailSettings.includeBookmarkInPrintExport
+                          ? ' (with user bookmark)'
+                          : ' (bookmark removed)'
+                      }.`
+                    );
+                  }}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-medium text-slate-700 dark:text-slate-200 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  title="Print this email conversation"
+                >
+                  <Printer className="w-3.5 h-3.5" />
+                  <span className="hidden sm:inline">Print</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const pdfFilename = exportEmailThreadToPdf(selectedThread, {
+                      name: activeMailboxUser.name,
+                      email: activeMailboxUser.email,
+                      department: activeMailboxUser.department,
+                      includeBookmark: mailSettings.includeBookmarkInPrintExport,
+                    });
+                    onNotify(
+                      `Exported conversation as ${pdfFilename}${
+                        mailSettings.includeBookmarkInPrintExport
+                          ? ' (with user bookmark)'
+                          : ' (bookmark removed)'
+                      }.`
+                    );
+                  }}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-medium text-slate-700 dark:text-slate-200 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  title="Export this email conversation as a PDF document"
+                >
+                  <FileDown className="w-3.5 h-3.5" />
+                  <span className="hidden sm:inline">Export PDF</span>
+                </button>
                 {selectedThread.folder !== 'drafts' && selectedThread.folder !== 'scheduled' && (
                   <button
                     type="button"
@@ -3023,7 +3607,10 @@ export function MailView({
             </div>
 
             {/* Thread Content */}
-            <div className="flex-1 overflow-y-auto px-4 sm:px-8 py-6 space-y-6">
+            <div
+              ref={threadScrollRef}
+              className="flex-1 overflow-y-auto px-4 sm:px-8 py-6 space-y-6"
+            >
               {/* Subject Header */}
               <div className="border-b border-slate-200 dark:border-slate-800 pb-4">
                 <div className="flex items-start justify-between gap-4">
@@ -3901,7 +4488,7 @@ export function MailView({
                 <div className="flex flex-wrap items-center gap-2 pt-2">
                   <button
                     type="button"
-                    onClick={() => setReplyMode('reply')}
+                    onClick={() => handleFocusQuickReply('reply')}
                     className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-md border text-xs font-medium transition-colors cursor-pointer ${
                       mailSettings.defaultReplyMode === 'reply'
                         ? 'border-blue-600 bg-blue-50/70 text-blue-800 hover:bg-blue-100/70 dark:border-blue-500 dark:bg-blue-950/50 dark:text-blue-200'
@@ -3913,7 +4500,7 @@ export function MailView({
                   </button>
                   <button
                     type="button"
-                    onClick={() => setReplyMode('replyAll')}
+                    onClick={() => handleFocusQuickReply('replyAll')}
                     className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-md border text-xs font-medium transition-colors cursor-pointer ${
                       mailSettings.defaultReplyMode === 'replyAll'
                         ? 'border-blue-600 bg-blue-50/70 text-blue-800 hover:bg-blue-100/70 dark:border-blue-500 dark:bg-blue-950/50 dark:text-blue-200'
@@ -4026,6 +4613,128 @@ export function MailView({
                 </form>
               )}
             </div>
+
+            {/* Quick Reply Dock directly below thread viewer */}
+            {selectedThread.folder !== 'drafts' && replyMode !== 'forward' && (
+              <form
+                onSubmit={handleSendQuickReply}
+                className="shrink-0 border-t border-slate-200 dark:border-slate-800 bg-slate-50/90 dark:bg-slate-900/80 px-4 sm:px-6 py-3"
+                aria-label="Quick Reply"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <div
+                      className="inline-flex items-center rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 p-0.5 shrink-0"
+                      role="group"
+                      aria-label="Quick reply mode"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => setQuickReplyMode('reply')}
+                        className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-medium transition-colors cursor-pointer ${
+                          quickReplyMode === 'reply'
+                            ? 'bg-blue-700 text-white'
+                            : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
+                        }`}
+                      >
+                        <Reply className="w-3 h-3" />
+                        Reply
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setQuickReplyMode('replyAll')}
+                        className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-medium transition-colors cursor-pointer ${
+                          quickReplyMode === 'replyAll'
+                            ? 'bg-blue-700 text-white'
+                            : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
+                        }`}
+                      >
+                        <ReplyAll className="w-3 h-3" />
+                        Reply All
+                      </button>
+                    </div>
+
+                    <span className="text-xs text-slate-600 dark:text-slate-300 truncate">
+                      Quick Reply to{' '}
+                      <span className="font-medium text-slate-900 dark:text-slate-100">
+                        {quickReplyTargets.primaryRecipient?.name ?? 'recipient'}
+                      </span>
+                      {quickReplyMode === 'replyAll' &&
+                        quickReplyTargets.ccRecipients.length > 0 && (
+                          <span className="text-slate-500 dark:text-slate-400">
+                            {' '}
+                            +{quickReplyTargets.ccRecipients.length}{' '}
+                            {quickReplyTargets.ccRecipients.length === 1 ? 'other' : 'others'}
+                          </span>
+                        )}
+                    </span>
+                  </div>
+
+                  <div className="flex items-center gap-3 shrink-0">
+                    <label className="hidden sm:inline-flex items-center gap-1.5 text-[11px] text-slate-500 dark:text-slate-400 cursor-pointer select-none">
+                      <input
+                        type="checkbox"
+                        checked={quickReplyReadReceipt}
+                        onChange={(e) => setQuickReplyReadReceipt(e.target.checked)}
+                        className="h-3 w-3 rounded border-slate-300 text-blue-700 focus:ring-blue-600 cursor-pointer"
+                      />
+                      <span>Read receipt</span>
+                    </label>
+                    <button
+                      type="button"
+                      onClick={handleExpandQuickReplyToCompose}
+                      className="inline-flex items-center gap-1 text-[11px] font-medium text-slate-600 hover:text-blue-700 dark:text-slate-400 dark:hover:text-blue-400 transition-colors cursor-pointer"
+                      title="Expand into full Compose window"
+                    >
+                      <PenSquare className="w-3 h-3" />
+                      Full Composer
+                    </button>
+                  </div>
+                </div>
+
+                <div className="flex items-end gap-2">
+                  <div className="hidden sm:block shrink-0 pb-1">
+                    <Avatar name={activeMailboxUser.name} size="xs" />
+                  </div>
+                  <div className="flex-1 min-w-0 relative">
+                    <textarea
+                      ref={quickReplyInputRef}
+                      rows={1}
+                      value={quickReplyText}
+                      onChange={(e) => {
+                        setQuickReplyText(e.target.value);
+                        e.target.style.height = 'auto';
+                        e.target.style.height = `${Math.min(e.target.scrollHeight, 120)}px`;
+                      }}
+                      onKeyDown={(e) => {
+                        if (
+                          e.key === 'Enter' &&
+                          !e.shiftKey &&
+                          !e.nativeEvent.isComposing
+                        ) {
+                          e.preventDefault();
+                          handleSendQuickReply();
+                        }
+                      }}
+                      placeholder={`Quick reply to ${
+                        quickReplyTargets.primaryRecipient?.name ?? 'sender'
+                      }... (Enter to send, Shift+Enter for new line)`}
+                      aria-label="Quick reply message"
+                      className="w-full px-3 py-2 text-sm leading-5 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:border-blue-600 focus:ring-1 focus:ring-blue-600/30 resize-none max-h-[120px] overflow-y-auto"
+                    />
+                  </div>
+                  <button
+                    type="submit"
+                    disabled={!quickReplyText.trim()}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-md bg-blue-700 hover:bg-blue-800 disabled:bg-slate-300 dark:disabled:bg-slate-800 disabled:text-slate-500 dark:disabled:text-slate-500 text-white text-xs font-semibold transition-colors shrink-0 cursor-pointer disabled:cursor-not-allowed"
+                    title="Send quick reply (Enter)"
+                  >
+                    <Send className="w-3.5 h-3.5" />
+                    Send
+                  </button>
+                </div>
+              </form>
+            )}
           </>
         )}
       </main>
@@ -4189,13 +4898,35 @@ export function MailView({
 
               {settingsTab === 'smartFolders' && (
                 <>
+                  <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-100 dark:border-slate-800">
+                    <div>
+                      <h3 className="text-xs font-semibold text-slate-800 dark:text-slate-200">
+                        Automatic Classification Rules &amp; Smart Folders
+                      </h3>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                        Classify inbox threads by sender domain, attachment presence, or keyword patterns in the email body.
+                      </p>
+                    </div>
+                    {smartFolders.some((sf) => sf.autoClassify?.enabled) && (
+                      <button
+                        type="button"
+                        onClick={() => onRunSmartFolderClassification()}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded bg-blue-700 hover:bg-blue-800 text-white text-xs font-semibold whitespace-nowrap cursor-pointer"
+                      >
+                        <Play className="w-3 h-3" />
+                        Run All Rules
+                      </button>
+                    )}
+                  </div>
+
                   <div className="divide-y divide-slate-100 dark:divide-slate-800">
                     {smartFolders.map((sf) => {
                       const matchesCount = smartFolderCounts[sf.id] ?? 0;
+                      const autoEnabled = Boolean(sf.autoClassify?.enabled);
                       return (
                         <div key={sf.id} className="py-3 flex items-start justify-between gap-4">
                           <div className="min-w-0">
-                            <div className="flex items-center gap-2 text-sm font-medium text-slate-900 dark:text-slate-100">
+                            <div className="flex flex-wrap items-center gap-2 text-sm font-medium text-slate-900 dark:text-slate-100">
                               <Filter className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400 shrink-0" />
                               <span className="truncate">{sf.name}</span>
                               <span className="text-xs font-mono tabular-nums text-slate-500 dark:text-slate-400">
@@ -4205,8 +4936,39 @@ export function MailView({
                             <div className="text-xs text-slate-500 dark:text-slate-400 mt-1 font-mono">
                               {describeSmartFolder(sf)}
                             </div>
+                            <div className="text-[11px] text-blue-700 dark:text-blue-400 mt-1 flex flex-wrap items-center gap-1.5">
+                              <Zap className="w-3 h-3 shrink-0" />
+                              <span>{describeAutoClassifyActions(sf)}</span>
+                              {sf.autoClassify?.lastRunAt && (
+                                <span className="text-slate-400 dark:text-slate-500 font-mono">
+                                  · Last run {sf.autoClassify.lastRunAt}
+                                </span>
+                              )}
+                            </div>
                           </div>
-                          <div className="flex items-center gap-2 shrink-0">
+                          <div className="flex flex-wrap items-center justify-end gap-1.5 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => onToggleSmartFolderAutoClassify(sf.id)}
+                              className={`px-2.5 py-1 rounded text-[11px] font-medium border transition-colors whitespace-nowrap cursor-pointer ${
+                                autoEnabled
+                                  ? 'border-emerald-200 bg-emerald-50 text-emerald-800 dark:border-emerald-900 dark:bg-emerald-950/50 dark:text-emerald-300'
+                                  : 'border-slate-200 bg-slate-50 text-slate-600 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-400'
+                              }`}
+                            >
+                              {autoEnabled ? 'Auto Active' : 'Manual'}
+                            </button>
+                            {autoEnabled && (
+                              <button
+                                type="button"
+                                onClick={() => onRunSmartFolderClassification(sf.id)}
+                                className="inline-flex items-center gap-1 px-2 py-1 rounded border border-blue-200 dark:border-blue-800 bg-blue-50/70 dark:bg-blue-950/40 text-[11px] font-medium text-blue-700 dark:text-blue-300 hover:bg-blue-100/80 cursor-pointer"
+                                title={`Run automatic classification for ${sf.name}`}
+                              >
+                                <Play className="w-2.5 h-2.5" />
+                                Run
+                              </button>
+                            )}
                             <button
                               type="button"
                               onClick={() => openSmartFolderEditor(sf)}
@@ -4232,7 +4994,7 @@ export function MailView({
                     })}
                     {smartFolders.length === 0 && (
                       <div className="py-4 text-xs text-slate-500 dark:text-slate-400">
-                        No Smart Folders configured yet. Define dynamic filter criteria below.
+                        No Smart Folders configured yet. Define automatic classification rules below.
                       </div>
                     )}
                   </div>
@@ -4241,14 +5003,47 @@ export function MailView({
                     onSubmit={handleSaveSmartFolder}
                     className="pt-4 border-t border-slate-200 dark:border-slate-800 space-y-3"
                   >
-                    <div className="flex items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
                       <h3 className="text-xs font-semibold text-slate-700 dark:text-slate-300">
-                        {editingSmartFolderId ? 'Edit Smart Folder Criteria' : 'Create Virtual Smart Folder'}
+                        {editingSmartFolderId
+                          ? 'Edit Smart Folder & Automatic Classification Rule'
+                          : 'Create Smart Folder with Automatic Classification'}
                       </h3>
                       <span className="text-xs font-mono tabular-nums text-blue-700 dark:text-blue-400">
                         Matches {previewSmartFolderMatches}{' '}
                         {previewSmartFolderMatches === 1 ? 'conversation' : 'conversations'}
                       </span>
+                    </div>
+
+                    {/* Quick Rule Presets */}
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="text-[11px] text-slate-500 dark:text-slate-400 mr-1">
+                        Quick templates:
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => applyClassificationPreset('domain')}
+                        className="inline-flex items-center gap-1 px-2 py-1 rounded border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/70 hover:border-blue-500 text-[11px] font-medium text-slate-700 dark:text-slate-200 cursor-pointer"
+                      >
+                        <Globe className="w-3 h-3 text-blue-600 dark:text-blue-400" />
+                        Sender Domain
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => applyClassificationPreset('attachment')}
+                        className="inline-flex items-center gap-1 px-2 py-1 rounded border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/70 hover:border-blue-500 text-[11px] font-medium text-slate-700 dark:text-slate-200 cursor-pointer"
+                      >
+                        <Paperclip className="w-3 h-3 text-blue-600 dark:text-blue-400" />
+                        Attachment Presence
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => applyClassificationPreset('bodyKeywords')}
+                        className="inline-flex items-center gap-1 px-2 py-1 rounded border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/70 hover:border-blue-500 text-[11px] font-medium text-slate-700 dark:text-slate-200 cursor-pointer"
+                      >
+                        <Search className="w-3 h-3 text-blue-600 dark:text-blue-400" />
+                        Body Keyword Patterns
+                      </button>
                     </div>
 
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -4257,7 +5052,7 @@ export function MailView({
                         required
                         value={sfName}
                         onChange={(e) => setSfName(e.target.value)}
-                        placeholder="Smart folder name (e.g. Q4 Audit Attachments)"
+                        placeholder="Smart folder name (e.g. Vendor Invoices & Attachments)"
                         className="px-3 py-2 text-xs rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
                       />
                       <div className="flex items-center gap-2 text-xs text-slate-600 dark:text-slate-300">
@@ -4295,6 +5090,15 @@ export function MailView({
                           cond.field === 'hasAttachment' ||
                           cond.field === 'isUnread' ||
                           cond.field === 'authStatus';
+                        const isBodyPattern = cond.field === 'bodyPattern';
+                        const isSenderDomain = cond.field === 'senderDomain';
+
+                        const inputPlaceholder = isSenderDomain
+                          ? 'Domain(s) e.g. acme-corp.com, vendor.io'
+                          : isBodyPattern
+                            ? 'Comma-separated keywords or regex (e.g. invoice, SOC 2, PO#)'
+                            : 'Match value (e.g. @acme-corp.com, SOC2)';
+
                         return (
                           <div key={cond.id} className="flex flex-wrap sm:flex-nowrap items-center gap-2">
                             <select
@@ -4307,12 +5111,14 @@ export function MailView({
                               }
                               className="px-2.5 py-1.5 text-xs rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
                             >
-                              <option value="from">Sender</option>
+                              <option value="senderDomain">Sender Domain</option>
+                              <option value="hasAttachment">Attachment Presence</option>
+                              <option value="bodyPattern">Body Keyword Pattern</option>
+                              <option value="from">Sender Name / Email</option>
                               <option value="to">Recipient</option>
                               <option value="subject">Subject</option>
                               <option value="body">Body Content</option>
                               <option value="label">Label</option>
-                              <option value="hasAttachment">Attachment</option>
                               <option value="isUnread">Read State</option>
                               <option value="authStatus">SPF/DKIM/DMARC</option>
                             </select>
@@ -4334,9 +5140,27 @@ export function MailView({
                                 }
                                 className="px-2.5 py-1.5 text-xs rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
                               >
-                                <option value="contains">contains</option>
-                                <option value="notContains">excludes</option>
-                                <option value="equals">equals</option>
+                                {isBodyPattern ? (
+                                  <>
+                                    <option value="matchesAny">matches any keyword</option>
+                                    <option value="matchesAll">matches all keywords</option>
+                                    <option value="matchesRegex">matches regex</option>
+                                    <option value="notContains">excludes keywords</option>
+                                  </>
+                                ) : isSenderDomain ? (
+                                  <>
+                                    <option value="equals">is domain</option>
+                                    <option value="matchesAny">matches any domain</option>
+                                    <option value="contains">domain contains</option>
+                                    <option value="notContains">excludes domain</option>
+                                  </>
+                                ) : (
+                                  <>
+                                    <option value="contains">contains</option>
+                                    <option value="notContains">excludes</option>
+                                    <option value="equals">equals</option>
+                                  </>
+                                )}
                               </select>
                             )}
 
@@ -4414,7 +5238,7 @@ export function MailView({
                                     )
                                   )
                                 }
-                                placeholder="Match value (e.g. @acme-corp.com, SOC2)"
+                                placeholder={inputPlaceholder}
                                 className="flex-1 min-w-0 px-2.5 py-1.5 text-xs rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
                               />
                             )}
@@ -4431,6 +5255,72 @@ export function MailView({
                           </div>
                         );
                       })}
+                    </div>
+
+                    {/* Automatic Classification Actions Box */}
+                    <div className="p-3 rounded-md border border-blue-200/80 dark:border-blue-900/60 bg-blue-50/40 dark:bg-blue-950/20 space-y-2.5">
+                      <label className="inline-flex items-center gap-2 text-xs font-semibold text-slate-800 dark:text-slate-200 cursor-pointer select-none">
+                        <input
+                          type="checkbox"
+                          checked={sfAutoClassifyEnabled}
+                          onChange={(e) => setSfAutoClassifyEnabled(e.target.checked)}
+                          className="rounded border-slate-300 text-blue-700 focus:ring-blue-600 cursor-pointer"
+                        />
+                        <Zap className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
+                        <span>Enable Automatic Classification for matching emails</span>
+                      </label>
+
+                      {sfAutoClassifyEnabled && (
+                        <div className="pl-5 space-y-2">
+                          <div className="flex flex-wrap items-center gap-2 text-xs">
+                            <span className="text-slate-600 dark:text-slate-300 whitespace-nowrap">
+                              Auto-apply label:
+                            </span>
+                            <input
+                              type="text"
+                              list="sf-auto-label-options"
+                              value={sfAutoLabel}
+                              onChange={(e) => setSfAutoLabel(e.target.value)}
+                              placeholder="Optional label (e.g. Compliance, Vendors)"
+                              className="flex-1 min-w-[180px] px-2.5 py-1 text-xs rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
+                            />
+                            <datalist id="sf-auto-label-options">
+                              {labels.map((lbl) => (
+                                <option key={lbl} value={lbl} />
+                              ))}
+                            </datalist>
+                          </div>
+                          <div className="flex flex-wrap items-center gap-4 text-[11px] text-slate-600 dark:text-slate-300">
+                            <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                              <input
+                                type="checkbox"
+                                checked={sfAutoFlag}
+                                onChange={(e) => setSfAutoFlag(e.target.checked)}
+                                className="rounded border-slate-300 dark:border-slate-700"
+                              />
+                              Flag matched threads
+                            </label>
+                            <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                              <input
+                                type="checkbox"
+                                checked={sfAutoHighImportance}
+                                onChange={(e) => setSfAutoHighImportance(e.target.checked)}
+                                className="rounded border-slate-300 dark:border-slate-700"
+                              />
+                              Mark High Importance
+                            </label>
+                            <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                              <input
+                                type="checkbox"
+                                checked={sfAutoPin}
+                                onChange={(e) => setSfAutoPin(e.target.checked)}
+                                className="rounded border-slate-300 dark:border-slate-700"
+                              />
+                              Pin to top
+                            </label>
+                          </div>
+                        </div>
+                      )}
                     </div>
 
                     <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
@@ -4469,7 +5359,7 @@ export function MailView({
                           className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded bg-blue-700 hover:bg-blue-800 text-white text-xs font-semibold cursor-pointer"
                         >
                           <Plus className="w-3.5 h-3.5" />
-                          {editingSmartFolderId ? 'Update Smart Folder' : 'Save Smart Folder'}
+                          {editingSmartFolderId ? 'Update & Classify' : 'Save & Classify'}
                         </button>
                       </div>
                     </div>

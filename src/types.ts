@@ -105,6 +105,7 @@ export interface UserMailSettings {
   readReceiptResponsePolicy: ReadReceiptResponsePolicy;
   blockExternalImages: boolean;
   emptyTrashOnSignOut: boolean;
+  includeBookmarkInPrintExport: boolean;
   quickActions: QuickActionsSettings;
   // Automatic Replies (Out of Office)
   autoReply: AutoReplySettings;
@@ -329,16 +330,24 @@ export interface MailboxExportJob {
 }
 
 export type SmartFolderField =
+  | 'senderDomain'
+  | 'hasAttachment'
+  | 'bodyPattern'
   | 'from'
   | 'to'
   | 'subject'
   | 'body'
   | 'label'
-  | 'hasAttachment'
   | 'isUnread'
   | 'authStatus';
 
-export type SmartFolderOperator = 'contains' | 'notContains' | 'equals';
+export type SmartFolderOperator =
+  | 'contains'
+  | 'notContains'
+  | 'equals'
+  | 'matchesAny'
+  | 'matchesAll'
+  | 'matchesRegex';
 
 export interface SmartFolderCondition {
   id: string;
@@ -347,12 +356,23 @@ export interface SmartFolderCondition {
   value: string;
 }
 
+export interface SmartFolderAutoClassifyConfig {
+  enabled: boolean;
+  applyLabel?: string;
+  markHighImportance?: boolean;
+  flagMatched?: boolean;
+  pinMatched?: boolean;
+  lastRunAt?: string;
+  classifiedCount?: number;
+}
+
 export interface SmartFolder {
   id: string;
   name: string;
   matchMode: 'all' | 'any';
   conditions: SmartFolderCondition[];
   includeSpamAndTrash?: boolean;
+  autoClassify?: SmartFolderAutoClassifyConfig;
 }
 
 export interface EmailSignature {
@@ -473,7 +493,8 @@ export interface SubTaskItem {
   id: string;
   title: string;
   completed: boolean;
-  dueDate?: string;
+  startDate?: string; // YYYY-MM-DD
+  dueDate?: string; // YYYY-MM-DD
   assignee?: string;
 }
 
@@ -487,7 +508,8 @@ export interface TaskItem {
   id: string;
   title: string;
   notes: string;
-  dueDate: string;
+  startDate?: string; // YYYY-MM-DD
+  dueDate: string; // YYYY-MM-DD
   priority: 'high' | 'normal' | 'low';
   completed: boolean;
   linkedThreadId?: string;
@@ -824,6 +846,7 @@ export interface DirectoryAccountPreview {
 export interface AuthStatusResponse {
   requiresInitialSetup: boolean;
   envPasscodeConfigured: boolean;
+  defaultPasswordConfigured?: boolean;
   directoryAccounts: DirectoryAccountPreview[];
 }
 

@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import {
   Bell,
+  Bookmark,
   CalendarOff,
   Check,
   Forward,
@@ -65,6 +66,7 @@ export const DEFAULT_USER_MAIL_SETTINGS: UserMailSettings = {
   readReceiptResponsePolicy: 'ask',
   blockExternalImages: true,
   emptyTrashOnSignOut: false,
+  includeBookmarkInPrintExport: true,
   quickActions: {
     archive: true,
     delete: true,
@@ -185,7 +187,7 @@ const OUTLOOK_CATEGORIES: Array<{
   {
     id: 'handling',
     label: 'Message Handling',
-    description: 'Read status, receipts, images & quick actions',
+    description: 'Read status, receipts, print/PDF bookmarks & actions',
     icon: SlidersHorizontal,
   },
   {
@@ -1118,6 +1120,46 @@ export function MailSettingsPanel({
                   className="h-4 w-4 rounded border-slate-300 text-blue-700 focus:ring-blue-600 cursor-pointer"
                 />
               </label>
+
+              <div className="flex flex-wrap items-center justify-between gap-4 px-4 py-3">
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-900 dark:text-slate-100">
+                    <Bookmark className="w-3.5 h-3.5 text-blue-700 dark:text-blue-400 shrink-0" />
+                    <span>User name bookmark in PDF export &amp; printout</span>
+                  </div>
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                    Add or remove the user name bookmark banner, page watermark, and PDF outline bookmarks when printing or exporting conversations. Date/Time and Machine UserID footer remain intact.
+                  </div>
+                </div>
+                <div
+                  className="inline-flex items-center p-0.5 rounded-md border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-900 shrink-0"
+                  role="group"
+                  aria-label="User name bookmark in PDF export and printout"
+                >
+                  <button
+                    type="button"
+                    onClick={() => onUpdateSettings({ includeBookmarkInPrintExport: true })}
+                    className={`px-2.5 py-1 rounded text-xs font-medium transition-colors cursor-pointer ${
+                      settings.includeBookmarkInPrintExport
+                        ? 'bg-blue-700 text-white shadow-xs'
+                        : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                    }`}
+                  >
+                    Add Bookmark
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onUpdateSettings({ includeBookmarkInPrintExport: false })}
+                    className={`px-2.5 py-1 rounded text-xs font-medium transition-colors cursor-pointer ${
+                      !settings.includeBookmarkInPrintExport
+                        ? 'bg-slate-800 dark:bg-slate-700 text-white shadow-xs'
+                        : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                    }`}
+                  >
+                    Remove Bookmark
+                  </button>
+                </div>
+              </div>
             </div>
 
             <div className="space-y-2.5">

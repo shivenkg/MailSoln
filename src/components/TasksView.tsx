@@ -4,6 +4,7 @@ import {
   Bell,
   BellOff,
   BellRing,
+  CalendarRange,
   Check,
   CheckCircle2,
   ChevronDown,
@@ -12,6 +13,7 @@ import {
   CornerDownRight,
   Filter,
   GripVertical,
+  List,
   ListChecks,
   Plus,
   Tag,
@@ -20,6 +22,7 @@ import {
 } from 'lucide-react';
 import { TaskItem } from '../types';
 import { CURRENT_USER, INITIAL_TASK_CATEGORIES } from '../data/seedData';
+import { TaskGanttTimeline } from './TaskGanttTimeline';
 
 interface TasksViewProps {
   tasks: TaskItem[];
@@ -35,10 +38,17 @@ interface TasksViewProps {
   onAddCategory: (category: string) => void;
   onAddSubTask: (
     taskId: string,
-    subTask: { title: string; dueDate?: string; assignee?: string }
+    subTask: { title: string; startDate?: string; dueDate?: string; assignee?: string }
   ) => void;
   onToggleSubTask: (taskId: string, subTaskId: string) => void;
   onDeleteSubTask: (taskId: string, subTaskId: string) => void;
+  onUpdateTaskDates: (taskId: string, startDate: string, dueDate: string) => void;
+  onUpdateSubTaskDates: (
+    taskId: string,
+    subTaskId: string,
+    startDate: string,
+    dueDate: string
+  ) => void;
   onOpenLinkedThread: (threadId: string) => void;
 }
 
@@ -162,13 +172,17 @@ export function TasksView({
   onAddSubTask,
   onToggleSubTask,
   onDeleteSubTask,
+  onUpdateTaskDates,
+  onUpdateSubTaskDates,
   onOpenLinkedThread,
 }: TasksViewProps) {
+  const [viewMode, setViewMode] = useState<'list' | 'timeline'>('list');
   const [filter, setFilter] = useState<TaskFilter>('open');
   const [selectedCategory, setSelectedCategory] = useState<string>('all');
   const [title, setTitle] = useState('');
   const [notes, setNotes] = useState('');
-  const [dueDate, setDueDate] = useState('2026-11-30');
+  const [startDate, setStartDate] = useState('2026-11-28');
+  const [dueDate, setDueDate] = useState('2026-12-01');
   const [priority, setPriority] = useState<'high' | 'normal' | 'low'>('normal');
   const [newTaskCategories, setNewTaskCategories] = useState<string[]>(['Work']);
   const [composerCustomLabel, setComposerCustomLabel] = useState('');
@@ -179,6 +193,7 @@ export function TasksView({
   // Track which parent task currently has its inline sub-task composer open
   const [addingSubTaskForId, setAddingSubTaskForId] = useState<string | null>(null);
   const [subTaskTitle, setSubTaskTitle] = useState('');
+  const [subTaskStartDate, setSubTaskStartDate] = useState('');
   const [subTaskDueDate, setSubTaskDueDate] = useState('');
 
   // Track which task currently has its inline Remind Me panel open
@@ -339,10 +354,14 @@ export function TasksView({
         };
       }
     }
+    const resolvedStart = startDate.trim() || dueDate;
+    const resolvedDue =
+      dueDate && resolvedStart && dueDate < resolvedStart ? resolvedStart : dueDate;
     onAddTask({
       title: title.trim(),
       notes: notes.trim(),
-      dueDate,
+      startDate: resolvedStart,
+      dueDate: resolvedDue,
       priority,
       completed: false,
       assignee: currentUserName,
@@ -363,9 +382,24 @@ export function TasksView({
     }));
   };
 
+  const handleSetAllCollapsed = (collapsed: boolean) => {
+    if (!collapsed) {
+      setCollapsedTaskIds({});
+      return;
+    }
+    const next: Record<string, boolean> = {};
+    for (const t of tasks) {
+      if ((t.subTasks?.length ?? 0) > 0) {
+        next[t.id] = true;
+      }
+    }
+    setCollapsedTaskIds(next);
+  };
+
   const openSubTaskComposer = (task: TaskItem) => {
     setAddingSubTaskForId(task.id);
     setSubTaskTitle('');
+    setSubTaskStartDate(task.startDate || task.dueDate || '');
     setSubTaskDueDate(task.dueDate || '');
     setCollapsedTaskIds((prev) => {
       if (!prev[task.id]) return prev;
@@ -378,6 +412,7 @@ export function TasksView({
   const closeSubTaskComposer = () => {
     setAddingSubTaskForId(null);
     setSubTaskTitle('');
+    setSubTaskStartDate('');
     setSubTaskDueDate('');
   };
 
@@ -385,9 +420,15 @@ export function TasksView({
     e.preventDefault();
     const cleanedTitle = subTaskTitle.trim();
     if (!cleanedTitle) return;
+    const cleanedStart = subTaskStartDate.trim() || undefined;
+    let cleanedDue = subTaskDueDate.trim() || undefined;
+    if (cleanedStart && cleanedDue && cleanedDue < cleanedStart) {
+      cleanedDue = cleanedStart;
+    }
     onAddSubTask(taskId, {
       title: cleanedTitle,
-      dueDate: subTaskDueDate.trim() || undefined,
+      startDate: cleanedStart,
+      dueDate: cleanedDue,
       assignee: currentUserName,
     });
     setSubTaskTitle('');
@@ -506,8 +547,12 @@ export function TasksView({
 
   return (
     <div className="flex-1 overflow-y-auto bg-white dark:bg-slate-950">
-      <div className="max-w-5xl mx-auto px-6 py-8 space-y-6">
-        {/* Header, Category Filter Dropdown & Status Tabs */}
+      <div
+        className={`${
+          viewMode === 'timeline' ? 'max-w-7xl' : 'max-w-5xl'
+        } mx-auto px-6 py-8 space-y-6 transition-all`}
+      >
+        {/* Header, View Switcher, Category Filter Dropdown & Status Tabs */}
         <div className="flex flex-wrap items-end justify-between gap-4 pb-4 border-b border-slate-200 dark:border-slate-800">
           <div>
             <h1 className="text-xl font-semibold text-slate-950 dark:text-white">
@@ -519,11 +564,43 @@ export function TasksView({
               {scheduledReminderCount > 0
                 ? ` · ${scheduledReminderCount} reminder${scheduledReminderCount === 1 ? '' : 's'} active`
                 : ''}{' '}
-              · Drag tasks to prioritize · Synchronized with CalDAV VTODO
+              · {viewMode === 'timeline' ? 'Gantt timeline scheduling' : 'Drag tasks to prioritize'} · Synchronized with CalDAV VTODO
             </p>
           </div>
 
           <div className="flex flex-wrap items-center gap-2.5">
+            {/* List / Timeline (Gantt) View Mode Switcher */}
+            <div
+              className="flex items-center p-0.5 bg-slate-100 dark:bg-slate-900 rounded-md border border-slate-200/70 dark:border-slate-800"
+              role="group"
+              aria-label="Tasks view mode"
+            >
+              <button
+                type="button"
+                onClick={() => setViewMode('list')}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded transition-colors whitespace-nowrap cursor-pointer ${
+                  viewMode === 'list'
+                    ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 shadow-xs'
+                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                }`}
+              >
+                <List className="w-3.5 h-3.5" />
+                List
+              </button>
+              <button
+                type="button"
+                onClick={() => setViewMode('timeline')}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded transition-colors whitespace-nowrap cursor-pointer ${
+                  viewMode === 'timeline'
+                    ? 'bg-white dark:bg-slate-800 text-blue-700 dark:text-blue-300 shadow-xs'
+                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                }`}
+              >
+                <CalendarRange className="w-3.5 h-3.5" />
+                Timeline (Gantt)
+              </button>
+            </div>
+
             {/* Category Filter Dropdown */}
             <div className="flex items-center gap-1.5">
               <label
@@ -586,7 +663,7 @@ export function TasksView({
           onSubmit={handleCreate}
           className="p-4 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-900/40 space-y-3"
         >
-          <div className="grid grid-cols-1 md:grid-cols-[1fr_140px_130px_auto] gap-2.5">
+          <div className="grid grid-cols-1 lg:grid-cols-[1fr_132px_132px_126px_auto] gap-2.5">
             <input
               type="text"
               required
@@ -597,8 +674,24 @@ export function TasksView({
             />
             <input
               type="date"
+              value={startDate}
+              onChange={(e) => {
+                const nextStart = e.target.value;
+                setStartDate(nextStart);
+                if (dueDate && nextStart && dueDate < nextStart) {
+                  setDueDate(nextStart);
+                }
+              }}
+              title="Task start date"
+              aria-label="Task start date"
+              className="px-2.5 py-2 text-xs font-mono rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
+            />
+            <input
+              type="date"
               value={dueDate}
               onChange={(e) => setDueDate(e.target.value)}
+              title="Task due date"
+              aria-label="Task due date"
               className="px-2.5 py-2 text-xs font-mono rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
             />
             <select
@@ -707,7 +800,20 @@ export function TasksView({
           </div>
         </form>
 
-        {/* Task List with Sub-Task Progress Bars, Custom Labels, Drag Reordering & Reminders */}
+        {/* Timeline (Gantt) Mode or Classic Task List */}
+        {viewMode === 'timeline' ? (
+          <TaskGanttTimeline
+            tasks={filteredTasks}
+            collapsedTaskIds={collapsedTaskIds}
+            onToggleExpandTask={toggleExpandTask}
+            onSetAllCollapsed={handleSetAllCollapsed}
+            onToggleTask={onToggleTask}
+            onToggleSubTask={onToggleSubTask}
+            onUpdateTaskDates={onUpdateTaskDates}
+            onUpdateSubTaskDates={onUpdateSubTaskDates}
+            onOpenLinkedThread={onOpenLinkedThread}
+          />
+        ) : (
         <div className="divide-y divide-slate-200 dark:divide-slate-800 border border-slate-200 dark:border-slate-800 rounded-lg overflow-hidden">
           {filteredTasks.length === 0 ? (
             <div className="p-10 text-center space-y-2.5">
@@ -889,7 +995,9 @@ export function TasksView({
 
                         {/* Metadata Row */}
                         <div className="flex flex-wrap items-center gap-2 mt-2 text-xs text-slate-500 dark:text-slate-400">
-                          <span className="font-mono tabular-nums">Due {task.dueDate}</span>
+                          <span className="font-mono tabular-nums">
+                            {task.startDate ? `${task.startDate} → ${task.dueDate}` : `Due ${task.dueDate}`}
+                          </span>
                           <span aria-hidden="true">·</span>
                           <span
                             className={
@@ -1323,14 +1431,18 @@ export function TasksView({
                                   >
                                     {subTask.title}
                                   </div>
-                                  {(subTask.dueDate || subTask.assignee) && (
+                                  {(subTask.startDate || subTask.dueDate || subTask.assignee) && (
                                     <div className="flex flex-wrap items-center gap-1.5 mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
-                                      {subTask.dueDate && (
+                                      {(subTask.startDate || subTask.dueDate) && (
                                         <span className="font-mono tabular-nums">
-                                          Due {subTask.dueDate}
+                                          {subTask.startDate && subTask.dueDate
+                                            ? `${subTask.startDate} → ${subTask.dueDate}`
+                                            : subTask.dueDate
+                                              ? `Due ${subTask.dueDate}`
+                                              : `Start ${subTask.startDate}`}
                                         </span>
                                       )}
-                                      {subTask.dueDate && subTask.assignee && (
+                                      {(subTask.startDate || subTask.dueDate) && subTask.assignee && (
                                         <span aria-hidden="true">·</span>
                                       )}
                                       {subTask.assignee && <span>{subTask.assignee}</span>}
@@ -1392,11 +1504,20 @@ export function TasksView({
                               className="flex-1 min-w-0 px-2.5 py-1.5 text-xs rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 focus:outline-none focus:border-blue-600"
                             />
                           </div>
-                          <div className="flex items-center gap-1.5 shrink-0">
+                          <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                            <input
+                              type="date"
+                              value={subTaskStartDate}
+                              onChange={(e) => setSubTaskStartDate(e.target.value)}
+                              title="Sub-task start date"
+                              aria-label="Sub-task start date"
+                              className="px-2 py-1.5 text-[11px] font-mono rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
+                            />
                             <input
                               type="date"
                               value={subTaskDueDate}
                               onChange={(e) => setSubTaskDueDate(e.target.value)}
+                              title="Sub-task due date"
                               aria-label="Sub-task due date"
                               className="px-2 py-1.5 text-[11px] font-mono rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
                             />
@@ -1424,6 +1545,7 @@ export function TasksView({
             })
           )}
         </div>
+        )}
       </div>
     </div>
   );

@@ -512,10 +512,11 @@ export function MailboxAuthScreen({
 
                 {mode === 'login' && !requiresInitialSetup && !authStatus?.envPasscodeConfigured && (
                   <div className="p-3 rounded-md border border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-950/50 text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed">
-                    Select any <span className="font-semibold text-slate-900 dark:text-slate-100">Super Admin</span>,{' '}
+                    <span className="font-semibold text-slate-900 dark:text-slate-100">Super Admin</span> accounts use a dedicated server-side password override independent of workspace password policies;{' '}
                     <span className="font-semibold text-slate-900 dark:text-slate-100">Tenant Admin</span>,{' '}
-                    <span className="font-semibold text-slate-900 dark:text-slate-100">Security Auditor</span>, or{' '}
-                    <span className="font-semibold text-slate-900 dark:text-slate-100">Member</span> mailbox and sign in with your configured workspace demo password. Set{' '}
+                    <span className="font-semibold text-slate-900 dark:text-slate-100">Security Auditor</span>, and{' '}
+                    <span className="font-semibold text-slate-900 dark:text-slate-100">Member</span> mailboxes use the workspace default password (salted scrypt per user). Set{' '}
+                    <span className="font-mono text-slate-800 dark:text-slate-200">ALPHANOVA_SUPERADMIN_PASSWORD</span> or{' '}
                     <span className="font-mono text-slate-800 dark:text-slate-200">ALPHANOVA_MAILBOX_PASSWORD</span> in Secrets to override for production.
                   </div>
                 )}

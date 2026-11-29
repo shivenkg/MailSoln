@@ -3,8 +3,10 @@ import {
   Check,
   CheckCircle2,
   Circle,
+  ClipboardList,
   Copy,
   Download,
+  ListChecks,
   RotateCcw,
   Server,
   ShieldCheck,
@@ -26,9 +28,13 @@ import {
   buildFullMarkdownExport,
 } from '../data/blueprintData';
 import {
+  DEPLOYMENT_REQUIREMENTS,
   DEPLOYMENT_STAGES,
+  FROM_SCRATCH_PREREQUISITES,
   PRODUCTION_SERVER_SIZING,
+  type DeploymentRequirementCategory,
   type DeploymentStage,
+  type FromScratchPrerequisitePhase,
 } from '../data/deploymentManualData';
 import { MermaidDiagram } from './MermaidDiagram';
 
@@ -38,8 +44,31 @@ interface BlueprintViewProps {
 
 type BlueprintTab = 'phase1' | 'phase2' | 'phase3' | 'phase4';
 type LayerFilter = 'All' | DeploymentStage['layer'];
+type RequirementCategoryFilter = 'All' | DeploymentRequirementCategory;
+type FromScratchPhaseFilter = 'All' | FromScratchPrerequisitePhase;
 
 const DEPLOY_CHECKLIST_STORAGE_KEY = 'alphanova.blueprint.deployChecklist.v1';
+const DEPLOY_REQS_STORAGE_KEY = 'alphanova.blueprint.deployReqs.v1';
+const FROM_SCRATCH_STORAGE_KEY = 'alphanova.blueprint.fromScratchPrereqs.v1';
+
+const FROM_SCRATCH_PHASE_FILTERS: FromScratchPhaseFilter[] = [
+  'All',
+  '01. Accounts & Domain',
+  '02. Cloud & Network',
+  '03. Repo & Workstation',
+  '04. Identity & Secrets',
+  '05. Migration & Governance',
+];
+
+const REQUIREMENT_CATEGORY_FILTERS: RequirementCategoryFilter[] = [
+  'All',
+  'Compute & OS',
+  'Network & DNS',
+  'Software & Services',
+  'Security & Compliance',
+  'Secrets & Config',
+  'Backup & Observability',
+];
 
 const LAYER_FILTERS: LayerFilter[] = [
   'All',
@@ -62,13 +91,42 @@ function loadCompletedStages(): string[] {
   }
 }
 
+function loadCheckedRequirements(): string[] {
+  try {
+    const raw = localStorage.getItem(DEPLOY_REQS_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.filter((id): id is string => typeof id === 'string') : [];
+  } catch {
+    return [];
+  }
+}
+
+function loadCheckedFromScratch(): string[] {
+  try {
+    const raw = localStorage.getItem(FROM_SCRATCH_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.filter((id): id is string => typeof id === 'string') : [];
+  } catch {
+    return [];
+  }
+}
+
 export function BlueprintView({ onNotify }: BlueprintViewProps) {
   const [activeTab, setActiveTab] = useState<BlueprintTab>('phase1');
   const [reqFilter, setReqFilter] = useState<'All' | 'Functional' | 'Non-Functional'>('All');
   const [copiedSql, setCopiedSql] = useState(false);
   const [layerFilter, setLayerFilter] = useState<LayerFilter>('All');
+  const [fromScratchPhase, setFromScratchPhase] = useState<FromScratchPhaseFilter>('All');
+  const [deployReqCategory, setDeployReqCategory] = useState<RequirementCategoryFilter>('All');
+  const [deployReqPriority, setDeployReqPriority] = useState<'All' | 'Mandatory' | 'Recommended'>('All');
   const [completedStages, setCompletedStages] = useState<string[]>(loadCompletedStages);
+  const [checkedRequirements, setCheckedRequirements] = useState<string[]>(loadCheckedRequirements);
+  const [checkedFromScratch, setCheckedFromScratch] = useState<string[]>(loadCheckedFromScratch);
   const [copiedBlockKey, setCopiedBlockKey] = useState<string | null>(null);
+  const [copiedReqsMd, setCopiedReqsMd] = useState(false);
+  const [copiedFromScratchMd, setCopiedFromScratchMd] = useState(false);
 
   useEffect(() => {
     try {
@@ -78,19 +136,98 @@ export function BlueprintView({ onNotify }: BlueprintViewProps) {
     }
   }, [completedStages]);
 
+  useEffect(() => {
+    try {
+      localStorage.setItem(DEPLOY_REQS_STORAGE_KEY, JSON.stringify(checkedRequirements));
+    } catch {
+      // Ignore storage quota or private-mode restrictions
+    }
+  }, [checkedRequirements]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(FROM_SCRATCH_STORAGE_KEY, JSON.stringify(checkedFromScratch));
+    } catch {
+      // Ignore storage quota or private-mode restrictions
+    }
+  }, [checkedFromScratch]);
+
   const filteredReqs =
     reqFilter === 'All'
       ? REQUIREMENTS_MATRIX
       : REQUIREMENTS_MATRIX.filter((r) => r.category === reqFilter);
+
+  const filteredFromScratch =
+    fromScratchPhase === 'All'
+      ? FROM_SCRATCH_PREREQUISITES
+      : FROM_SCRATCH_PREREQUISITES.filter((item) => item.phase === fromScratchPhase);
+
+  const filteredDeployRequirements = DEPLOYMENT_REQUIREMENTS.filter((req) => {
+    if (deployReqCategory !== 'All' && req.category !== deployReqCategory) return false;
+    if (deployReqPriority !== 'All' && req.priority !== deployReqPriority) return false;
+    return true;
+  });
+
+  const mandatoryReqCount = DEPLOYMENT_REQUIREMENTS.filter((r) => r.priority === 'Mandatory').length;
+  const checkedMandatoryCount = DEPLOYMENT_REQUIREMENTS.filter(
+    (r) => r.priority === 'Mandatory' && checkedRequirements.includes(r.id)
+  ).length;
 
   const filteredStages =
     layerFilter === 'All'
       ? DEPLOYMENT_STAGES
       : DEPLOYMENT_STAGES.filter((stage) => stage.layer === layerFilter);
 
+  const totalStepCount = DEPLOYMENT_STAGES.reduce(
+    (sum, stage) => sum + stage.steps.length,
+    0
+  );
+
   const completionPercent = Math.round(
     (completedStages.length / DEPLOYMENT_STAGES.length) * 100
   );
+
+  const toggleFromScratchChecked = (id: string) => {
+    setCheckedFromScratch((prev) =>
+      prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]
+    );
+  };
+
+  const handleCopyFromScratchChecklist = () => {
+    const lines = [
+      '# AlphaNova Mail — From-Scratch Deployment Prerequisites (Day-0 Checklist)',
+      '',
+      ...FROM_SCRATCH_PREREQUISITES.map((item) => {
+        const mark = checkedFromScratch.includes(item.id) ? 'x' : ' ';
+        return `- [${mark}] **${item.id}** (${item.phase} · Owner: ${item.owner} · ${item.requiredFor}) — **${item.title}**: ${item.details} _(Prep: \`${item.prepCommand}\`)_`;
+      }),
+    ].join('\n');
+    navigator.clipboard?.writeText(lines).catch(() => {});
+    setCopiedFromScratchMd(true);
+    onNotify('Copied From-Scratch Deployment Prerequisites checklist to clipboard.');
+    setTimeout(() => setCopiedFromScratchMd(false), 1800);
+  };
+
+  const toggleRequirementChecked = (reqId: string) => {
+    setCheckedRequirements((prev) =>
+      prev.includes(reqId) ? prev.filter((id) => id !== reqId) : [...prev, reqId]
+    );
+  };
+
+  const handleCopyRequirementsChecklist = () => {
+    const lines = [
+      '# AlphaNova Mail — Pre-Deployment Requirements Checklist',
+      '',
+      ...DEPLOYMENT_REQUIREMENTS.map((req) => {
+        const mark = checkedRequirements.includes(req.id) ? 'x' : ' ';
+        return `- [${mark}] **${req.id}** (${req.category} · ${req.priority}) — **${req.item}**: ${req.specification} _(Verify: \`${req.verificationHint}\`)_`;
+      }),
+    ].join('\n');
+    navigator.clipboard?.writeText(lines).catch(() => {});
+    setCopiedReqsMd(true);
+    onNotify('Copied Pre-Deployment Requirements checklist to clipboard.');
+    setTimeout(() => setCopiedReqsMd(false), 1800);
+  };
 
   const toggleStageCompletion = (stageId: string, stepNumber: string) => {
     setCompletedStages((prev) => {
@@ -107,7 +244,9 @@ export function BlueprintView({ onNotify }: BlueprintViewProps) {
 
   const handleResetChecklist = () => {
     setCompletedStages([]);
-    onNotify('Reset deployment verification checklist.');
+    setCheckedRequirements([]);
+    setCheckedFromScratch([]);
+    onNotify('Reset deployment verification, from-scratch prerequisites, and requirements checklists.');
   };
 
   const handleCopyBlock = (key: string, label: string, code: string) => {
@@ -702,7 +841,7 @@ export function BlueprintView({ onNotify }: BlueprintViewProps) {
                       End-to-End Server-to-Production Implementation Manual
                     </h2>
                     <p className="text-xs text-slate-600 dark:text-slate-400 max-w-3xl leading-relaxed">
-                      Complete 10-stage operational runbook covering bare-metal/cloud server provisioning, DNS &amp; TLS, PostgreSQL 16 RLS &amp; S3 WORM storage, Postfix/Dovecot/Rspamd mail engines, OpenSearch &amp; Kafka workers, OIDC/Passkey SSO, Backend API, Vite SPA build, Nginx Edge/MTA-STS, observability, and live production cutover.
+                      Complete {DEPLOYMENT_STAGES.length}-stage ({totalStepCount} code-backed steps) operational runbook covering bare-metal/cloud server provisioning, DNS &amp; TLS, PostgreSQL 16 RLS, PgBouncer, Redis 7 &amp; S3 WORM storage, Postfix/Dovecot/Rspamd/ClamAV mail engines, OpenSearch &amp; Kafka workers, OIDC/Passkey SSO, Backend API, Vite SPA build, Nginx Edge/MTA-STS, observability, PITR backups, and live production cutover.
                     </p>
                   </div>
 
@@ -712,10 +851,12 @@ export function BlueprintView({ onNotify }: BlueprintViewProps) {
                         {completedStages.length} / {DEPLOYMENT_STAGES.length} stages verified
                       </div>
                       <div className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
-                        {completionPercent}% production readiness
+                        {completionPercent}% ready · {totalStepCount} steps w/ code
                       </div>
                     </div>
-                    {completedStages.length > 0 && (
+                    {(completedStages.length > 0 ||
+                      checkedRequirements.length > 0 ||
+                      checkedFromScratch.length > 0) && (
                       <button
                         type="button"
                         onClick={handleResetChecklist}
@@ -775,6 +916,354 @@ export function BlueprintView({ onNotify }: BlueprintViewProps) {
                 </div>
               </section>
 
+              {/* From-Scratch Deployment Prerequisites (Day-0 Setup Checklist) */}
+              <section className="space-y-4">
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div className="space-y-1">
+                    <div className="flex items-center gap-2">
+                      <ListChecks className="w-4 h-4 text-blue-700 dark:text-blue-400" />
+                      <h2 className="text-base font-semibold text-slate-950 dark:text-white">
+                        From-Scratch Deployment Prerequisites (Day-0 Checklist)
+                      </h2>
+                    </div>
+                    <p className="text-xs text-slate-500 dark:text-slate-400">
+                      Everything required from zero before running Stage 01 — domain registrar, port 25 approval, clean static IPs, fresh Ubuntu nodes, S3/WORM storage, SSH keys, repo access, IdP/secrets, and cutover planning.
+                    </p>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+                    <div className="text-right">
+                      <div className="text-xs font-mono font-semibold tabular-nums text-slate-900 dark:text-slate-100">
+                        {checkedFromScratch.length} / {FROM_SCRATCH_PREREQUISITES.length} ready
+                      </div>
+                      <div className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                        Day-0 greenfield setup
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={handleCopyFromScratchChecklist}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-medium text-slate-700 dark:text-slate-200 transition-colors whitespace-nowrap cursor-pointer"
+                    >
+                      {copiedFromScratchMd ? (
+                        <>
+                          <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                          Copied Day-0 List
+                        </>
+                      ) : (
+                        <>
+                          <Copy className="w-3.5 h-3.5" />
+                          Copy Day-0 List
+                        </>
+                      )}
+                    </button>
+                  </div>
+                </div>
+
+                {/* Day-0 Phase Filters */}
+                <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-100 dark:bg-slate-900 rounded-md w-fit">
+                  {FROM_SCRATCH_PHASE_FILTERS.map((phase) => (
+                    <button
+                      key={phase}
+                      type="button"
+                      onClick={() => setFromScratchPhase(phase)}
+                      className={`px-2.5 py-1 text-xs font-medium rounded transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                        fromScratchPhase === phase
+                          ? 'bg-white dark:bg-slate-800 text-slate-950 dark:text-white shadow-xs'
+                          : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                      }`}
+                    >
+                      {phase}
+                    </button>
+                  ))}
+                </div>
+
+                {/* From-Scratch Prerequisites Table */}
+                <div className="rounded-lg border border-slate-200 dark:border-slate-800 overflow-x-auto bg-white dark:bg-slate-950">
+                  <table className="w-full text-left border-collapse text-xs">
+                    <thead className="border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-slate-500 dark:text-slate-400">
+                      <tr>
+                        <th className="py-2.5 pl-4 pr-2 font-medium w-10">Done</th>
+                        <th className="py-2.5 px-3 font-medium whitespace-nowrap">ID &amp; Phase</th>
+                        <th className="py-2.5 px-3 font-medium">From-Scratch Prerequisite &amp; Details</th>
+                        <th className="py-2.5 px-3 font-medium whitespace-nowrap">Owner &amp; Stages</th>
+                        <th className="py-2.5 pl-3 pr-4 font-medium">Day-0 Prep / Check Command</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                      {filteredFromScratch.map((item) => {
+                        const isChecked = checkedFromScratch.includes(item.id);
+                        return (
+                          <tr
+                            key={item.id}
+                            className={
+                              isChecked
+                                ? 'bg-emerald-50/40 dark:bg-emerald-950/15'
+                                : 'hover:bg-slate-50/70 dark:hover:bg-slate-900/40'
+                            }
+                          >
+                            <td className="py-3 pl-4 pr-2 align-top">
+                              <button
+                                type="button"
+                                onClick={() => toggleFromScratchChecked(item.id)}
+                                aria-label={`Mark ${item.id} ${item.title} as ${isChecked ? 'pending' : 'ready'}`}
+                                className="mt-0.5 text-slate-400 hover:text-blue-700 dark:hover:text-blue-400 cursor-pointer"
+                              >
+                                {isChecked ? (
+                                  <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+                                ) : (
+                                  <Circle className="w-4 h-4" />
+                                )}
+                              </button>
+                            </td>
+                            <td className="py-3 px-3 align-top whitespace-nowrap">
+                              <div className="font-mono font-semibold text-blue-700 dark:text-blue-400">
+                                {item.id}
+                              </div>
+                              <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                                {item.phase}
+                              </div>
+                            </td>
+                            <td className="py-3 px-3 align-top">
+                              <div
+                                className={`font-semibold ${
+                                  isChecked
+                                    ? 'line-through text-slate-500 dark:text-slate-400'
+                                    : 'text-slate-900 dark:text-slate-100'
+                                }`}
+                              >
+                                {item.title}
+                              </div>
+                              <p className="text-slate-600 dark:text-slate-400 leading-relaxed mt-0.5">
+                                {item.details}
+                              </p>
+                            </td>
+                            <td className="py-3 px-3 align-top whitespace-nowrap">
+                              <div className="font-medium text-slate-800 dark:text-slate-200">
+                                {item.owner}
+                              </div>
+                              <div className="font-mono text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                                {item.requiredFor}
+                              </div>
+                            </td>
+                            <td className="py-3 pl-3 pr-4 align-top">
+                              <div className="flex items-start gap-1.5">
+                                <code className="flex-1 block font-mono text-[11px] text-slate-700 dark:text-slate-300 bg-slate-100/80 dark:bg-slate-900 px-2 py-1 rounded border border-slate-200/80 dark:border-slate-800 break-all">
+                                  {item.prepCommand}
+                                </code>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    handleCopyBlock(
+                                      `fs-${item.id}`,
+                                      `${item.id} prep command`,
+                                      item.prepCommand
+                                    )
+                                  }
+                                  aria-label={`Copy Day-0 prep command for ${item.id}`}
+                                  className="p-1.5 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300 shrink-0 cursor-pointer"
+                                >
+                                  {copiedBlockKey === `fs-${item.id}` ? (
+                                    <Check className="w-3 h-3 text-emerald-600 dark:text-emerald-400" />
+                                  ) : (
+                                    <Copy className="w-3 h-3" />
+                                  )}
+                                </button>
+                              </div>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              </section>
+
+              {/* Pre-Deployment Requirements List */}
+              <section className="space-y-4">
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div className="space-y-1">
+                    <div className="flex items-center gap-2">
+                      <ClipboardList className="w-4 h-4 text-blue-700 dark:text-blue-400" />
+                      <h2 className="text-base font-semibold text-slate-950 dark:text-white">
+                        Pre-Deployment Requirements List
+                      </h2>
+                    </div>
+                    <p className="text-xs text-slate-500 dark:text-slate-400">
+                      Confirm all mandatory hardware, network, DNS, runtime, security, and secret prerequisites before executing Stage 01.
+                    </p>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+                    <div className="text-right">
+                      <div className="text-xs font-mono font-semibold tabular-nums text-slate-900 dark:text-slate-100">
+                        {checkedRequirements.length} / {DEPLOYMENT_REQUIREMENTS.length} met
+                      </div>
+                      <div className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                        {checkedMandatoryCount} / {mandatoryReqCount} mandatory
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={handleCopyRequirementsChecklist}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-medium text-slate-700 dark:text-slate-200 transition-colors whitespace-nowrap cursor-pointer"
+                    >
+                      {copiedReqsMd ? (
+                        <>
+                          <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                          Copied Checklist
+                        </>
+                      ) : (
+                        <>
+                          <Copy className="w-3.5 h-3.5" />
+                          Copy Checklist
+                        </>
+                      )}
+                    </button>
+                  </div>
+                </div>
+
+                {/* Category & Priority Filters */}
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-100 dark:bg-slate-900 rounded-md">
+                    {REQUIREMENT_CATEGORY_FILTERS.map((cat) => (
+                      <button
+                        key={cat}
+                        type="button"
+                        onClick={() => setDeployReqCategory(cat)}
+                        className={`px-2.5 py-1 text-xs font-medium rounded transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                          deployReqCategory === cat
+                            ? 'bg-white dark:bg-slate-800 text-slate-950 dark:text-white shadow-xs'
+                            : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                        }`}
+                      >
+                        {cat}
+                      </button>
+                    ))}
+                  </div>
+
+                  <div className="flex items-center gap-1 p-1 bg-slate-100 dark:bg-slate-900 rounded-md">
+                    {(['All', 'Mandatory', 'Recommended'] as const).map((prio) => (
+                      <button
+                        key={prio}
+                        type="button"
+                        onClick={() => setDeployReqPriority(prio)}
+                        className={`px-2.5 py-1 text-xs font-medium rounded transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                          deployReqPriority === prio
+                            ? 'bg-white dark:bg-slate-800 text-slate-950 dark:text-white shadow-xs'
+                            : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                        }`}
+                      >
+                        {prio}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Requirements Table */}
+                <div className="rounded-lg border border-slate-200 dark:border-slate-800 overflow-x-auto bg-white dark:bg-slate-950">
+                  <table className="w-full text-left border-collapse text-xs">
+                    <thead className="border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-slate-500 dark:text-slate-400">
+                      <tr>
+                        <th className="py-2.5 pl-4 pr-2 font-medium w-10">Done</th>
+                        <th className="py-2.5 px-3 font-medium whitespace-nowrap">ID &amp; Category</th>
+                        <th className="py-2.5 px-3 font-medium">Requirement &amp; Specification</th>
+                        <th className="py-2.5 px-3 font-medium whitespace-nowrap">Priority</th>
+                        <th className="py-2.5 pl-3 pr-4 font-medium">Pre-Flight Verification</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                      {filteredDeployRequirements.map((req) => {
+                        const isChecked = checkedRequirements.includes(req.id);
+                        return (
+                          <tr
+                            key={req.id}
+                            className={
+                              isChecked
+                                ? 'bg-emerald-50/40 dark:bg-emerald-950/15'
+                                : 'hover:bg-slate-50/70 dark:hover:bg-slate-900/40'
+                            }
+                          >
+                            <td className="py-3 pl-4 pr-2 align-top">
+                              <button
+                                type="button"
+                                onClick={() => toggleRequirementChecked(req.id)}
+                                aria-label={`Mark ${req.id} ${req.item} as ${isChecked ? 'pending' : 'met'}`}
+                                className="mt-0.5 text-slate-400 hover:text-blue-700 dark:hover:text-blue-400 cursor-pointer"
+                              >
+                                {isChecked ? (
+                                  <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
+                                ) : (
+                                  <Circle className="w-4 h-4" />
+                                )}
+                              </button>
+                            </td>
+                            <td className="py-3 px-3 align-top whitespace-nowrap">
+                              <div className="font-mono font-semibold text-slate-900 dark:text-slate-100">
+                                {req.id}
+                              </div>
+                              <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                                {req.category}
+                              </div>
+                            </td>
+                            <td className="py-3 px-3 align-top">
+                              <div
+                                className={`font-semibold ${
+                                  isChecked
+                                    ? 'line-through text-slate-500 dark:text-slate-400'
+                                    : 'text-slate-900 dark:text-slate-100'
+                                }`}
+                              >
+                                {req.item}
+                              </div>
+                              <p className="text-slate-600 dark:text-slate-400 leading-relaxed mt-0.5">
+                                {req.specification}
+                              </p>
+                            </td>
+                            <td className="py-3 px-3 align-top whitespace-nowrap">
+                              <span
+                                className={`inline-block px-2 py-0.5 rounded text-[11px] font-medium border ${
+                                  req.priority === 'Mandatory'
+                                    ? 'border-blue-200 bg-blue-50 text-blue-800 dark:border-blue-800/70 dark:bg-blue-950/50 dark:text-blue-300'
+                                    : 'border-slate-200 bg-slate-100 text-slate-700 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300'
+                                }`}
+                              >
+                                {req.priority}
+                              </span>
+                            </td>
+                            <td className="py-3 pl-3 pr-4 align-top">
+                              <div className="flex items-start gap-1.5">
+                                <code className="flex-1 block font-mono text-[11px] text-slate-700 dark:text-slate-300 bg-slate-100/80 dark:bg-slate-900 px-2 py-1 rounded border border-slate-200/80 dark:border-slate-800 break-all">
+                                  {req.verificationHint}
+                                </code>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    handleCopyBlock(
+                                      `req-${req.id}`,
+                                      `${req.id} verification command`,
+                                      req.verificationHint
+                                    )
+                                  }
+                                  aria-label={`Copy verification command for ${req.id}`}
+                                  className="p-1.5 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300 shrink-0 cursor-pointer"
+                                >
+                                  {copiedBlockKey === `req-${req.id}` ? (
+                                    <Check className="w-3 h-3 text-emerald-600 dark:text-emerald-400" />
+                                  ) : (
+                                    <Copy className="w-3 h-3" />
+                                  )}
+                                </button>
+                              </div>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              </section>
+
               {/* Production Server Sizing & Port Matrix */}
               <section className="space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
@@ -830,10 +1319,10 @@ export function BlueprintView({ onNotify }: BlueprintViewProps) {
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <div>
                     <h2 className="text-base font-semibold text-slate-950 dark:text-white">
-                      Step-by-Step Deployment Stages (01 — 10)
+                      Step-by-Step Deployment Stages (01 — 10 · {totalStepCount} Code-Backed Steps)
                     </h2>
                     <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                      Execute stages sequentially from server hardening through live MX cutover. Check off each stage after running its verification probe.
+                      Every required step includes complete, production-ready example code. Execute sequentially from server hardening through live MX cutover and check off each stage after verifying.
                     </p>
                   </div>
 
@@ -879,6 +1368,8 @@ export function BlueprintView({ onNotify }: BlueprintViewProps) {
                               <span>·</span>
                               <span className="text-slate-700 dark:text-slate-300">{stage.layer}</span>
                               <span>·</span>
+                              <span>{stage.steps.length} steps w/ code</span>
+                              <span>·</span>
                               <span>Est. {stage.estimatedTime}</span>
                             </div>
                             <h3 className="text-base font-semibold text-slate-950 dark:text-white">
@@ -914,77 +1405,90 @@ export function BlueprintView({ onNotify }: BlueprintViewProps) {
 
                         {/* Stage Body */}
                         <div className="p-5 space-y-6">
-                          {/* Prerequisites & Actions Grid */}
-                          <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
-                            <div className="p-4 rounded-md border border-slate-100 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-900/40 space-y-2">
-                              <div className="text-xs font-semibold text-slate-800 dark:text-slate-200">
-                                Prerequisites
-                              </div>
-                              <ul className="space-y-1.5 text-xs text-slate-600 dark:text-slate-400 list-disc pl-4 leading-relaxed">
-                                {stage.prerequisites.map((item, idx) => (
-                                  <li key={idx}>{item}</li>
-                                ))}
-                              </ul>
+                          {/* Prerequisites */}
+                          <div className="p-4 rounded-md border border-slate-100 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-900/40 space-y-2">
+                            <div className="text-xs font-semibold text-slate-800 dark:text-slate-200">
+                              Prerequisites
                             </div>
-
-                            <div className="p-4 rounded-md border border-slate-100 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-900/40 space-y-2">
-                              <div className="text-xs font-semibold text-slate-800 dark:text-slate-200">
-                                Implementation Steps
-                              </div>
-                              <ol className="space-y-1.5 text-xs text-slate-700 dark:text-slate-300 list-decimal pl-4 leading-relaxed">
-                                {stage.actions.map((action, idx) => (
-                                  <li key={idx}>{action}</li>
-                                ))}
-                              </ol>
-                            </div>
+                            <ul className="space-y-1.5 text-xs text-slate-600 dark:text-slate-400 list-disc pl-4 leading-relaxed">
+                              {stage.prerequisites.map((item, idx) => (
+                                <li key={idx}>{item}</li>
+                              ))}
+                            </ul>
                           </div>
 
-                          {/* Command & Configuration Blocks */}
-                          <div className="space-y-4">
-                            {stage.commands.map((cmd, idx) => {
-                              const blockKey = `${stage.id}-cmd-${idx}`;
-                              const isCopied = copiedBlockKey === blockKey;
-                              return (
-                                <div
-                                  key={blockKey}
-                                  className="rounded-lg border border-slate-200 dark:border-slate-800 overflow-hidden"
-                                >
-                                  <div className="flex items-center justify-between gap-3 px-4 py-2 bg-slate-100 dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800">
-                                    <div className="flex items-center gap-2 min-w-0">
-                                      <Terminal className="w-3.5 h-3.5 text-slate-500 shrink-0" />
-                                      <span className="text-xs font-medium text-slate-800 dark:text-slate-200 truncate">
-                                        {cmd.label}
-                                      </span>
-                                      <span className="text-[11px] font-mono uppercase text-slate-500 dark:text-slate-400 shrink-0">
-                                        {cmd.language}
-                                      </span>
+                          {/* Required Steps — Each Paired Directly With Example Code */}
+                          <div className="space-y-5">
+                            <div className="text-xs font-semibold text-slate-800 dark:text-slate-200">
+                              Required Steps &amp; Example Code ({stage.steps.length} Steps)
+                            </div>
+
+                            <ol className="space-y-5">
+                              {stage.steps.map((step) => {
+                                const blockKey = `${stage.id}-step-${step.stepCode}`;
+                                const isCopied = copiedBlockKey === blockKey;
+                                return (
+                                  <li
+                                    key={blockKey}
+                                    className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/40 dark:bg-slate-900/30 p-4 space-y-3"
+                                  >
+                                    <div className="space-y-1">
+                                      <div className="flex flex-wrap items-center gap-2">
+                                        <span className="inline-block px-2 py-0.5 rounded bg-blue-50 dark:bg-blue-950/60 border border-blue-200 dark:border-blue-800/70 font-mono text-[11px] font-semibold text-blue-700 dark:text-blue-300 tabular-nums">
+                                          Step {step.stepCode}
+                                        </span>
+                                        <h4 className="text-sm font-semibold text-slate-950 dark:text-white">
+                                          {step.title}
+                                        </h4>
+                                      </div>
+                                      <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
+                                        {step.description}
+                                      </p>
                                     </div>
-                                    <button
-                                      type="button"
-                                      onClick={() =>
-                                        handleCopyBlock(blockKey, cmd.label, cmd.code)
-                                      }
-                                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 hover:bg-slate-50 dark:hover:bg-slate-800 text-[11px] font-medium text-slate-700 dark:text-slate-300 whitespace-nowrap shrink-0 cursor-pointer"
-                                    >
-                                      {isCopied ? (
-                                        <>
-                                          <Check className="w-3 h-3 text-emerald-600" />
-                                          Copied
-                                        </>
-                                      ) : (
-                                        <>
-                                          <Copy className="w-3 h-3" />
-                                          Copy
-                                        </>
-                                      )}
-                                    </button>
-                                  </div>
-                                  <pre className="p-4 bg-slate-950 text-slate-100 text-xs font-mono leading-relaxed overflow-x-auto">
-                                    <code>{cmd.code}</code>
-                                  </pre>
-                                </div>
-                              );
-                            })}
+
+                                    <div className="rounded-md border border-slate-200 dark:border-slate-800 overflow-hidden">
+                                      <div className="flex items-center justify-between gap-3 px-3.5 py-2 bg-slate-100 dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800">
+                                        <div className="flex items-center gap-2 min-w-0">
+                                          <Terminal className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+                                          <span className="text-xs font-medium text-slate-800 dark:text-slate-200 truncate">
+                                            {step.codeLabel}
+                                          </span>
+                                          <span className="text-[11px] font-mono uppercase text-slate-500 dark:text-slate-400 shrink-0">
+                                            {step.language}
+                                          </span>
+                                        </div>
+                                        <button
+                                          type="button"
+                                          onClick={() =>
+                                            handleCopyBlock(
+                                              blockKey,
+                                              `Step ${step.stepCode} (${step.codeLabel})`,
+                                              step.code
+                                            )
+                                          }
+                                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 hover:bg-slate-50 dark:hover:bg-slate-800 text-[11px] font-medium text-slate-700 dark:text-slate-300 whitespace-nowrap shrink-0 cursor-pointer"
+                                        >
+                                          {isCopied ? (
+                                            <>
+                                              <Check className="w-3 h-3 text-emerald-600" />
+                                              Copied
+                                            </>
+                                          ) : (
+                                            <>
+                                              <Copy className="w-3 h-3" />
+                                              Copy Code
+                                            </>
+                                          )}
+                                        </button>
+                                      </div>
+                                      <pre className="p-4 bg-slate-950 text-slate-100 text-xs font-mono leading-relaxed overflow-x-auto">
+                                        <code>{step.code}</code>
+                                      </pre>
+                                    </div>
+                                  </li>
+                                );
+                              })}
+                            </ol>
                           </div>
 
                           {/* Verification Check */}

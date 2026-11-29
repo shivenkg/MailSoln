@@ -232,9 +232,14 @@ const DIRECTORY_ACCOUNTS: DirectoryMailboxAccount[] = [
   },
 ];
 
+const DEFAULT_USER_PASSWORD = 'admin321';
+const DEFAULT_SUPERADMIN_PASSWORD = 'admin#321';
+
 let claimedWorkspacePasswordHash: string | null = null;
+let superAdminOverrideHash: string | null = null;
 let isClaimingInitialSetup = false;
 const registeredAccounts = new Map<string, StoredRegisteredAccount>();
+const defaultUserPasswordHashes = new Map<string, string>();
 const userPasswordHashes = new Map<string, string>();
 const revokedTokenJtis = new Map<string, number>();
 const authAttemptsByIp = new Map<string, number[]>();
@@ -273,8 +278,16 @@ function findDirectoryAccountByEmail(email: string): DirectoryMailboxAccount | u
   );
 }
 
+function getDefaultPasswordForRole(role: MailboxUserRole): string {
+  return role === 'Super Admin' ? DEFAULT_SUPERADMIN_PASSWORD : DEFAULT_USER_PASSWORD;
+}
+
 function getConfiguredEnvPassword(): string {
   return process.env.ALPHANOVA_MAILBOX_PASSWORD?.trim() || '';
+}
+
+function getConfiguredEnvSuperAdminPassword(): string {
+  return process.env.ALPHANOVA_SUPERADMIN_PASSWORD?.trim() || '';
 }
 
 function isEnvPasswordConfigured(): boolean {
@@ -514,10 +527,25 @@ function createGeminiClient(): GoogleGenAI | null {
 }
 
 async function startServer() {
-  // Initialize default scrypt password hash for all provisioned user profiles
-  // (overridden whenever ALPHANOVA_MAILBOX_PASSWORD is configured in environment secrets)
+  // Initialize per-user salted scrypt default password hashes for all provisioned user profiles.
+  // Super Admin accounts use a dedicated salted scrypt password override that takes precedence
+  // over general workspace password policies (overridden in production via ALPHANOVA_SUPERADMIN_PASSWORD).
+  await Promise.all(
+    DIRECTORY_ACCOUNTS.map(async (acct) => {
+      const key = acct.email.toLowerCase();
+      if (!defaultUserPasswordHashes.has(key)) {
+        defaultUserPasswordHashes.set(
+          key,
+          await hashPasswordScrypt(getDefaultPasswordForRole(acct.role))
+        );
+      }
+    })
+  );
+  if (superAdminOverrideHash === null) {
+    superAdminOverrideHash = await hashPasswordScrypt(DEFAULT_SUPERADMIN_PASSWORD);
+  }
   if (!isEnvPasswordConfigured() && claimedWorkspacePasswordHash === null) {
-    claimedWorkspacePasswordHash = await hashPasswordScrypt('admin321');
+    claimedWorkspacePasswordHash = await hashPasswordScrypt(DEFAULT_USER_PASSWORD);
   }
 
   const app = express();
@@ -531,6 +559,7 @@ async function startServer() {
     res.json({
       requiresInitialSetup: !envConfigured && claimedWorkspacePasswordHash === null,
       envPasscodeConfigured: envConfigured,
+      defaultPasswordConfigured: !envConfigured && claimedWorkspacePasswordHash !== null,
       directoryAccounts: DIRECTORY_ACCOUNTS.map((acct) => ({
         name: acct.name,
         email: acct.email,
@@ -624,13 +653,29 @@ async function startServer() {
     }
 
     const envPassword = getConfiguredEnvPassword();
-    const customUserHash = userPasswordHashes.get(directoryAccount.email.toLowerCase());
+    const envSuperAdminPassword = getConfiguredEnvSuperAdminPassword();
+    const canonicalEmail = directoryAccount.email.toLowerCase();
+    const customUserHash = userPasswordHashes.get(canonicalEmail);
+    const defaultUserHash = defaultUserPasswordHashes.get(canonicalEmail);
     let passwordMatches = false;
-    if (customUserHash) {
+
+    if (directoryAccount.role === 'Super Admin') {
+      // Super Admin password overrides all general workspace password policies (including
+      // ALPHANOVA_MAILBOX_PASSWORD, SSO-only policies, and workspace fallback passcodes).
+      if (envSuperAdminPassword.length > 0) {
+        passwordMatches = verifyConstantTimeString(password, envSuperAdminPassword);
+      } else if (defaultUserHash) {
+        passwordMatches = await verifyPasswordScrypt(password, defaultUserHash);
+      } else if (superAdminOverrideHash !== null) {
+        passwordMatches = await verifyPasswordScrypt(password, superAdminOverrideHash);
+      }
+    } else if (customUserHash) {
       passwordMatches = await verifyPasswordScrypt(password, customUserHash);
     } else if (envPassword.length > 0) {
-      // Configured environment passcode always overrides claimed fallback hash
+      // Configured environment passcode always overrides default/fallback hash
       passwordMatches = verifyConstantTimeString(password, envPassword);
+    } else if (defaultUserHash) {
+      passwordMatches = await verifyPasswordScrypt(password, defaultUserHash);
     } else if (claimedWorkspacePasswordHash !== null) {
       passwordMatches = await verifyPasswordScrypt(password, claimedWorkspacePasswordHash);
     } else {
@@ -853,9 +898,9 @@ async function startServer() {
     }
   });
 
-  // Admin-only user provisioning: adds a mailbox of any role type so it can sign in
-  // using the workspace demo password (or ALPHANOVA_MAILBOX_PASSWORD if configured).
-  app.post('/api/auth/provision-user', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+  // Admin-only user provisioning: adds a mailbox of any role type with its own per-user
+  // salted scrypt default password hash (overridden if ALPHANOVA_MAILBOX_PASSWORD is configured).
+  app.post('/api/auth/provision-user', requireAuth, async (req: AuthenticatedRequest, res: Response) => {
     res.setHeader('Cache-Control', 'no-store');
     const actor = req.authSession!;
     if (actor.role !== 'Super Admin' && actor.role !== 'Tenant Admin') {
@@ -879,10 +924,18 @@ async function startServer() {
     const email = sanitizeSingleLine(body.email, 254).toLowerCase();
     const requestedRole = sanitizeSingleLine(body.role, 32) as MailboxUserRole;
     const role: MailboxUserRole = ALLOWED_ROLES.has(requestedRole) ? requestedRole : 'Member';
+    if (role === 'Super Admin' && actor.role !== 'Super Admin') {
+      res.status(403).json({ error: 'Only a Super Admin can provision another Super Admin account.' });
+      return;
+    }
     const department = sanitizeSingleLine(body.department, 60) || 'Operations';
     const title = sanitizeSingleLine(body.title, 80) || `${role} Mailbox`;
-    const tenantId = sanitizeSingleLine(body.tenantId, 48) || actor.tenantId;
-    const tenantName = sanitizeSingleLine(body.tenantName, 80) || actor.tenantName;
+    const requestedTenantId = sanitizeSingleLine(body.tenantId, 48) || actor.tenantId;
+    const tenantId = actor.role === 'Super Admin' ? requestedTenantId : actor.tenantId;
+    const tenantName =
+      actor.role === 'Super Admin'
+        ? sanitizeSingleLine(body.tenantName, 80) || actor.tenantName
+        : actor.tenantName;
     const rawQuota = typeof body.quotaLimitGb === 'number' ? body.quotaLimitGb : 50;
     const quotaLimitGb = Number.isFinite(rawQuota) ? Math.min(Math.max(rawQuota, 1), 1000) : 50;
     const aliases = Array.isArray(body.aliases)
@@ -901,32 +954,148 @@ async function startServer() {
       return;
     }
 
-    const created: DirectoryMailboxAccount = {
-      name,
-      email,
-      aliases,
-      title,
-      department,
-      tenantId,
-      tenantName,
-      role,
-      quotaUsedGb: 0,
-      quotaLimitGb,
-    };
-    DIRECTORY_ACCOUNTS.push(created);
+    try {
+      const defaultHash = await hashPasswordScrypt(getDefaultPasswordForRole(role));
+      const created: DirectoryMailboxAccount = {
+        name,
+        email,
+        aliases,
+        title,
+        department,
+        tenantId,
+        tenantName,
+        role,
+        quotaUsedGb: 0,
+        quotaLimitGb,
+      };
+      DIRECTORY_ACCOUNTS.push(created);
+      defaultUserPasswordHashes.set(created.email.toLowerCase(), defaultHash);
 
-    res.status(201).json({
-      ok: true,
-      account: {
-        name: created.name,
-        email: created.email,
-        title: created.title,
-        department: created.department,
-        tenantName: created.tenantName,
-        role: created.role,
-      },
-    });
+      res.status(201).json({
+        ok: true,
+        account: {
+          name: created.name,
+          email: created.email,
+          title: created.title,
+          department: created.department,
+          tenantName: created.tenantName,
+          role: created.role,
+        },
+      });
+    } catch {
+      res.status(500).json({ error: 'Unable to initialize credentials for the new mailbox.' });
+    }
   });
+
+  // Admin-only route to reset one user or all users in scope back to the workspace default password
+  app.post(
+    '/api/auth/admin/reset-default-password',
+    requireAuth,
+    async (req: AuthenticatedRequest, res: Response) => {
+      res.setHeader('Cache-Control', 'no-store');
+      const actor = req.authSession!;
+      if (actor.role !== 'Super Admin' && actor.role !== 'Tenant Admin') {
+        res.status(403).json({
+          error: 'Only Super Admin or Tenant Admin accounts can reset mailbox default passwords.',
+        });
+        return;
+      }
+
+      const body = (req.body ?? {}) as {
+        email?: unknown;
+        tenantId?: unknown;
+        resetAll?: unknown;
+      };
+      const resetAll = body.resetAll === true;
+
+      try {
+        if (resetAll) {
+          const requestedTenantId = sanitizeSingleLine(body.tenantId, 48);
+          const scopedTenantId =
+            actor.role === 'Super Admin' ? requestedTenantId || null : actor.tenantId;
+
+          const targetDirectory = DIRECTORY_ACCOUNTS.filter((acct) => {
+            if (scopedTenantId && acct.tenantId !== scopedTenantId) return false;
+            if (actor.role !== 'Super Admin' && acct.role === 'Super Admin') return false;
+            return true;
+          });
+
+          let resetCount = 0;
+          await Promise.all(
+            targetDirectory.map(async (acct) => {
+              const key = acct.email.toLowerCase();
+              userPasswordHashes.delete(key);
+              defaultUserPasswordHashes.set(
+                key,
+                await hashPasswordScrypt(getDefaultPasswordForRole(acct.role))
+              );
+              resetCount += 1;
+            })
+          );
+
+          for (const [, registered] of registeredAccounts.entries()) {
+            if (!scopedTenantId || registered.tenantId === scopedTenantId) {
+              registered.passwordHash = await hashPasswordScrypt(
+                getDefaultPasswordForRole(registered.role)
+              );
+              resetCount += 1;
+            }
+          }
+
+          res.json({
+            ok: true,
+            resetCount,
+            message: `Reset ${resetCount} user account${resetCount === 1 ? '' : 's'} to their configured default password.`,
+          });
+          return;
+        }
+
+        const email = sanitizeSingleLine(body.email, 254).toLowerCase();
+        if (!isValidEmailFormat(email)) {
+          res.status(400).json({ error: 'Provide a valid mailbox email address to reset.' });
+          return;
+        }
+
+        const registered = registeredAccounts.get(email);
+        const directoryAccount = registered ? undefined : findDirectoryAccountByEmail(email);
+        const target = registered ?? directoryAccount;
+
+        if (!target) {
+          res.status(404).json({ error: 'Mailbox account not found.' });
+          return;
+        }
+        if (actor.role !== 'Super Admin' && target.role === 'Super Admin') {
+          res.status(403).json({
+            error: 'Only a Super Admin can reset a Super Admin account password.',
+          });
+          return;
+        }
+        if (actor.role !== 'Super Admin' && target.tenantId !== actor.tenantId) {
+          res.status(403).json({
+            error: 'Tenant Admins can only reset passwords for accounts in their own tenant.',
+          });
+          return;
+        }
+
+        const freshHash = await hashPasswordScrypt(getDefaultPasswordForRole(target.role));
+        const canonicalEmail = target.email.toLowerCase();
+        if (registered) {
+          registered.passwordHash = freshHash;
+        } else {
+          userPasswordHashes.delete(canonicalEmail);
+          defaultUserPasswordHashes.set(canonicalEmail, freshHash);
+        }
+
+        res.json({
+          ok: true,
+          resetCount: 1,
+          message: `Reset ${canonicalEmail} to the workspace default password.`,
+        });
+      } catch {
+        res.status(500).json({ error: 'Unable to reset user password right now.' });
+      }
+    }
+  );
 
   app.get('/api/auth/me', requireAuth, (req: AuthenticatedRequest, res: Response) => {
     res.setHeader('Cache-Control', 'no-store');

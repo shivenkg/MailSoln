@@ -21,6 +21,18 @@ import {
   PenLine,
   RefreshCw,
   Check,
+  Inbox,
+  Star,
+  FileEdit,
+  Archive,
+  ShieldAlert,
+  Folder,
+  Filter,
+  Tag,
+  Menu,
+  Pin,
+  PinOff,
+  Upload,
 } from 'lucide-react';
 import {
   ComposeDraft,
@@ -31,11 +43,14 @@ import {
   EmailTemplate,
   EmailTemplateCategory,
   EmailThread,
+  FolderId,
+  SmartFolder,
   UserMailSettings,
 } from '../types';
 import { SafeHtmlSignature, htmlToPlainText } from '../utils/safeHtmlSignature';
 import { computeSmartSendSuggestions } from '../utils/smartSend';
 import { generateSubjectLineSuggestions } from '../utils/subjectLineAssistant';
+import { evaluateSmartFolder } from '../utils/smartFolders';
 
 interface ComposeModalProps {
   initialDraft: ComposeDraft;
@@ -46,8 +61,18 @@ interface ComposeModalProps {
   mailSettings?: UserMailSettings;
   senderName?: string;
   senderEmail?: string;
+  activeFolder?: FolderId;
+  activeLabel?: string | null;
+  activeSmartFolderId?: string | null;
+  customFolders?: string[];
+  smartFolders?: SmartFolder[];
+  labels?: string[];
   onClose: () => void;
   onReturnToMailbox?: (draft: ComposeDraft) => void;
+  onNavigateFolder?: (
+    target: { folder?: FolderId; label?: string | null; smartFolderId?: string | null },
+    draft: ComposeDraft
+  ) => void;
   onSend: (draft: ComposeDraft) => void;
   onSaveDraft: (draft: ComposeDraft) => void;
   onDraftChange?: (draft: ComposeDraft) => void;
@@ -70,6 +95,8 @@ const SCHEDULE_PRESETS = [
   { label: 'Monday afternoon', value: 'Mon, Nov 30 · 1:00 PM PST' },
 ];
 
+const MAX_TOTAL_ATTACHMENT_BYTES = 25 * 1024 * 1024; // 25 MB per message
+
 function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
@@ -85,8 +112,15 @@ export function ComposeModal({
   mailSettings,
   senderName,
   senderEmail,
+  activeFolder = 'inbox',
+  activeLabel = null,
+  activeSmartFolderId = null,
+  customFolders = [],
+  smartFolders = [],
+  labels = [],
   onClose,
   onReturnToMailbox,
+  onNavigateFolder,
   onSend,
   onSaveDraft,
   onDraftChange,
@@ -126,8 +160,101 @@ export function ComposeModal({
   const [newTemplateCategory, setNewTemplateCategory] =
     useState<EmailTemplateCategory>('General');
   const [validationError, setValidationError] = useState('');
+  const [attachmentNotice, setAttachmentNotice] = useState('');
+  const [isDraggingFiles, setIsDraggingFiles] = useState(false);
+  const [isFolderMenuHovered, setIsFolderMenuHovered] = useState(false);
+  const [isFolderMenuPinned, setIsFolderMenuPinned] = useState(false);
+  const folderMenuCloseTimerRef = useRef<number | null>(null);
+  const attachmentNoticeTimerRef = useRef<number | null>(null);
+  const dragCounterRef = useRef(0);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const openFloatingFolderMenu = () => {
+    if (folderMenuCloseTimerRef.current !== null) {
+      window.clearTimeout(folderMenuCloseTimerRef.current);
+      folderMenuCloseTimerRef.current = null;
+    }
+    setIsFolderMenuHovered(true);
+  };
+
+  const scheduleCloseFloatingFolderMenu = () => {
+    if (folderMenuCloseTimerRef.current !== null) {
+      window.clearTimeout(folderMenuCloseTimerRef.current);
+    }
+    folderMenuCloseTimerRef.current = window.setTimeout(() => {
+      setIsFolderMenuHovered(false);
+      folderMenuCloseTimerRef.current = null;
+    }, 200);
+  };
+
+  useEffect(() => {
+    return () => {
+      if (folderMenuCloseTimerRef.current !== null) {
+        window.clearTimeout(folderMenuCloseTimerRef.current);
+      }
+      if (attachmentNoticeTimerRef.current !== null) {
+        window.clearTimeout(attachmentNoticeTimerRef.current);
+      }
+    };
+  }, []);
+
+  const isFloatingFolderMenuVisible = isFolderMenuHovered || isFolderMenuPinned;
+
+  const systemFolders: Array<{ id: FolderId; label: string; icon: typeof Inbox }> = [
+    { id: 'inbox', label: 'Inbox', icon: Inbox },
+    { id: 'starred', label: 'Starred', icon: Star },
+    { id: 'scheduled', label: 'Scheduled', icon: Clock },
+    { id: 'sent', label: 'Sent', icon: Send },
+    { id: 'drafts', label: 'Drafts', icon: FileEdit },
+    { id: 'archive', label: 'Archive', icon: Archive },
+    { id: 'spam', label: 'Spam', icon: ShieldAlert },
+    { id: 'trash', label: 'Trash', icon: Trash2 },
+  ];
+
+  const folderCounts = useMemo(() => {
+    const map: Record<string, number> = {
+      inbox: 0,
+      starred: 0,
+      scheduled: 0,
+      sent: 0,
+      drafts: 0,
+      archive: 0,
+      spam: 0,
+      trash: 0,
+    };
+    for (const t of threads) {
+      if (t.folder === 'inbox' && t.isUnread && !t.isMuted) map.inbox += 1;
+      if (t.isStarred && t.folder !== 'trash') map.starred += 1;
+      if (t.folder === 'scheduled') map.scheduled += 1;
+      if (t.folder === 'sent') map.sent += 1;
+      if (t.folder === 'drafts') map.drafts += 1;
+      if (t.folder === 'archive') map.archive += 1;
+      if (t.folder === 'spam') map.spam += 1;
+      if (t.folder === 'trash') map.trash += 1;
+    }
+    return map;
+  }, [threads]);
+
+  const smartFolderCounts = useMemo(() => {
+    const counts: Record<string, number> = {};
+    for (const sf of smartFolders) {
+      counts[sf.id] = threads.filter((t) => evaluateSmartFolder(t, sf)).length;
+    }
+    return counts;
+  }, [smartFolders, threads]);
+
+  const handleSelectFolderFromMenu = (target: {
+    folder?: FolderId;
+    label?: string | null;
+    smartFolderId?: string | null;
+  }) => {
+    if (onNavigateFolder) {
+      onNavigateFolder(target, draft);
+      return;
+    }
+    handleBackToMailbox();
+  };
 
   const activeSignature = signatures.find((s) => s.id === draft.signatureId);
   const showSmartSuggestions = mailSettings?.showSmartSuggestions ?? true;
@@ -247,29 +374,146 @@ export function ComposeModal({
     });
   };
 
+  const totalAttachmentBytes = useMemo(
+    () => draft.attachments.reduce((sum, att) => sum + att.sizeBytes, 0),
+    [draft.attachments]
+  );
+
+  const showTransientAttachmentNotice = (message: string) => {
+    setAttachmentNotice(message);
+    if (attachmentNoticeTimerRef.current !== null) {
+      window.clearTimeout(attachmentNoticeTimerRef.current);
+    }
+    attachmentNoticeTimerRef.current = window.setTimeout(() => {
+      setAttachmentNotice('');
+      attachmentNoticeTimerRef.current = null;
+    }, 3200);
+  };
+
+  const attachFiles = (incoming: FileList | File[], source: 'picker' | 'drop' | 'paste') => {
+    const fileList = Array.from(incoming);
+    if (fileList.length === 0) return;
+
+    let runningBytes = draft.attachments.reduce((sum, att) => sum + att.sizeBytes, 0);
+    const added: EmailAttachment[] = [];
+    const oversizedNames: string[] = [];
+
+    fileList.forEach((file, idx) => {
+      const effectiveSize = file.size || 124800;
+      if (runningBytes + effectiveSize > MAX_TOTAL_ATTACHMENT_BYTES) {
+        oversizedNames.push(file.name);
+        return;
+      }
+      runningBytes += effectiveSize;
+      added.push({
+        id: `att-local-${Date.now()}-${idx}-${Math.random().toString(16).slice(2, 6)}`,
+        filename: file.name,
+        sizeBytes: effectiveSize,
+        mimeType: file.type || 'application/octet-stream',
+        sha256: Math.random().toString(16).slice(2, 18).padEnd(32, '0'),
+      });
+    });
+
+    if (added.length > 0) {
+      setDraft((prev) => ({ ...prev, attachments: [...prev.attachments, ...added] }));
+      const viaLabel =
+        source === 'drop'
+          ? 'via drag & drop'
+          : source === 'paste'
+            ? 'from clipboard'
+            : '';
+      showTransientAttachmentNotice(
+        `Attached ${added.length} ${added.length === 1 ? 'file' : 'files'}${viaLabel ? ` ${viaLabel}` : ''}.`
+      );
+    }
+
+    if (oversizedNames.length > 0) {
+      setValidationError(
+        `Skipped ${oversizedNames.join(', ')}: total attachments cannot exceed ${formatBytes(MAX_TOTAL_ATTACHMENT_BYTES)}.`
+      );
+    } else if (added.length > 0) {
+      setValidationError('');
+    }
+  };
+
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const files = e.target.files;
-    if (!files || files.length === 0) return;
-    const added: EmailAttachment[] = Array.from(files).map((file, idx) => ({
-      id: `att-local-${Date.now()}-${idx}`,
-      filename: file.name,
-      sizeBytes: file.size || 124800,
-      mimeType: file.type || 'application/octet-stream',
-      sha256: Math.random().toString(16).slice(2, 18).padEnd(32, '0'),
-    }));
-    setDraft((prev) => ({ ...prev, attachments: [...prev.attachments, ...added] }));
+    if (e.target.files && e.target.files.length > 0) {
+      attachFiles(e.target.files, 'picker');
+    }
     e.target.value = '';
   };
 
+  const isFileDragEvent = (e: React.DragEvent): boolean => {
+    const types = Array.from(e.dataTransfer?.types ?? []);
+    return types.includes('Files');
+  };
+
+  const handleComposeDragEnter = (e: React.DragEvent) => {
+    if (!isFileDragEvent(e)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    dragCounterRef.current += 1;
+    setIsDraggingFiles(true);
+  };
+
+  const handleComposeDragOver = (e: React.DragEvent) => {
+    if (!isFileDragEvent(e)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    if (e.dataTransfer) {
+      e.dataTransfer.dropEffect = 'copy';
+    }
+    if (!isDraggingFiles) {
+      setIsDraggingFiles(true);
+    }
+  };
+
+  const handleComposeDragLeave = (e: React.DragEvent) => {
+    if (!isFileDragEvent(e)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    dragCounterRef.current = Math.max(0, dragCounterRef.current - 1);
+    if (dragCounterRef.current === 0) {
+      setIsDraggingFiles(false);
+    }
+  };
+
+  const handleComposeDrop = (e: React.DragEvent) => {
+    if (!isFileDragEvent(e)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    dragCounterRef.current = 0;
+    setIsDraggingFiles(false);
+    if (e.dataTransfer?.files && e.dataTransfer.files.length > 0) {
+      attachFiles(e.dataTransfer.files, 'drop');
+    }
+  };
+
+  const handleBodyPaste = (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
+    const pastedFiles = e.clipboardData?.files;
+    if (pastedFiles && pastedFiles.length > 0) {
+      e.preventDefault();
+      attachFiles(pastedFiles, 'paste');
+    }
+  };
+
   const handleAttachSampleSpec = () => {
+    const sampleSize = 482400;
+    if (totalAttachmentBytes + sampleSize > MAX_TOTAL_ATTACHMENT_BYTES) {
+      setValidationError(
+        `Cannot attach sample PDF: total attachments cannot exceed ${formatBytes(MAX_TOTAL_ATTACHMENT_BYTES)}.`
+      );
+      return;
+    }
     const sample: EmailAttachment = {
       id: `att-sample-${Date.now()}`,
       filename: 'AlphaNova-SMTP-Compliance-Summary.pdf',
-      sizeBytes: 482400,
+      sizeBytes: sampleSize,
       mimeType: 'application/pdf',
       sha256: '9f86d081884c7d659a2feaa0c55ad015',
     };
     setDraft((prev) => ({ ...prev, attachments: [...prev.attachments, sample] }));
+    setValidationError('');
   };
 
   const handleRemoveAttachment = (id: string) => {
@@ -277,6 +521,10 @@ export function ComposeModal({
       ...prev,
       attachments: prev.attachments.filter((a) => a.id !== id),
     }));
+  };
+
+  const handleClearAllAttachments = () => {
+    setDraft((prev) => ({ ...prev, attachments: [] }));
   };
 
   const handleSubmit = (scheduledForOverride?: string) => {
@@ -311,10 +559,40 @@ export function ComposeModal({
       role="dialog"
       aria-modal="true"
       aria-label="Full-size compose message workspace"
+      onDragEnter={handleComposeDragEnter}
+      onDragOver={handleComposeDragOver}
+      onDragLeave={handleComposeDragLeave}
+      onDrop={handleComposeDrop}
     >
       {/* Full-Width Top Compose Header */}
       <header className="h-14 shrink-0 flex flex-wrap items-center justify-between gap-3 px-4 sm:px-6 border-b border-slate-200 dark:border-slate-800 bg-slate-50/90 dark:bg-slate-900/95">
-        <div className="flex items-center gap-3 min-w-0">
+        <div className="flex items-center gap-2.5 min-w-0">
+          <button
+            type="button"
+            onClick={() => setIsFolderMenuPinned((prev) => !prev)}
+            onMouseEnter={openFloatingFolderMenu}
+            onMouseLeave={scheduleCloseFloatingFolderMenu}
+            onFocus={openFloatingFolderMenu}
+            aria-expanded={isFloatingFolderMenuVisible}
+            aria-label={
+              isFolderMenuPinned ? 'Unpin mailbox folders menu' : 'Show mailbox folders menu'
+            }
+            title={
+              isFolderMenuPinned
+                ? 'Click to unpin mailbox folders and expand compose window'
+                : 'Hover to preview mailbox folders · Click to pin & auto-adjust compose window'
+            }
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              isFloatingFolderMenuVisible
+                ? 'border-blue-600 bg-blue-50 text-blue-800 dark:border-blue-500 dark:bg-blue-950/60 dark:text-blue-200'
+                : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200'
+            }`}
+          >
+            <Menu className="w-3.5 h-3.5 shrink-0" />
+            <span className="hidden sm:inline">Folders</span>
+            {isFolderMenuPinned && <Pin className="w-3 h-3 shrink-0 text-blue-700 dark:text-blue-300" />}
+          </button>
+
           <button
             type="button"
             onClick={handleBackToMailbox}
@@ -402,9 +680,271 @@ export function ComposeModal({
         </div>
       </header>
 
-      {/* Main Full-Size Compose Body Container */}
-      <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
-        <div className="w-full max-w-5xl mx-auto flex-1 min-h-0 flex flex-col border-x border-slate-100 dark:border-slate-900 bg-white dark:bg-slate-950">
+      {/* Main Full-Size Compose Body Container with Animated Left Floating Mailbox Folder Menu */}
+      <div className="relative flex-1 min-h-0 flex flex-col overflow-hidden">
+        {/* Left-Edge Hover Trigger Zone for Floating Folder Menu */}
+        <div
+          onMouseEnter={openFloatingFolderMenu}
+          onMouseLeave={scheduleCloseFloatingFolderMenu}
+          aria-hidden="true"
+          className={`flex items-center absolute inset-y-0 left-0 w-4 z-30 group ${
+            isFolderMenuPinned ? 'pointer-events-none' : 'cursor-pointer'
+          }`}
+        >
+          <span
+            className={`w-1.5 h-16 rounded-r-full bg-slate-300/90 dark:bg-slate-700/90 group-hover:bg-blue-600 dark:group-hover:bg-blue-400 transition-all duration-300 ease-out ${
+              isFloatingFolderMenuVisible
+                ? 'opacity-0 -translate-x-2'
+                : 'opacity-85 group-hover:opacity-100 group-hover:w-2'
+            }`}
+          />
+        </div>
+
+        {/* Animated Floating / Pinned Left Mailbox Folder Menu */}
+        <aside
+          aria-label="Mailbox folders floating menu"
+          onMouseEnter={openFloatingFolderMenu}
+          onMouseLeave={scheduleCloseFloatingFolderMenu}
+          onFocus={openFloatingFolderMenu}
+          onBlur={(e) => {
+            if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+              scheduleCloseFloatingFolderMenu();
+            }
+          }}
+          className={`absolute z-40 w-64 max-w-[calc(100vw-1.5rem)] border border-slate-200/90 dark:border-slate-700/90 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md flex flex-col overflow-hidden transform-gpu transition-all duration-300 ease-out ${
+            isFolderMenuPinned
+              ? 'top-3 bottom-3 left-3 rounded-xl shadow-2xl md:top-0 md:bottom-0 md:left-0 md:rounded-none md:border-y-0 md:border-l-0 md:border-r md:shadow-none md:bg-slate-50/90 dark:md:bg-slate-900/95'
+              : 'top-3 bottom-3 left-3 rounded-xl shadow-2xl'
+          } ${
+            isFloatingFolderMenuVisible
+              ? 'translate-x-0 scale-100 opacity-100 pointer-events-auto'
+              : '-translate-x-[calc(100%+20px)] scale-[0.97] opacity-0 pointer-events-none'
+          }`}
+        >
+          <div className="px-3.5 py-2.5 border-b border-slate-200/80 dark:border-slate-800 flex items-center justify-between gap-2 shrink-0 bg-slate-50/80 dark:bg-slate-900/80">
+            <div className="flex items-center gap-2 min-w-0">
+              <Inbox className="w-4 h-4 text-blue-700 dark:text-blue-400 shrink-0" />
+              <span className="text-xs font-semibold text-slate-900 dark:text-slate-100 truncate">
+                Mailbox Folders
+              </span>
+            </div>
+            <div className="flex items-center gap-1 shrink-0">
+              <button
+                type="button"
+                onClick={() => setIsFolderMenuPinned((prev) => !prev)}
+                className={`p-1 rounded transition-colors cursor-pointer ${
+                  isFolderMenuPinned
+                    ? 'bg-blue-50 text-blue-700 dark:bg-blue-950/60 dark:text-blue-300'
+                    : 'text-slate-400 hover:text-slate-700 hover:bg-slate-200/60 dark:hover:text-slate-200 dark:hover:bg-slate-800'
+                }`}
+                title={isFolderMenuPinned ? 'Unpin floating menu' : 'Pin floating menu open'}
+                aria-label={isFolderMenuPinned ? 'Unpin floating menu' : 'Pin floating menu open'}
+              >
+                {isFolderMenuPinned ? (
+                  <PinOff className="w-3.5 h-3.5" />
+                ) : (
+                  <Pin className="w-3.5 h-3.5" />
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setIsFolderMenuPinned(false);
+                  setIsFolderMenuHovered(false);
+                }}
+                className="p-1 rounded text-slate-400 hover:text-slate-700 hover:bg-slate-200/60 dark:hover:text-slate-200 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+                aria-label="Hide floating folder menu"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
+
+          <div
+            className={`flex-1 overflow-y-auto p-2 space-y-4 transition-all duration-300 ease-out ${
+              isFloatingFolderMenuVisible
+                ? 'opacity-100 translate-x-0'
+                : 'opacity-0 -translate-x-2'
+            }`}
+          >
+            {/* System Folders */}
+            <nav aria-label="Compose mailbox system folders" className="space-y-0.5">
+              {systemFolders.map((item) => {
+                const Icon = item.icon;
+                const isActive =
+                  !activeLabel && !activeSmartFolderId && activeFolder === item.id;
+                const count = folderCounts[item.id] ?? 0;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() =>
+                      handleSelectFolderFromMenu({
+                        folder: item.id,
+                        label: null,
+                        smartFolderId: null,
+                      })
+                    }
+                    className={`w-full flex items-center justify-between gap-2 px-3 py-1.5 rounded-lg text-xs transition-all duration-150 hover:translate-x-0.5 cursor-pointer ${
+                      isActive
+                        ? 'bg-blue-50 text-blue-800 font-semibold dark:bg-blue-950/60 dark:text-blue-200'
+                        : 'text-slate-700 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800/80'
+                    }`}
+                  >
+                    <span className="flex items-center gap-2.5 truncate">
+                      <Icon className="w-3.5 h-3.5 shrink-0" />
+                      <span className="truncate">{item.label}</span>
+                    </span>
+                    {count > 0 && (
+                      <span className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400 shrink-0">
+                        {count}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </nav>
+
+            {/* Smart Folders */}
+            {smartFolders.length > 0 && (
+              <div>
+                <div className="px-3 mb-1 text-[11px] font-semibold text-slate-400 dark:text-slate-500">
+                  Smart Folders
+                </div>
+                <div className="space-y-0.5">
+                  {smartFolders.map((sf) => {
+                    const isActive = activeSmartFolderId === sf.id;
+                    const count = smartFolderCounts[sf.id] ?? 0;
+                    return (
+                      <button
+                        key={sf.id}
+                        type="button"
+                        onClick={() =>
+                          handleSelectFolderFromMenu({
+                            smartFolderId: sf.id,
+                            label: null,
+                          })
+                        }
+                        className={`w-full flex items-center justify-between gap-2 px-3 py-1.5 rounded-lg text-xs transition-all duration-150 hover:translate-x-0.5 cursor-pointer ${
+                          isActive
+                            ? 'bg-blue-50 text-blue-800 font-semibold dark:bg-blue-950/60 dark:text-blue-200'
+                            : 'text-slate-700 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800/80'
+                        }`}
+                      >
+                        <span className="flex items-center gap-2.5 truncate">
+                          <Filter className="w-3.5 h-3.5 shrink-0 text-blue-600 dark:text-blue-400" />
+                          <span className="truncate">{sf.name}</span>
+                        </span>
+                        <span className="text-[11px] font-mono tabular-nums text-slate-400 shrink-0">
+                          {count}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            {/* Custom Folders */}
+            {customFolders.length > 0 && (
+              <div>
+                <div className="px-3 mb-1 text-[11px] font-semibold text-slate-400 dark:text-slate-500">
+                  Folders
+                </div>
+                <div className="space-y-0.5">
+                  {customFolders.map((folder) => {
+                    const isActive =
+                      !activeLabel && !activeSmartFolderId && activeFolder === folder;
+                    const count = threads.filter((t) => t.folder === folder).length;
+                    return (
+                      <button
+                        key={folder}
+                        type="button"
+                        onClick={() =>
+                          handleSelectFolderFromMenu({
+                            folder,
+                            label: null,
+                            smartFolderId: null,
+                          })
+                        }
+                        className={`w-full flex items-center justify-between gap-2 px-3 py-1.5 rounded-lg text-xs transition-all duration-150 hover:translate-x-0.5 cursor-pointer ${
+                          isActive
+                            ? 'bg-blue-50 text-blue-800 font-semibold dark:bg-blue-950/60 dark:text-blue-200'
+                            : 'text-slate-700 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800/80'
+                        }`}
+                      >
+                        <span className="flex items-center gap-2.5 truncate">
+                          <Folder className="w-3.5 h-3.5 shrink-0 text-slate-400" />
+                          <span className="truncate">{folder}</span>
+                        </span>
+                        {count > 0 && (
+                          <span className="text-[11px] font-mono tabular-nums text-slate-400 shrink-0">
+                            {count}
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            {/* Labels */}
+            {labels.length > 0 && (
+              <div>
+                <div className="px-3 mb-1 text-[11px] font-semibold text-slate-400 dark:text-slate-500">
+                  Labels
+                </div>
+                <div className="space-y-0.5">
+                  {labels.map((lbl) => {
+                    const isActive = activeLabel === lbl;
+                    const count = threads.filter(
+                      (t) => t.labels.includes(lbl) && t.folder !== 'trash'
+                    ).length;
+                    return (
+                      <button
+                        key={lbl}
+                        type="button"
+                        onClick={() =>
+                          handleSelectFolderFromMenu({
+                            label: lbl,
+                            smartFolderId: null,
+                          })
+                        }
+                        className={`w-full flex items-center justify-between gap-2 px-3 py-1.5 rounded-lg text-xs transition-all duration-150 hover:translate-x-0.5 cursor-pointer ${
+                          isActive
+                            ? 'bg-blue-50 text-blue-800 font-semibold dark:bg-blue-950/60 dark:text-blue-200'
+                            : 'text-slate-700 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800/80'
+                        }`}
+                      >
+                        <span className="flex items-center gap-2.5 truncate">
+                          <Tag className="w-3.5 h-3.5 shrink-0 text-slate-400" />
+                          <span className="truncate">{lbl}</span>
+                        </span>
+                        {count > 0 && (
+                          <span className="text-[11px] font-mono tabular-nums text-slate-400 shrink-0">
+                            {count}
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+          </div>
+
+          <div className="px-3.5 py-2 border-t border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/70 text-[11px] text-slate-500 dark:text-slate-400 shrink-0">
+            Selecting a folder saves your draft automatically.
+          </div>
+        </aside>
+
+        <div
+          className={`flex-1 min-h-0 flex flex-col min-w-0 transition-[padding] duration-300 ease-out ${
+            isFolderMenuPinned ? 'md:pl-64' : 'md:pl-0'
+          }`}
+        >
+          <div className="w-full max-w-5xl mx-auto flex-1 min-h-0 flex flex-col border-x border-slate-100 dark:border-slate-900 bg-white dark:bg-slate-950">
           {/* Address Fields */}
           <div className="px-4 sm:px-6 divide-y divide-slate-100 dark:divide-slate-800 text-sm shrink-0">
             <div className="flex items-center gap-3 py-2.5">
@@ -874,11 +1414,41 @@ export function ComposeModal({
             </div>
           </div>
 
-          {/* Body Editor */}
-          <div className="flex-1 flex flex-col overflow-y-auto px-4 sm:px-6 py-4 gap-4">
+          {/* Body Editor + Drag-and-Drop Overlay */}
+          <div className="relative flex-1 flex flex-col overflow-y-auto px-4 sm:px-6 py-4 gap-4">
+            {isDraggingFiles && (
+              <div
+                aria-live="polite"
+                className="pointer-events-none absolute inset-3 z-20 rounded-xl border-2 border-dashed border-blue-600 dark:border-blue-400 bg-blue-50/90 dark:bg-blue-950/85 backdrop-blur-xs flex flex-col items-center justify-center gap-2 text-center px-6"
+              >
+                <div className="w-11 h-11 rounded-full bg-blue-100 dark:bg-blue-900/80 text-blue-700 dark:text-blue-300 flex items-center justify-center">
+                  <Upload className="w-5 h-5" />
+                </div>
+                <div className="text-sm font-semibold text-blue-950 dark:text-blue-100">
+                  Drop files here to attach to this email
+                </div>
+                <p className="text-xs text-blue-800/80 dark:text-blue-200/80">
+                  Multiple files supported · Remaining allowance{' '}
+                  <span className="font-mono font-semibold tabular-nums">
+                    {formatBytes(Math.max(0, MAX_TOTAL_ATTACHMENT_BYTES - totalAttachmentBytes))}
+                  </span>
+                </p>
+              </div>
+            )}
+
             {validationError && (
               <div className="text-xs font-medium text-red-700 dark:text-red-400 bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900 rounded px-3 py-2">
                 {validationError}
+              </div>
+            )}
+
+            {attachmentNotice && (
+              <div
+                role="status"
+                className="text-xs font-medium text-emerald-800 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-900 rounded px-3 py-2 flex items-center gap-2"
+              >
+                <Check className="w-3.5 h-3.5 shrink-0" />
+                <span>{attachmentNotice}</span>
               </div>
             )}
 
@@ -886,8 +1456,9 @@ export function ComposeModal({
               ref={textareaRef}
               value={draft.body}
               onChange={(e) => setDraft((prev) => ({ ...prev, body: e.target.value }))}
-              placeholder="Write your message..."
-              className={`flex-1 w-full min-h-[260px] resize-none bg-transparent leading-relaxed text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none ${fontFamilyClass} ${fontSizeClass}`}
+              onPaste={handleBodyPaste}
+              placeholder="Write your message... (or drag & drop files anywhere to attach)"
+              className={`flex-1 w-full min-h-[240px] resize-none bg-transparent leading-relaxed text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none ${fontFamilyClass} ${fontSizeClass}`}
             />
 
             {activeSignature && (
@@ -906,34 +1477,80 @@ export function ComposeModal({
               </div>
             )}
 
-            {draft.attachments.length > 0 && (
-              <div className="pt-2 border-t border-slate-100 dark:border-slate-800 space-y-1.5">
-                {draft.attachments.map((att) => (
-                  <div
-                    key={att.id}
-                    className="flex items-center justify-between gap-3 px-3 py-2 rounded border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/60 text-xs"
-                  >
-                    <div className="flex items-center gap-2 min-w-0">
-                      <FileText className="w-3.5 h-3.5 text-slate-500 shrink-0" />
-                      <span className="font-medium text-slate-800 dark:text-slate-200 truncate">
-                        {att.filename}
-                      </span>
-                      <span className="text-slate-400 tabular-nums shrink-0">
-                        {formatBytes(att.sizeBytes)}
-                      </span>
-                    </div>
+            {/* Inline Drag & Drop Attachment Zone + Attached Files List */}
+            <div className="pt-3 border-t border-slate-100 dark:border-slate-800 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400">
+                <span className="font-medium text-slate-700 dark:text-slate-300">
+                  Attachments ({draft.attachments.length})
+                </span>
+                <div className="flex items-center gap-3">
+                  <span className="font-mono tabular-nums">
+                    {formatBytes(totalAttachmentBytes)} / {formatBytes(MAX_TOTAL_ATTACHMENT_BYTES)}
+                  </span>
+                  {draft.attachments.length > 1 && (
                     <button
                       type="button"
-                      onClick={() => handleRemoveAttachment(att.id)}
-                      className="text-slate-400 hover:text-red-600 dark:hover:text-red-400 shrink-0 cursor-pointer"
-                      aria-label={`Remove ${att.filename}`}
+                      onClick={handleClearAllAttachments}
+                      className="text-slate-500 hover:text-red-600 dark:hover:text-red-400 font-medium cursor-pointer"
                     >
-                      <X className="w-3.5 h-3.5" />
+                      Remove all
                     </button>
-                  </div>
-                ))}
+                  )}
+                </div>
               </div>
-            )}
+
+              <button
+                type="button"
+                onClick={() => fileInputRef.current?.click()}
+                className={`w-full flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-lg border border-dashed text-left transition-colors cursor-pointer ${
+                  isDraggingFiles
+                    ? 'border-blue-600 bg-blue-50/80 dark:border-blue-400 dark:bg-blue-950/50 text-blue-800 dark:text-blue-200'
+                    : 'border-slate-300 dark:border-slate-700 bg-slate-50/60 dark:bg-slate-900/40 hover:border-blue-500 hover:bg-blue-50/40 dark:hover:border-blue-500 dark:hover:bg-blue-950/30 text-slate-600 dark:text-slate-300'
+                }`}
+              >
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <Upload className="w-4 h-4 text-blue-600 dark:text-blue-400 shrink-0" />
+                  <span className="text-xs truncate">
+                    <span className="font-semibold text-slate-800 dark:text-slate-100">
+                      Drag &amp; drop files here
+                    </span>{' '}
+                    or click to browse (supports multiple files &amp; clipboard paste)
+                  </span>
+                </div>
+                <span className="hidden sm:inline text-[11px] font-mono text-slate-400 dark:text-slate-500 whitespace-nowrap shrink-0">
+                  Max 25 MB
+                </span>
+              </button>
+
+              {draft.attachments.length > 0 && (
+                <div className="space-y-1.5">
+                  {draft.attachments.map((att) => (
+                    <div
+                      key={att.id}
+                      className="flex items-center justify-between gap-3 px-3 py-2 rounded border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/60 text-xs"
+                    >
+                      <div className="flex items-center gap-2 min-w-0">
+                        <FileText className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+                        <span className="font-medium text-slate-800 dark:text-slate-200 truncate">
+                          {att.filename}
+                        </span>
+                        <span className="text-slate-400 font-mono tabular-nums shrink-0">
+                          {formatBytes(att.sizeBytes)}
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => handleRemoveAttachment(att.id)}
+                        className="text-slate-400 hover:text-red-600 dark:hover:text-red-400 shrink-0 cursor-pointer"
+                        aria-label={`Remove ${att.filename}`}
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
           </div>
 
           {/* Inline Save as Template Bar */}
@@ -999,11 +1616,16 @@ export function ComposeModal({
               </button>
             </div>
           )}
+          </div>
         </div>
       </div>
 
-      {/* Full-Width Bottom Compose Action Bar */}
-      <footer className="relative shrink-0 border-t border-slate-200 dark:border-slate-800 bg-slate-50/90 dark:bg-slate-900/95">
+      {/* Full-Width Bottom Compose Action Bar (Auto-aligns when Mailbox Folder Menu is Pinned) */}
+      <footer
+        className={`relative shrink-0 border-t border-slate-200 dark:border-slate-800 bg-slate-50/90 dark:bg-slate-900/95 transition-[padding] duration-300 ease-out ${
+          isFolderMenuPinned ? 'md:pl-64' : 'md:pl-0'
+        }`}
+      >
         <div className="w-full max-w-5xl mx-auto flex flex-wrap items-center justify-between gap-3 px-4 sm:px-6 py-3">
           <div className="flex flex-wrap items-center gap-2">
             <div className="relative">

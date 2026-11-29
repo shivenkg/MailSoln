@@ -9,6 +9,7 @@ import {
   Clock,
   Copy,
   Globe,
+  KeyRound,
   Lock,
   MailCheck,
   MinusCircle,
@@ -61,6 +62,7 @@ interface AdminConsoleViewProps {
     userId: string,
     status: ManagedUser['status']
   ) => void;
+  onResetUserDefaultPassword: (tenantId: string, userEmail?: string) => void;
   onAddResource: (
     tenantId: string,
     resource: Omit<ResourceMailbox, 'id' | 'calendarSourceId'>
@@ -117,6 +119,7 @@ export function AdminConsoleView({
   onVerifyDomainDns,
   onProvisionUser,
   onUpdateUserStatus,
+  onResetUserDefaultPassword,
   onAddResource,
   onUpdateResource,
   onDeleteResource,
@@ -970,9 +973,19 @@ export function AdminConsoleView({
                     className="w-full pl-8 pr-3 py-1.5 text-xs rounded-md border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100"
                   />
                 </div>
-                <span className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
-                  Showing {filteredUsers.length} of {tenant.users.length} directory accounts
-                </span>
+                <div className="flex flex-wrap items-center gap-3">
+                  <span className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+                    Showing {filteredUsers.length} of {tenant.users.length} directory accounts
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => onResetUserDefaultPassword(tenant.id)}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+                  >
+                    <KeyRound className="w-3.5 h-3.5 text-blue-700 dark:text-blue-400" />
+                    Reset All to Default Password
+                  </button>
+                </div>
               </div>
 
               <div className="rounded-lg border border-slate-200 dark:border-slate-800 overflow-x-auto bg-white dark:bg-slate-950">
@@ -1065,6 +1078,14 @@ export function AdminConsoleView({
                             </span>
                           </td>
                           <td className="py-3 pl-3 pr-5 text-right whitespace-nowrap space-x-3">
+                            <button
+                              type="button"
+                              onClick={() => onResetUserDefaultPassword(tenant.id, user.email)}
+                              className="text-blue-700 hover:text-blue-900 dark:text-blue-400 dark:hover:text-blue-300 font-medium cursor-pointer"
+                              title="Reset this user's password to the workspace default password"
+                            >
+                              Reset Password
+                            </button>
                             <button
                               type="button"
                               onClick={() =>
@@ -2730,6 +2751,10 @@ export function AdminConsoleView({
                     Require password &amp; MFA enrollment on first sign-in
                   </label>
                 </div>
+
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                  Newly provisioned accounts are automatically initialized on the server with the workspace default password (salted per-user scrypt hash).
+                </p>
               </div>
             </div>
 

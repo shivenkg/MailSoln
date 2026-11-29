@@ -86,6 +86,7 @@ import {
 } from './data/seedData';
 import { buildSearchIndex } from './utils/searchIndex';
 import { runAutoArchiveSweep } from './utils/autoArchiveEngine';
+import { runSmartFolderAutoClassification } from './utils/smartFolders';
 import { buildMailboxExportArtifact, filterThreadsForExport } from './utils/mailboxExport';
 import {
   cycleMessageReadReceiptStatus,
@@ -101,6 +102,7 @@ import {
   fetchAuthStatus,
   logoutFromMailbox,
   provisionDirectoryUser,
+  resetUserDefaultPassword,
   type AuthSessionResult,
 } from './utils/authClient';
 import { clearQuickCategoryCache } from './utils/quickCategoryClient';
@@ -219,7 +221,37 @@ export default function App() {
   const [themeMode, setThemeMode] = useState<ThemeMode>(loadSavedThemeMode);
   const [mailSettings, setMailSettings] = useState<UserMailSettings>(loadSavedMailSettings);
   const [isSideMenuOpen, setIsSideMenuOpen] = useState(true);
+  const [isNavRailHovered, setIsNavRailHovered] = useState(false);
+  const navRailCloseTimerRef = useRef<number | null>(null);
   const [workspaceMinimized, setWorkspaceMinimized] = useState(false);
+
+  const openFloatingNavRail = () => {
+    if (navRailCloseTimerRef.current !== null) {
+      window.clearTimeout(navRailCloseTimerRef.current);
+      navRailCloseTimerRef.current = null;
+    }
+    setIsNavRailHovered(true);
+  };
+
+  const scheduleCloseFloatingNavRail = () => {
+    if (navRailCloseTimerRef.current !== null) {
+      window.clearTimeout(navRailCloseTimerRef.current);
+    }
+    navRailCloseTimerRef.current = window.setTimeout(() => {
+      setIsNavRailHovered(false);
+      navRailCloseTimerRef.current = null;
+    }, 180);
+  };
+
+  useEffect(() => {
+    return () => {
+      if (navRailCloseTimerRef.current !== null) {
+        window.clearTimeout(navRailCloseTimerRef.current);
+      }
+    };
+  }, []);
+
+  const isFloatingNavVisible = isNavRailHovered || showOnboardingTour;
   const { getMinimizedWorkspaceFrame } = useAdaptiveWindowSize();
   const [showProfileMenu, setShowProfileMenu] = useState(false);
   const [profileModalTab, setProfileModalTab] = useState<
@@ -233,7 +265,7 @@ export default function App() {
   );
   const [customFolders, setCustomFolders] = useState<string[]>(INITIAL_CUSTOM_FOLDERS);
   const [smartFolders, setSmartFolders] = useState<SmartFolder[]>(INITIAL_SMART_FOLDERS);
-  const [labels] = useState<string[]>(INITIAL_LABELS);
+  const [labels, setLabels] = useState<string[]>(INITIAL_LABELS);
   const [rules, setRules] = useState<MailRule[]>(INITIAL_RULES);
   const [autoArchiveRules, setAutoArchiveRules] = useState<AutoArchiveRule[]>(
     INITIAL_AUTO_ARCHIVE_RULES
@@ -1218,18 +1250,50 @@ export default function App() {
     const replyInternalId = `msg-${nowTs}`;
     const targetThread = threads.find((t) => t.id === threadId);
     const replyMsgId = `<${nowTs}@mx1.acme-corp.com>`;
+    const lowerMe = activeUser.email.toLowerCase();
     const lastExistingMsg = targetThread?.messages[targetThread.messages.length - 1];
+    const lastExternalMsg = targetThread
+      ? [...targetThread.messages]
+          .reverse()
+          .find((m) => m.from.email.toLowerCase() !== lowerMe)
+      : undefined;
+    const primaryReplyRecipient =
+      lastExternalMsg?.from ??
+      lastExistingMsg?.to.find((p) => p.email.toLowerCase() !== lowerMe) ??
+      lastExistingMsg?.from;
+
     const resolvedToList =
       mode === 'forward' && forwardTo
         ? [{ name: forwardTo.split('@')[0], email: forwardTo }]
-        : lastExistingMsg
-          ? [lastExistingMsg.from]
+        : primaryReplyRecipient
+          ? [primaryReplyRecipient]
           : [];
+
+    const resolvedCcList = (() => {
+      if (mode !== 'replyAll' || !targetThread) return undefined;
+      const seen = new Set<string>([
+        lowerMe,
+        ...resolvedToList.map((p) => p.email.toLowerCase()),
+      ]);
+      const others = [];
+      for (const msg of targetThread.messages) {
+        for (const p of [msg.from, ...msg.to, ...(msg.cc ?? [])]) {
+          const key = p.email.toLowerCase();
+          if (key && !seen.has(key)) {
+            seen.add(key);
+            others.push(p);
+          }
+        }
+      }
+      return others.length > 0 ? others : undefined;
+    })();
+
+    const allTrackedRecipients = [...resolvedToList, ...(resolvedCcList ?? [])];
     const replyRecipient = resolvedToList[0]?.email ?? '';
 
     const receiptRecord =
-      requestReadReceipt && resolvedToList.length > 0
-        ? registerReadReceiptTracking(replyInternalId, resolvedToList, false)
+      requestReadReceipt && allTrackedRecipients.length > 0
+        ? registerReadReceiptTracking(replyInternalId, allTrackedRecipients, false)
         : undefined;
     if (receiptRecord) {
       setReadReceipts((prev) => ({ ...prev, [replyInternalId]: receiptRecord }));
@@ -1238,11 +1302,6 @@ export default function App() {
     setThreads((prev) =>
       prev.map((thread) => {
         if (thread.id !== threadId) return thread;
-        const lastMsg = thread.messages[thread.messages.length - 1];
-        const toList =
-          mode === 'forward' && forwardTo
-            ? [{ name: forwardTo.split('@')[0], email: forwardTo }]
-            : [lastMsg.from];
         return {
           ...thread,
           folder: thread.isMuted ? 'archive' : thread.folder,
@@ -1254,12 +1313,13 @@ export default function App() {
             {
               id: replyInternalId,
               from: {
-                name: CURRENT_USER.name,
-                email: CURRENT_USER.email,
-                avatar: CURRENT_USER.avatar,
-                title: CURRENT_USER.title,
+                name: activeUser.name,
+                email: activeUser.email,
+                avatar: activeUser.avatar,
+                title: activeUser.title,
               },
-              to: toList,
+              to: resolvedToList,
+              cc: resolvedCcList,
               sentAt: new Date().toISOString(),
               displayTime: nowDisplay,
               bodyParagraphs: body.split('\n\n'),
@@ -1273,7 +1333,7 @@ export default function App() {
                 tlsVersion: 'TLSv1.3 (TLS_AES_256_GCM_SHA384)',
                 mtaSts: 'enforced',
                 messageId: replyMsgId,
-                returnPath: CURRENT_USER.email,
+                returnPath: activeUser.email,
                 sourceIp: '198.51.100.40',
               },
               readReceiptRequested: Boolean(requestReadReceipt),
@@ -1296,7 +1356,7 @@ export default function App() {
             ? maybeRecordJournalCopy(ten, {
                 originalMessageId: replyMsgId,
                 direction: replyDirection,
-                sender: CURRENT_USER.email,
+                sender: activeUser.email,
                 recipient: replyRecipient,
                 subject: `${mode === 'forward' ? 'Fwd: ' : 'Re: '}${targetThread.subject}`,
               })
@@ -1308,7 +1368,9 @@ export default function App() {
     notify(
       mode === 'forward'
         ? `Forwarded to ${forwardTo}${requestReadReceipt ? ' (read receipt requested)' : ''}.`
-        : `Reply sent via TLS 1.3${requestReadReceipt ? ' with read receipt tracking' : ''}.`
+        : `${mode === 'replyAll' ? 'Reply all' : 'Reply'} sent via TLS 1.3${
+            requestReadReceipt ? ' with read receipt tracking' : ''
+          }.`
     );
   };
 
@@ -1372,18 +1434,97 @@ export default function App() {
     notify('Created linked follow-up task.');
   };
 
-  // Smart Folder Handlers
+  // Smart Folder & Automatic Classification Handlers
+  const applySmartFolderAutoClassification = (
+    foldersSource: SmartFolder[],
+    targetSmartFolderId?: string,
+    silent = false
+  ) => {
+    const result = runSmartFolderAutoClassification(
+      threadsRef.current,
+      foldersSource,
+      targetSmartFolderId
+    );
+    if (result.updatedThreadCount > 0) {
+      setThreads(result.nextThreads);
+    }
+    setSmartFolders(result.nextSmartFolders);
+    if (result.appliedLabels.length > 0) {
+      setLabels((prev) => {
+        const next = [...prev];
+        for (const lbl of result.appliedLabels) {
+          if (!next.some((existing) => existing.toLowerCase() === lbl.toLowerCase())) {
+            next.push(lbl);
+          }
+        }
+        return next;
+      });
+    }
+    if (!silent) {
+      if (result.matchedThreadCount > 0) {
+        notify(
+          `Auto-classification matched ${result.matchedThreadCount} ${
+            result.matchedThreadCount === 1 ? 'thread' : 'threads'
+          }${
+            result.updatedThreadCount > 0
+              ? ` and updated ${result.updatedThreadCount}`
+              : ' (all already classified)'
+          }.`
+        );
+      } else {
+        notify('Auto-classification ran. No threads matched the active rule criteria.');
+      }
+    }
+  };
+
+  const handleRunSmartFolderClassification = (smartFolderId?: string) => {
+    applySmartFolderAutoClassification(smartFolders, smartFolderId, false);
+  };
+
+  const handleToggleSmartFolderAutoClassify = (smartFolderId: string) => {
+    let toggledName = '';
+    let nextEnabled = false;
+    const nextFolders = smartFolders.map((sf) => {
+      if (sf.id !== smartFolderId) return sf;
+      toggledName = sf.name;
+      nextEnabled = !Boolean(sf.autoClassify?.enabled);
+      return {
+        ...sf,
+        autoClassify: {
+          ...(sf.autoClassify ?? { enabled: false }),
+          enabled: nextEnabled,
+        },
+      };
+    });
+    setSmartFolders(nextFolders);
+    if (nextEnabled) {
+      applySmartFolderAutoClassification(nextFolders, smartFolderId, false);
+    } else if (toggledName) {
+      notify(`Paused automatic classification for "${toggledName}".`);
+    }
+  };
+
   const handleAddSmartFolder = (folder: Omit<SmartFolder, 'id'>) => {
     const created: SmartFolder = { ...folder, id: `sf-${Date.now()}` };
-    setSmartFolders((prev) => [...prev, created]);
+    const nextFolders = [...smartFolders, created];
+    setSmartFolders(nextFolders);
     setActiveLabel(null);
     setActiveSmartFolderId(created.id);
-    notify(`Created Smart Folder "${created.name}".`);
+    if (created.autoClassify?.enabled) {
+      applySmartFolderAutoClassification(nextFolders, created.id, false);
+    } else {
+      notify(`Created Smart Folder "${created.name}".`);
+    }
   };
 
   const handleUpdateSmartFolder = (updated: SmartFolder) => {
-    setSmartFolders((prev) => prev.map((sf) => (sf.id === updated.id ? updated : sf)));
-    notify(`Updated Smart Folder "${updated.name}".`);
+    const nextFolders = smartFolders.map((sf) => (sf.id === updated.id ? updated : sf));
+    setSmartFolders(nextFolders);
+    if (updated.autoClassify?.enabled) {
+      applySmartFolderAutoClassification(nextFolders, updated.id, false);
+    } else {
+      notify(`Updated Smart Folder "${updated.name}".`);
+    }
   };
 
   const handleDeleteSmartFolder = (id: string) => {
@@ -2227,6 +2368,36 @@ export default function App() {
     );
   };
 
+  const handleResetUserDefaultPassword = (tenantId: string, userEmail?: string) => {
+    void resetUserDefaultPassword(
+      userEmail ? { email: userEmail } : { tenantId, resetAll: true }
+    )
+      .then((result) => {
+        setTenants((prev) =>
+          prev.map((ten) =>
+            ten.id === tenantId
+              ? {
+                  ...ten,
+                  auditLogs: appendAudit(
+                    ten,
+                    'PASSWORD_RESET_DEFAULT',
+                    userEmail
+                      ? `mailbox:${userEmail} · reset to workspace default (scrypt)`
+                      : `tenant:${ten.name} · ${result.resetCount} account(s) reset to workspace default`
+                  ),
+                }
+              : ten
+          )
+        );
+        notify(result.message);
+      })
+      .catch((err) => {
+        notify(
+          err instanceof Error ? err.message : 'Unable to reset mailbox password to default.'
+        );
+      });
+  };
+
   const handleUpdateUserStatus = (
     tenantId: string,
     userId: string,
@@ -2915,9 +3086,12 @@ export default function App() {
           <button
             type="button"
             onClick={() => setIsSideMenuOpen((prev) => !prev)}
+            onMouseEnter={openFloatingNavRail}
+            onMouseLeave={scheduleCloseFloatingNavRail}
+            onFocus={openFloatingNavRail}
             aria-expanded={isSideMenuOpen}
-            aria-label={isSideMenuOpen ? 'Hide side menubar' : 'Show side menubar'}
-            title={isSideMenuOpen ? 'Hide side menubar' : 'Show side menubar'}
+            aria-label={isSideMenuOpen ? 'Hide mailbox folders sidebar' : 'Show mailbox folders sidebar'}
+            title="Hover for navigation bar · Click to toggle folder sidebar"
             className="inline-flex items-center justify-center p-1.5 rounded-md border border-slate-200 dark:border-slate-800 text-slate-600 hover:text-slate-950 hover:bg-slate-100 dark:text-slate-300 dark:hover:text-white dark:hover:bg-slate-900 transition-colors shrink-0 cursor-pointer"
           >
             <Menu className="w-4 h-4" />
@@ -3187,26 +3361,40 @@ export default function App() {
         </div>
       </header>
 
-      {/* Main Workspace Frame: Left App Rail + Active Module */}
-      <div className="flex-1 flex min-h-0 overflow-hidden">
-        {/* Desktop Left Navigation Rail */}
+      {/* Main Workspace Frame: Hover-Reveal Floating App Rail + Active Module */}
+      <div className="relative flex-1 flex min-h-0 overflow-hidden">
+        {/* Left-Edge Hover Sensor for Floating Navigation Bar */}
+        <div
+          onMouseEnter={openFloatingNavRail}
+          onMouseLeave={scheduleCloseFloatingNavRail}
+          aria-hidden="true"
+          className="hidden sm:flex items-center absolute inset-y-0 left-0 w-3.5 z-40 group cursor-pointer"
+        >
+          <span
+            className={`w-1 h-12 rounded-r-full bg-slate-300/80 dark:bg-slate-700/80 group-hover:bg-blue-600 dark:group-hover:bg-blue-400 transition-all duration-200 ${
+              isFloatingNavVisible ? 'opacity-0' : 'opacity-80 group-hover:opacity-100'
+            }`}
+          />
+        </div>
+
+        {/* Desktop Hover-Reveal Floating Left Navigation Rail */}
         <nav
           data-tour="nav-rail"
           aria-label="Workspace modules"
-          className={`${
-            isSideMenuOpen ? 'hidden sm:flex' : 'hidden'
-          } w-[68px] shrink-0 flex-col items-center py-3 gap-1.5 border-r border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/70`}
+          onMouseEnter={openFloatingNavRail}
+          onMouseLeave={scheduleCloseFloatingNavRail}
+          onFocus={openFloatingNavRail}
+          onBlur={(e) => {
+            if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+              scheduleCloseFloatingNavRail();
+            }
+          }}
+          className={`hidden sm:flex w-[72px] flex-col items-center py-2.5 gap-1.5 absolute top-3 bottom-3 left-2.5 z-40 rounded-xl border border-slate-200/90 dark:border-slate-700/90 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md shadow-xl overflow-y-auto transition-all duration-200 ease-out ${
+            isFloatingNavVisible
+              ? 'translate-x-0 opacity-100 pointer-events-auto'
+              : '-translate-x-[calc(100%+16px)] opacity-0 pointer-events-none'
+          }`}
         >
-          <button
-            type="button"
-            onClick={() => setIsSideMenuOpen(false)}
-            title="Hide side menubar"
-            aria-label="Hide side menubar"
-            className="w-13 py-1.5 mb-1 flex items-center justify-center rounded-md text-slate-500 hover:text-slate-950 hover:bg-slate-200/70 dark:text-slate-400 dark:hover:text-white dark:hover:bg-slate-800 transition-colors cursor-pointer"
-          >
-            <Menu className="w-4 h-4" />
-          </button>
-
           {(Object.keys(SECTION_META) as WorkspaceSection[]).map((key) => {
             const meta = SECTION_META[key];
             const Icon = meta.icon;
@@ -3225,7 +3413,7 @@ export default function App() {
                 <button
                   type="button"
                   onClick={() => handleOpenSectionFromRail(key)}
-                  className={`relative w-13 py-2 flex flex-col items-center justify-center gap-1 rounded-md transition-colors cursor-pointer ${
+                  className={`relative w-13 py-2 flex flex-col items-center justify-center gap-1 rounded-md transition-colors cursor-pointer shrink-0 ${
                     active
                       ? 'bg-blue-50 text-blue-700 dark:bg-blue-950/70 dark:text-blue-300'
                       : 'text-slate-600 hover:text-slate-950 hover:bg-slate-200/60 dark:text-slate-400 dark:hover:text-slate-100 dark:hover:bg-slate-800'
@@ -3243,7 +3431,7 @@ export default function App() {
                   <button
                     type="button"
                     onClick={handleOpenArchiveFromRail}
-                    className={`relative w-13 py-2 flex flex-col items-center justify-center gap-1 rounded-md transition-colors cursor-pointer ${
+                    className={`relative w-13 py-2 flex flex-col items-center justify-center gap-1 rounded-md transition-colors cursor-pointer shrink-0 ${
                       isArchiveNavActive
                         ? 'bg-blue-50 text-blue-700 dark:bg-blue-950/70 dark:text-blue-300'
                         : 'text-slate-600 hover:text-slate-950 hover:bg-slate-200/60 dark:text-slate-400 dark:hover:text-slate-100 dark:hover:bg-slate-800'
@@ -3267,7 +3455,7 @@ export default function App() {
             onClick={() => void handleLogout()}
             title={`Sign out of ${activeUser.email}`}
             aria-label="Sign out of mailbox"
-            className="mt-auto w-13 py-2 flex flex-col items-center justify-center gap-1 rounded-md text-slate-500 hover:text-rose-700 hover:bg-rose-50 dark:text-slate-400 dark:hover:text-rose-400 dark:hover:bg-rose-950/40 transition-colors cursor-pointer"
+            className="mt-auto w-13 py-2 flex flex-col items-center justify-center gap-1 rounded-md text-slate-500 hover:text-rose-700 hover:bg-rose-50 dark:text-slate-400 dark:hover:text-rose-400 dark:hover:bg-rose-950/40 transition-colors cursor-pointer shrink-0"
           >
             <LogOut className="w-4 h-4" />
             <span className="text-[10px] font-medium whitespace-nowrap">Sign Out</span>
@@ -3327,6 +3515,8 @@ export default function App() {
               onAddSmartFolder={handleAddSmartFolder}
               onUpdateSmartFolder={handleUpdateSmartFolder}
               onDeleteSmartFolder={handleDeleteSmartFolder}
+              onRunSmartFolderClassification={handleRunSmartFolderClassification}
+              onToggleSmartFolderAutoClassify={handleToggleSmartFolderAutoClassify}
               onOpenCompose={handleOpenCompose}
               onInlineReply={handleInlineReply}
               onCreateTaskFromThread={handleCreateTaskFromThread}
@@ -3520,6 +3710,7 @@ export default function App() {
                       id: `sub-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
                       title: subTask.title,
                       completed: false,
+                      startDate: subTask.startDate,
                       dueDate: subTask.dueDate,
                       assignee: subTask.assignee,
                     };
@@ -3556,6 +3747,30 @@ export default function App() {
                 );
                 notify('Sub-task removed.');
               }}
+              onUpdateTaskDates={(taskId, nextStartDate, nextDueDate) => {
+                setTasks((prev) =>
+                  prev.map((t) =>
+                    t.id === taskId
+                      ? { ...t, startDate: nextStartDate, dueDate: nextDueDate }
+                      : t
+                  )
+                );
+              }}
+              onUpdateSubTaskDates={(taskId, subTaskId, nextStartDate, nextDueDate) => {
+                setTasks((prev) =>
+                  prev.map((t) => {
+                    if (t.id !== taskId) return t;
+                    return {
+                      ...t,
+                      subTasks: (t.subTasks ?? []).map((st) =>
+                        st.id === subTaskId
+                          ? { ...st, startDate: nextStartDate, dueDate: nextDueDate }
+                          : st
+                      ),
+                    };
+                  })
+                );
+              }}
               onOpenLinkedThread={(threadId) => {
                 setSection('mail');
                 setActiveFolder('inbox');
@@ -3576,6 +3791,7 @@ export default function App() {
               onVerifyDomainDns={handleVerifyDomainDns}
               onProvisionUser={handleProvisionUser}
               onUpdateUserStatus={handleUpdateUserStatus}
+              onResetUserDefaultPassword={handleResetUserDefaultPassword}
               onAddResource={handleAddResource}
               onUpdateResource={handleUpdateResource}
               onDeleteResource={handleDeleteResource}
@@ -3660,6 +3876,12 @@ export default function App() {
           mailSettings={mailSettings}
           senderName={activeUser.name}
           senderEmail={activeUser.email}
+          activeFolder={activeFolder}
+          activeLabel={activeLabel}
+          activeSmartFolderId={activeSmartFolderId}
+          customFolders={customFolders}
+          smartFolders={smartFolders}
+          labels={labels}
           onClose={() => {
             setComposeDraft(null);
             setSection('mail');
@@ -3675,6 +3897,29 @@ export default function App() {
               setComposeDraft(null);
             }
             setSection('mail');
+          }}
+          onNavigateFolder={(target, currentDraft) => {
+            if (
+              currentDraft.to.trim() ||
+              currentDraft.subject.trim() ||
+              currentDraft.body.trim()
+            ) {
+              handleSaveDraft(currentDraft);
+            } else {
+              setComposeDraft(null);
+            }
+            setSection('mail');
+            if (target.smartFolderId) {
+              setActiveLabel(null);
+              setActiveSmartFolderId(target.smartFolderId);
+            } else if (target.label) {
+              setActiveSmartFolderId(null);
+              setActiveLabel(target.label);
+            } else if (target.folder) {
+              setActiveSmartFolderId(null);
+              setActiveLabel(null);
+              setActiveFolder(target.folder);
+            }
           }}
           onSend={handleSendMessage}
           onSaveDraft={handleSaveDraft}
