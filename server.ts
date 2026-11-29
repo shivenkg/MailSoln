@@ -36,6 +36,7 @@ const SESSION_SIGNING_SECRET =
 const SESSION_TTL_MS = 1000 * 60 * 60 * 12; // 12 hours
 
 type MailboxUserRole = 'Super Admin' | 'Tenant Admin' | 'Security Auditor' | 'Member';
+type DnsAccessLevel = 'none' | 'read' | 'verify' | 'manage';
 
 const ALLOWED_ROLES = new Set<MailboxUserRole>([
   'Super Admin',
@@ -43,6 +44,44 @@ const ALLOWED_ROLES = new Set<MailboxUserRole>([
   'Security Auditor',
   'Member',
 ]);
+
+const ALLOWED_DNS_ACCESS_LEVELS = new Set<DnsAccessLevel>([
+  'none',
+  'read',
+  'verify',
+  'manage',
+]);
+
+const ALLOWED_RBAC_PERMISSIONS = new Set<string>([
+  'manage_domains_dns',
+  'provision_mailboxes',
+  'manage_dlp',
+  'manage_rbac',
+  'view_message_trace',
+  'manage_quarantine',
+  'manage_retention',
+  'manage_auth_providers',
+]);
+
+const DOMAIN_FQDN_REGEX =
+  /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/;
+
+function sanitizeDomainList(input: unknown): string[] {
+  if (!Array.isArray(input)) return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const item of input) {
+    if (typeof item !== 'string') continue;
+    const clean = item.trim().toLowerCase();
+    if (!clean || clean.length > 253 || !DOMAIN_FQDN_REGEX.test(clean) || seen.has(clean)) {
+      continue;
+    }
+    seen.add(clean);
+    out.push(clean);
+    if (out.length >= 25) break;
+  }
+  return out;
+}
 
 interface DirectoryMailboxAccount {
   name: string;
@@ -56,6 +95,9 @@ interface DirectoryMailboxAccount {
   avatar?: string;
   quotaUsedGb: number;
   quotaLimitGb: number;
+  allowedDomains?: string[];
+  dnsAccessLevel?: DnsAccessLevel;
+  permissions?: string[];
 }
 
 interface StoredRegisteredAccount extends DirectoryMailboxAccount {
@@ -1094,6 +1136,109 @@ async function startServer() {
       } catch {
         res.status(500).json({ error: 'Unable to reset user password right now.' });
       }
+    }
+  );
+
+  // Admin-only route to update user-wise RBAC role, permissions, and strict Domain / DNS access scope
+  app.post(
+    '/api/auth/admin/update-rbac',
+    requireAuth,
+    (req: AuthenticatedRequest, res: Response) => {
+      res.setHeader('Cache-Control', 'no-store');
+      const actor = req.authSession!;
+      if (actor.role !== 'Super Admin' && actor.role !== 'Tenant Admin') {
+        res.status(403).json({
+          error: 'Only Super Admin or Tenant Admin accounts can modify user-wise RBAC.',
+        });
+        return;
+      }
+
+      const body = (req.body ?? {}) as {
+        email?: unknown;
+        role?: unknown;
+        allowedDomains?: unknown;
+        dnsAccessLevel?: unknown;
+        permissions?: unknown;
+      };
+
+      const email = sanitizeSingleLine(body.email, 254).toLowerCase();
+      if (!isValidEmailFormat(email)) {
+        res.status(400).json({ error: 'Provide a valid mailbox email address.' });
+        return;
+      }
+
+      const requestedRole = sanitizeSingleLine(body.role, 32) as MailboxUserRole;
+      if (!ALLOWED_ROLES.has(requestedRole)) {
+        res.status(400).json({ error: 'Invalid RBAC role specified.' });
+        return;
+      }
+
+      const requestedDnsLevel = sanitizeSingleLine(body.dnsAccessLevel, 16) as DnsAccessLevel;
+      const dnsAccessLevel: DnsAccessLevel = ALLOWED_DNS_ACCESS_LEVELS.has(requestedDnsLevel)
+        ? requestedDnsLevel
+        : 'none';
+
+      const allowedDomains = sanitizeDomainList(body.allowedDomains);
+      const permissions = Array.isArray(body.permissions)
+        ? body.permissions
+            .filter((p): p is string => typeof p === 'string' && ALLOWED_RBAC_PERMISSIONS.has(p))
+            .slice(0, 16)
+        : [];
+
+      const registered = registeredAccounts.get(email);
+      const directoryAccount = registered ? undefined : findDirectoryAccountByEmail(email);
+      const target = registered ?? directoryAccount;
+
+      if (!target) {
+        res.status(404).json({ error: 'Mailbox account not found in directory.' });
+        return;
+      }
+
+      if (actor.role !== 'Super Admin') {
+        if (target.role === 'Super Admin' || requestedRole === 'Super Admin') {
+          res.status(403).json({
+            error: 'Tenant Admins cannot modify Super Admin accounts or assign the Super Admin role.',
+          });
+          return;
+        }
+        if (target.tenantId !== actor.tenantId) {
+          res.status(403).json({
+            error: 'Tenant Admins can only manage RBAC and domains within their own tenant.',
+          });
+          return;
+        }
+
+        // Enforce domain containment: a domain-scoped Tenant Admin cannot delegate domains outside their own scope
+        const actorRecord =
+          registeredAccounts.get(actor.sub.toLowerCase()) ??
+          findDirectoryAccountByEmail(actor.sub.toLowerCase());
+        if (actorRecord?.allowedDomains && actorRecord.allowedDomains.length > 0) {
+          const actorDomainSet = new Set(actorRecord.allowedDomains.map((d) => d.toLowerCase()));
+          const unauthorizedDomain = allowedDomains.find((d) => !actorDomainSet.has(d));
+          if (unauthorizedDomain) {
+            res.status(403).json({
+              error: `Access denied: you are not authorized to grant access to domain "${unauthorizedDomain}".`,
+            });
+            return;
+          }
+        }
+      }
+
+      target.role = requestedRole;
+      target.allowedDomains = allowedDomains;
+      target.dnsAccessLevel = dnsAccessLevel;
+      target.permissions = permissions;
+
+      res.json({
+        ok: true,
+        account: {
+          email: target.email,
+          role: target.role,
+          allowedDomains: target.allowedDomains,
+          dnsAccessLevel: target.dnsAccessLevel,
+          permissions: target.permissions,
+        },
+      });
     }
   );
 

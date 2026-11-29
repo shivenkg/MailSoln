@@ -173,6 +173,38 @@ export async function resetUserDefaultPassword(payload: {
   return (await response.json()) as { ok: boolean; resetCount: number; message: string };
 }
 
+export async function updateDirectoryUserRbac(payload: {
+  email: string;
+  role: 'Super Admin' | 'Tenant Admin' | 'Security Auditor' | 'Member';
+  allowedDomains: string[];
+  dnsAccessLevel: 'none' | 'read' | 'verify' | 'manage';
+  permissions: string[];
+}): Promise<{ ok: boolean; error?: string }> {
+  const token = getAuthToken();
+  if (!token) {
+    return { ok: false, error: 'Not signed in.' };
+  }
+  try {
+    const response = await fetch('/api/auth/admin/update-rbac', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify(payload),
+    });
+    if (!response.ok) {
+      return {
+        ok: false,
+        error: await parseErrorMessage(response, 'Unable to sync user RBAC policy with server.'),
+      };
+    }
+    return { ok: true };
+  } catch {
+    return { ok: false, error: 'Network error syncing RBAC policy.' };
+  }
+}
+
 export async function logoutFromMailbox(): Promise<void> {
   const token = getAuthToken();
   setAuthToken(null);

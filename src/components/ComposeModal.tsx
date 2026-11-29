@@ -33,17 +33,21 @@ import {
   Pin,
   PinOff,
   Upload,
+  ShieldCheck,
+  AlertTriangle,
 } from 'lucide-react';
 import {
   ComposeDraft,
   ComposeFormat,
   Contact,
+  DocumentClassificationLevel,
   EmailAttachment,
   EmailSignature,
   EmailTemplate,
   EmailTemplateCategory,
   EmailThread,
   FolderId,
+  MailboxDlpPolicy,
   SmartFolder,
   UserMailSettings,
 } from '../types';
@@ -51,6 +55,11 @@ import { SafeHtmlSignature, htmlToPlainText } from '../utils/safeHtmlSignature';
 import { computeSmartSendSuggestions } from '../utils/smartSend';
 import { generateSubjectLineSuggestions } from '../utils/subjectLineAssistant';
 import { evaluateSmartFolder } from '../utils/smartFolders';
+import {
+  DEFAULT_MAILBOX_DLP_POLICY,
+  evaluateOutboundDlp,
+  getClassificationBadgeClasses,
+} from '../utils/mailboxDlp';
 
 interface ComposeModalProps {
   initialDraft: ComposeDraft;
@@ -59,6 +68,8 @@ interface ComposeModalProps {
   contacts: Contact[];
   threads: EmailThread[];
   mailSettings?: UserMailSettings;
+  mailboxDlpPolicy?: MailboxDlpPolicy;
+  internalDomains?: string[];
   senderName?: string;
   senderEmail?: string;
   activeFolder?: FolderId;
@@ -95,8 +106,6 @@ const SCHEDULE_PRESETS = [
   { label: 'Monday afternoon', value: 'Mon, Nov 30 · 1:00 PM PST' },
 ];
 
-const MAX_TOTAL_ATTACHMENT_BYTES = 25 * 1024 * 1024; // 25 MB per message
-
 function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
@@ -110,6 +119,8 @@ export function ComposeModal({
   contacts,
   threads,
   mailSettings,
+  mailboxDlpPolicy,
+  internalDomains,
   senderName,
   senderEmail,
   activeFolder = 'inbox',
@@ -128,10 +139,26 @@ export function ComposeModal({
   onSaveAsTemplate,
   onOpenSignatureSettings,
 }: ComposeModalProps) {
+  const effectiveDlpPolicy = mailboxDlpPolicy ?? DEFAULT_MAILBOX_DLP_POLICY;
+  const maxTotalAttachmentBytes = effectiveDlpPolicy.maxAttachmentSizeMb * 1024 * 1024;
+  const resolvedInternalDomains = useMemo(() => {
+    if (internalDomains && internalDomains.length > 0) return internalDomains;
+    const senderDomain = senderEmail?.split('@')[1]?.toLowerCase();
+    return senderDomain ? [senderDomain] : ['acme-corp.com'];
+  }, [internalDomains, senderEmail]);
+
+  const initialClassification: DocumentClassificationLevel =
+    initialDraft.documentClassification &&
+    effectiveDlpPolicy.allowedClassifications.includes(initialDraft.documentClassification)
+      ? initialDraft.documentClassification
+      : effectiveDlpPolicy.defaultClassification;
+
   const [draft, setDraft] = useState<ComposeDraft>({
     ...initialDraft,
     requestReadReceipt: Boolean(initialDraft.requestReadReceipt),
+    documentClassification: initialClassification,
   });
+  const [dlpWarningAcknowledged, setDlpWarningAcknowledged] = useState(false);
   const isInitialDraftMountRef = useRef(true);
 
   useEffect(() => {
@@ -379,6 +406,44 @@ export function ComposeModal({
     [draft.attachments]
   );
 
+  const outboundDlpEval = useMemo(
+    () =>
+      evaluateOutboundDlp({
+        to: draft.to,
+        cc: draft.cc,
+        bcc: draft.bcc,
+        subject: draft.subject,
+        body: draft.body,
+        attachments: draft.attachments,
+        classification: draft.documentClassification,
+        policy: effectiveDlpPolicy,
+        internalDomains: resolvedInternalDomains,
+      }),
+    [
+      draft.to,
+      draft.cc,
+      draft.bcc,
+      draft.subject,
+      draft.body,
+      draft.attachments,
+      draft.documentClassification,
+      effectiveDlpPolicy,
+      resolvedInternalDomains,
+    ]
+  );
+
+  useEffect(() => {
+    setDlpWarningAcknowledged(false);
+  }, [
+    draft.to,
+    draft.cc,
+    draft.bcc,
+    draft.subject,
+    draft.body,
+    draft.documentClassification,
+    draft.attachments.length,
+  ]);
+
   const showTransientAttachmentNotice = (message: string) => {
     setAttachmentNotice(message);
     if (attachmentNoticeTimerRef.current !== null) {
@@ -400,7 +465,7 @@ export function ComposeModal({
 
     fileList.forEach((file, idx) => {
       const effectiveSize = file.size || 124800;
-      if (runningBytes + effectiveSize > MAX_TOTAL_ATTACHMENT_BYTES) {
+      if (runningBytes + effectiveSize > maxTotalAttachmentBytes) {
         oversizedNames.push(file.name);
         return;
       }
@@ -429,7 +494,7 @@ export function ComposeModal({
 
     if (oversizedNames.length > 0) {
       setValidationError(
-        `Skipped ${oversizedNames.join(', ')}: total attachments cannot exceed ${formatBytes(MAX_TOTAL_ATTACHMENT_BYTES)}.`
+        `DLP attachment cap: skipped ${oversizedNames.join(', ')} (mailbox limit is ${effectiveDlpPolicy.maxAttachmentSizeMb} MB).`
       );
     } else if (added.length > 0) {
       setValidationError('');
@@ -499,9 +564,9 @@ export function ComposeModal({
 
   const handleAttachSampleSpec = () => {
     const sampleSize = 482400;
-    if (totalAttachmentBytes + sampleSize > MAX_TOTAL_ATTACHMENT_BYTES) {
+    if (totalAttachmentBytes + sampleSize > maxTotalAttachmentBytes) {
       setValidationError(
-        `Cannot attach sample PDF: total attachments cannot exceed ${formatBytes(MAX_TOTAL_ATTACHMENT_BYTES)}.`
+        `Cannot attach sample PDF: total attachments cannot exceed your mailbox's ${effectiveDlpPolicy.maxAttachmentSizeMb} MB DLP limit.`
       );
       return;
     }
@@ -536,6 +601,16 @@ export function ComposeModal({
       setValidationError('Add a subject line before sending.');
       return;
     }
+    if (outboundDlpEval.status === 'block') {
+      setValidationError(outboundDlpEval.reasons[0]);
+      return;
+    }
+    if (outboundDlpEval.status === 'warn' && !dlpWarningAcknowledged) {
+      setValidationError(
+        `${outboundDlpEval.reasons[0]} Click "Acknowledge DLP Notice" below to confirm outbound delivery.`
+      );
+      return;
+    }
     setValidationError('');
     const signaturePlain = activeSignature
       ? htmlToPlainText(activeSignature.htmlContent) || activeSignature.content
@@ -550,6 +625,7 @@ export function ComposeModal({
       body: finalBody,
       scheduledFor: effectiveSchedule,
       requestReadReceipt: Boolean(draft.requestReadReceipt),
+      documentClassification: draft.documentClassification ?? effectiveDlpPolicy.defaultClassification,
     });
   };
 
@@ -1362,6 +1438,41 @@ export function ComposeModal({
             </div>
 
             <div className="flex flex-wrap items-center gap-2.5 text-xs text-slate-500 dark:text-slate-400">
+              {/* Document Classification / Basic DLP Selector */}
+              <div
+                className="flex items-center gap-1.5"
+                title={`Provisioned Mailbox DLP Policy (set by ${effectiveDlpPolicy.configuredByRole}): Max attachment ${effectiveDlpPolicy.maxAttachmentSizeMb} MB · External rule: ${effectiveDlpPolicy.externalShareAction}`}
+              >
+                <ShieldCheck className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400 shrink-0" />
+                <label htmlFor="compose-classification" className="hidden xl:inline whitespace-nowrap">
+                  Classification
+                </label>
+                <select
+                  id="compose-classification"
+                  aria-label="Document classification"
+                  value={draft.documentClassification ?? effectiveDlpPolicy.defaultClassification}
+                  onChange={(e) =>
+                    setDraft((prev) => ({
+                      ...prev,
+                      documentClassification: e.target.value as DocumentClassificationLevel,
+                    }))
+                  }
+                  className={`rounded border px-2 py-1 text-xs font-semibold focus:outline-none focus:ring-1 focus:ring-blue-600 cursor-pointer ${getClassificationBadgeClasses(
+                    draft.documentClassification ?? effectiveDlpPolicy.defaultClassification
+                  )}`}
+                >
+                  {effectiveDlpPolicy.allowedClassifications.map((level) => (
+                    <option
+                      key={level}
+                      value={level}
+                      className="bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100"
+                    >
+                      {level}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
               {/* Template Selector Dropdown */}
               <div className="flex items-center gap-1.5">
                 <LayoutTemplate className="w-3.5 h-3.5 text-slate-400 shrink-0" />
@@ -1430,9 +1541,55 @@ export function ComposeModal({
                 <p className="text-xs text-blue-800/80 dark:text-blue-200/80">
                   Multiple files supported · Remaining allowance{' '}
                   <span className="font-mono font-semibold tabular-nums">
-                    {formatBytes(Math.max(0, MAX_TOTAL_ATTACHMENT_BYTES - totalAttachmentBytes))}
-                  </span>
+                    {formatBytes(Math.max(0, maxTotalAttachmentBytes - totalAttachmentBytes))}
+                  </span>{' '}
+                  (mailbox cap {effectiveDlpPolicy.maxAttachmentSizeMb} MB)
                 </p>
+              </div>
+            )}
+
+            {outboundDlpEval.status !== 'allow' && (
+              <div
+                role="alert"
+                className={`rounded-md border px-3 py-2.5 text-xs flex flex-wrap items-start justify-between gap-3 ${
+                  outboundDlpEval.status === 'block'
+                    ? 'border-red-200 dark:border-red-900 bg-red-50/90 dark:bg-red-950/40 text-red-800 dark:text-red-300'
+                    : 'border-amber-200 dark:border-amber-800/80 bg-amber-50/90 dark:bg-amber-950/40 text-amber-900 dark:text-amber-200'
+                }`}
+              >
+                <div className="flex items-start gap-2 min-w-0 flex-1">
+                  <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                  <div className="space-y-0.5">
+                    <div className="font-semibold">
+                      {outboundDlpEval.status === 'block'
+                        ? 'Blocked by Mailbox Basic DLP Policy'
+                        : 'Mailbox Basic DLP Advisory'}
+                    </div>
+                    <ul className="list-disc pl-4 space-y-0.5">
+                      {outboundDlpEval.reasons.map((reason) => (
+                        <li key={reason}>{reason}</li>
+                      ))}
+                    </ul>
+                  </div>
+                </div>
+                {outboundDlpEval.status === 'warn' && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDlpWarningAcknowledged(true);
+                      setValidationError('');
+                    }}
+                    className={`px-2.5 py-1.5 rounded text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                      dlpWarningAcknowledged
+                        ? 'bg-emerald-700 text-white'
+                        : 'bg-amber-700 hover:bg-amber-800 text-white'
+                    }`}
+                  >
+                    {dlpWarningAcknowledged
+                      ? 'DLP Notice Acknowledged'
+                      : 'Acknowledge DLP Notice'}
+                  </button>
+                )}
               </div>
             )}
 
@@ -1485,7 +1642,7 @@ export function ComposeModal({
                 </span>
                 <div className="flex items-center gap-3">
                   <span className="font-mono tabular-nums">
-                    {formatBytes(totalAttachmentBytes)} / {formatBytes(MAX_TOTAL_ATTACHMENT_BYTES)}
+                    {formatBytes(totalAttachmentBytes)} / {formatBytes(maxTotalAttachmentBytes)}
                   </span>
                   {draft.attachments.length > 1 && (
                     <button
@@ -1518,7 +1675,7 @@ export function ComposeModal({
                   </span>
                 </div>
                 <span className="hidden sm:inline text-[11px] font-mono text-slate-400 dark:text-slate-500 whitespace-nowrap shrink-0">
-                  Max 25 MB
+                  DLP Cap: {effectiveDlpPolicy.maxAttachmentSizeMb} MB
                 </span>
               </button>
 

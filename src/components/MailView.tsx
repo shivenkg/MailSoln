@@ -57,6 +57,7 @@ import {
   Play,
   Zap,
 } from 'lucide-react';
+import { getClassificationBadgeClasses } from '../utils/mailboxDlp';
 import {
   AutoArchiveRule,
   ComposeDraft,
@@ -3995,6 +3996,18 @@ export function MailView({
                         </div>
 
                         <div className="flex flex-wrap items-center gap-3 shrink-0">
+                          {msg.documentClassification && (
+                            <span
+                              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded border text-[11px] font-semibold whitespace-nowrap shrink-0 ${getClassificationBadgeClasses(
+                                msg.documentClassification
+                              )}`}
+                              title={`Document Classification (Basic DLP): ${msg.documentClassification}`}
+                            >
+                              <ShieldCheck className="w-3 h-3 shrink-0" />
+                              {msg.documentClassification}
+                            </span>
+                          )}
+
                           <span className="text-xs font-mono tabular-nums text-slate-500 dark:text-slate-400">
                             {msg.displayTime}
                           </span>
@@ -4476,6 +4489,7 @@ export function MailView({
                         attachments: draftMsg.attachments,
                         scheduledFor: selectedThread.scheduledFor,
                         requestReadReceipt: Boolean(draftMsg.readReceiptRequested),
+                        documentClassification: draftMsg.documentClassification,
                       });
                     }}
                     className="inline-flex items-center gap-2 px-4 py-2 rounded-md bg-blue-700 hover:bg-blue-800 text-white text-xs font-semibold transition-colors cursor-pointer"

@@ -1,11 +1,13 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   Check,
   CheckCircle2,
+  ChevronDown,
   Circle,
   ClipboardList,
   Copy,
   Download,
+  FileDown,
   ListChecks,
   RotateCcw,
   Server,
@@ -37,6 +39,7 @@ import {
   type FromScratchPrerequisitePhase,
 } from '../data/deploymentManualData';
 import { MermaidDiagram } from './MermaidDiagram';
+import { exportBlueprintToPdf, type BlueprintPdfScope } from '../utils/blueprintPdfExport';
 
 interface BlueprintViewProps {
   onNotify: (message: string) => void;
@@ -272,6 +275,20 @@ export function BlueprintView({ onNotify }: BlueprintViewProps) {
     setTimeout(() => setCopiedSql(false), 1800);
   };
 
+  const [showPdfMenu, setShowPdfMenu] = useState(false);
+  const pdfMenuRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!showPdfMenu) return;
+    const handleOutsideClick = (event: MouseEvent) => {
+      if (pdfMenuRef.current && !pdfMenuRef.current.contains(event.target as Node)) {
+        setShowPdfMenu(false);
+      }
+    };
+    document.addEventListener('mousedown', handleOutsideClick);
+    return () => document.removeEventListener('mousedown', handleOutsideClick);
+  }, [showPdfMenu]);
+
   const handleExportMarkdown = () => {
     const md = buildFullMarkdownExport();
     const blob = new Blob([md], { type: 'text/markdown;charset=utf-8' });
@@ -284,6 +301,27 @@ export function BlueprintView({ onNotify }: BlueprintViewProps) {
     document.body.removeChild(link);
     URL.revokeObjectURL(url);
     onNotify('Exported complete Blueprint Markdown (PRD, Architecture, SQL & Deployment Manual).');
+  };
+
+  const handleExportPdf = (scope: BlueprintPdfScope = 'all') => {
+    setShowPdfMenu(false);
+    const { filename, pageCount } = exportBlueprintToPdf({
+      scope,
+      completedStages,
+      checkedRequirements,
+      checkedFromScratch,
+    });
+    const scopeLabel =
+      scope === 'all'
+        ? 'Complete 4-Phase Blueprint'
+        : scope === 'phase1'
+          ? 'Phase 01 (PRD)'
+          : scope === 'phase2'
+            ? 'Phase 02 (Architecture & Diagrams)'
+            : scope === 'phase3'
+              ? 'Phase 03 (PostgreSQL Schema & RLS)'
+              : 'Phase 04 (Deployment & Production Manual)';
+    onNotify(`Exported ${scopeLabel} PDF (${pageCount} pages) as ${filename}.`);
   };
 
   return (
@@ -301,14 +339,96 @@ export function BlueprintView({ onNotify }: BlueprintViewProps) {
               </p>
             </div>
 
-            <button
-              type="button"
-              onClick={handleExportMarkdown}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-medium text-slate-800 dark:text-slate-200 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              <Download className="w-3.5 h-3.5" />
-              Export Markdown
-            </button>
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              {/* Split Export PDF Button (Full Blueprint or Individual Phase) */}
+              <div ref={pdfMenuRef} className="relative inline-flex items-stretch">
+                <button
+                  type="button"
+                  onClick={() => handleExportPdf('all')}
+                  className="inline-flex items-center gap-1.5 pl-3.5 pr-3 py-2 rounded-l-md bg-blue-700 hover:bg-blue-800 text-white text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer"
+                  title="Download complete 4-phase Blueprint & Production Manual as PDF with bookmarks"
+                >
+                  <FileDown className="w-3.5 h-3.5" />
+                  Export PDF
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowPdfMenu((prev) => !prev)}
+                  aria-label="Choose Blueprint PDF export scope"
+                  aria-expanded={showPdfMenu}
+                  className="inline-flex items-center px-2 py-2 rounded-r-md border-l border-blue-600 bg-blue-700 hover:bg-blue-800 text-white text-xs transition-colors cursor-pointer"
+                >
+                  <ChevronDown className="w-3.5 h-3.5" />
+                </button>
+
+                {showPdfMenu && (
+                  <div className="absolute right-0 top-full mt-1.5 w-72 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-lg py-1 z-30">
+                    <div className="px-3 py-1.5 text-[11px] font-semibold text-slate-500 dark:text-slate-400 border-b border-slate-100 dark:border-slate-800">
+                      Export Blueprint as PDF
+                    </div>
+                    {(
+                      [
+                        {
+                          scope: 'all',
+                          label: 'Complete Blueprint (All 4 Phases)',
+                          sub: 'PRD, Architecture, SQL & Full 44-Step Manual',
+                        },
+                        {
+                          scope: 'phase1',
+                          label: '01. Product Requirements (PRD)',
+                          sub: 'Vision, Personas, Journeys, MoSCoW & SLOs',
+                        },
+                        {
+                          scope: 'phase2',
+                          label: '02. System Architecture & Diagrams',
+                          sub: 'ADRs, Isolation Flows & Mermaid Specs',
+                        },
+                        {
+                          scope: 'phase3',
+                          label: '03. PostgreSQL Schema & RLS',
+                          sub: 'Full PostgreSQL 16 Multi-Tenant DDL',
+                        },
+                        {
+                          scope: 'phase4',
+                          label: '04. Deployment & Production Manual',
+                          sub: 'Day-0 Prereqs, Requirements & 10 Stages',
+                        },
+                      ] as Array<{ scope: BlueprintPdfScope; label: string; sub: string }>
+                    ).map((opt) => (
+                      <button
+                        key={opt.scope}
+                        type="button"
+                        onClick={() => handleExportPdf(opt.scope)}
+                        className="w-full text-left px-3 py-2 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-xs font-medium text-slate-900 dark:text-slate-100">
+                            {opt.label}
+                          </span>
+                          {opt.scope === activeTab && (
+                            <span className="text-[10px] font-semibold text-blue-700 dark:text-blue-400">
+                              Active
+                            </span>
+                          )}
+                        </div>
+                        <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                          {opt.sub}
+                        </div>
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              <button
+                type="button"
+                onClick={handleExportMarkdown}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-medium text-slate-800 dark:text-slate-200 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <Download className="w-3.5 h-3.5" />
+                Export Markdown
+              </button>
+            </div>
           </div>
 
           <nav className="flex items-center gap-6 text-sm overflow-x-auto" aria-label="Blueprint phases">

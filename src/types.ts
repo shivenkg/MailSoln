@@ -210,6 +210,7 @@ export interface EmailMessage {
   readReceiptRequested?: boolean;
   readReceipt?: MessageReadReceipt;
   recallRecord?: MessageRecallRecord;
+  documentClassification?: DocumentClassificationLevel;
 }
 
 export interface EmailThread {
@@ -547,6 +548,51 @@ export type MailboxStorageTier = 'Standard SSD' | 'Sovereign Encrypted' | 'Archi
 
 export type MailboxUserRole = 'Super Admin' | 'Tenant Admin' | 'Security Auditor' | 'Member';
 
+export type DnsAccessLevel = 'none' | 'read' | 'verify' | 'manage';
+
+export type RbacModulePermission =
+  | 'manage_domains_dns'
+  | 'provision_mailboxes'
+  | 'manage_dlp'
+  | 'manage_rbac'
+  | 'view_message_trace'
+  | 'manage_quarantine'
+  | 'manage_retention'
+  | 'manage_auth_providers';
+
+export interface UserRbacPolicy {
+  allowedDomains: string[];
+  allowAllTenantDomains?: boolean;
+  dnsAccessLevel: DnsAccessLevel;
+  permissions: RbacModulePermission[];
+  strictDomainIsolation: boolean;
+  updatedBy?: string;
+  updatedByRole?: 'Super Admin' | 'Tenant Admin';
+  updatedAt?: string;
+}
+
+export type DocumentClassificationLevel =
+  | 'Public'
+  | 'Internal'
+  | 'Confidential'
+  | 'Restricted';
+
+export type DlpEnforcementMode =
+  | 'Allow with Label'
+  | 'Warn External'
+  | 'Block External';
+
+export interface MailboxDlpPolicy {
+  maxAttachmentSizeMb: number;
+  defaultClassification: DocumentClassificationLevel;
+  allowedClassifications: DocumentClassificationLevel[];
+  requireClassificationLabel: boolean;
+  externalShareAction: DlpEnforcementMode;
+  blockSensitiveKeywords: boolean;
+  configuredByRole?: 'Super Admin' | 'Tenant Admin';
+  updatedAt?: string;
+}
+
 export interface ManagedUser {
   id: string;
   name: string;
@@ -565,6 +611,8 @@ export interface ManagedUser {
   storageTier?: MailboxStorageTier;
   retentionLabel?: string;
   protocols?: MailboxProtocolOption[];
+  dlpPolicy?: MailboxDlpPolicy;
+  rbacPolicy?: UserRbacPolicy;
   welcomeInviteSent?: boolean;
   forcePasswordReset?: boolean;
   recoveryEmail?: string;
@@ -816,6 +864,7 @@ export interface ComposeDraft {
   scheduledFor?: string;
   replyToThreadId?: string;
   requestReadReceipt?: boolean;
+  documentClassification?: DocumentClassificationLevel;
 }
 
 export interface AuthenticatedMailboxUser {

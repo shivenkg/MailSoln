@@ -13,6 +13,7 @@ import {
   Lock,
   MailCheck,
   MinusCircle,
+  Paperclip,
   Pencil,
   Play,
   Plus,
@@ -29,7 +30,11 @@ import {
   AuthProvider,
   CalendarEvent,
   CustomDomain,
+  DlpEnforcementMode,
+  DocumentClassificationLevel,
   JournalingConfig,
+  MailboxDlpPolicy,
+  MailboxUserRole,
   ManagedUser,
   MessageTraceEntry,
   QuotaAlertingConfig,
@@ -45,10 +50,19 @@ import { Avatar } from './Avatar';
 import { AuthProvidersSection, NewAuthProviderInput } from './AuthProvidersSection';
 import { MailboxAnalyticsSection } from './MailboxAnalyticsSection';
 import { buildMessageTracePipeline, formatRetentionDays } from '../utils/tracePipeline';
+import {
+  DEFAULT_MAILBOX_DLP_POLICY,
+  DLP_ENFORCEMENT_MODES,
+  DOCUMENT_CLASSIFICATION_LEVELS,
+  MAX_ATTACHMENT_PRESET_MB,
+  getClassificationBadgeClasses,
+  getEffectiveMailboxDlpPolicy,
+} from '../utils/mailboxDlp';
 
 interface AdminConsoleViewProps {
   tenants: Tenant[];
   activeTenantId: string;
+  currentUserRole?: MailboxUserRole;
   calendarEvents: CalendarEvent[];
   onSelectTenant: (tenantId: string) => void;
   onAddDomain: (tenantId: string, domainFqdn: string) => void;
@@ -61,6 +75,11 @@ interface AdminConsoleViewProps {
     tenantId: string,
     userId: string,
     status: ManagedUser['status']
+  ) => void;
+  onUpdateUserDlpPolicy: (
+    tenantId: string,
+    userId: string,
+    dlpPolicy: MailboxDlpPolicy
   ) => void;
   onResetUserDefaultPassword: (tenantId: string, userEmail?: string) => void;
   onAddResource: (
@@ -113,12 +132,14 @@ type AdminTab =
 export function AdminConsoleView({
   tenants,
   activeTenantId,
+  currentUserRole = 'Super Admin',
   calendarEvents,
   onSelectTenant,
   onAddDomain,
   onVerifyDomainDns,
   onProvisionUser,
   onUpdateUserStatus,
+  onUpdateUserDlpPolicy,
   onResetUserDefaultPassword,
   onAddResource,
   onUpdateResource,
@@ -180,8 +201,41 @@ export function AdminConsoleView({
   const [newUserProtocols, setNewUserProtocols] = useState<
     NonNullable<ManagedUser['protocols']>
   >(['Webmail', 'IMAP', 'ActiveSync', 'SMTP Auth']);
+  const [newUserMaxAttachmentMb, setNewUserMaxAttachmentMb] = useState<number>(
+    DEFAULT_MAILBOX_DLP_POLICY.maxAttachmentSizeMb
+  );
+  const [newUserDefaultClassification, setNewUserDefaultClassification] =
+    useState<DocumentClassificationLevel>(DEFAULT_MAILBOX_DLP_POLICY.defaultClassification);
+  const [newUserAllowedClassifications, setNewUserAllowedClassifications] =
+    useState<DocumentClassificationLevel[]>([
+      ...DEFAULT_MAILBOX_DLP_POLICY.allowedClassifications,
+    ]);
+  const [newUserRequireClassification, setNewUserRequireClassification] = useState<boolean>(
+    DEFAULT_MAILBOX_DLP_POLICY.requireClassificationLabel
+  );
+  const [newUserExternalShareAction, setNewUserExternalShareAction] =
+    useState<DlpEnforcementMode>(DEFAULT_MAILBOX_DLP_POLICY.externalShareAction);
+  const [newUserBlockSensitiveKeywords, setNewUserBlockSensitiveKeywords] = useState<boolean>(
+    DEFAULT_MAILBOX_DLP_POLICY.blockSensitiveKeywords
+  );
   const [newUserSendInvite, setNewUserSendInvite] = useState(true);
   const [newUserForceReset, setNewUserForceReset] = useState(true);
+
+  // Edit Existing Mailbox DLP Modal State
+  const [editingDlpUser, setEditingDlpUser] = useState<ManagedUser | null>(null);
+  const [editMaxAttachmentMb, setEditMaxAttachmentMb] = useState<number>(25);
+  const [editDefaultClassification, setEditDefaultClassification] =
+    useState<DocumentClassificationLevel>('Internal');
+  const [editAllowedClassifications, setEditAllowedClassifications] = useState<
+    DocumentClassificationLevel[]
+  >(['Public', 'Internal', 'Confidential', 'Restricted']);
+  const [editRequireClassification, setEditRequireClassification] = useState<boolean>(true);
+  const [editExternalShareAction, setEditExternalShareAction] =
+    useState<DlpEnforcementMode>('Warn External');
+  const [editBlockSensitiveKeywords, setEditBlockSensitiveKeywords] = useState<boolean>(true);
+
+  const canManageDlpNorms =
+    currentUserRole === 'Super Admin' || currentUserRole === 'Tenant Admin';
 
   // Retention Policy Add/Edit Modal State
   const [showRetentionModal, setShowRetentionModal] = useState(false);
@@ -510,6 +564,75 @@ export function AdminConsoleView({
     );
   };
 
+  const toggleNewUserClassification = (level: DocumentClassificationLevel) => {
+    setNewUserAllowedClassifications((prev) => {
+      if (prev.includes(level)) {
+        if (prev.length === 1 || level === newUserDefaultClassification) return prev;
+        return prev.filter((item) => item !== level);
+      }
+      return [...prev, level];
+    });
+  };
+
+  const handleSelectNewDefaultClassification = (level: DocumentClassificationLevel) => {
+    setNewUserDefaultClassification(level);
+    setNewUserAllowedClassifications((prev) =>
+      prev.includes(level) ? prev : [...prev, level]
+    );
+  };
+
+  const openEditDlpModal = (user: ManagedUser) => {
+    if (!canManageDlpNorms) {
+      onNotify('Only Tenant Admin or Super Admin can modify mailbox attachment & DLP norms.');
+      return;
+    }
+    const effective = getEffectiveMailboxDlpPolicy(user);
+    setEditingDlpUser(user);
+    setEditMaxAttachmentMb(effective.maxAttachmentSizeMb);
+    setEditDefaultClassification(effective.defaultClassification);
+    setEditAllowedClassifications([...effective.allowedClassifications]);
+    setEditRequireClassification(effective.requireClassificationLabel);
+    setEditExternalShareAction(effective.externalShareAction);
+    setEditBlockSensitiveKeywords(effective.blockSensitiveKeywords);
+  };
+
+  const toggleEditClassification = (level: DocumentClassificationLevel) => {
+    setEditAllowedClassifications((prev) => {
+      if (prev.includes(level)) {
+        if (prev.length === 1 || level === editDefaultClassification) return prev;
+        return prev.filter((item) => item !== level);
+      }
+      return [...prev, level];
+    });
+  };
+
+  const handleSelectEditDefaultClassification = (level: DocumentClassificationLevel) => {
+    setEditDefaultClassification(level);
+    setEditAllowedClassifications((prev) =>
+      prev.includes(level) ? prev : [...prev, level]
+    );
+  };
+
+  const handleSaveEditedDlp = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingDlpUser || !canManageDlpNorms) return;
+    const clampedMaxMb = Math.min(100, Math.max(1, Math.round(editMaxAttachmentMb || 25)));
+    const ensuredAllowed = editAllowedClassifications.includes(editDefaultClassification)
+      ? editAllowedClassifications
+      : [editDefaultClassification, ...editAllowedClassifications];
+    onUpdateUserDlpPolicy(tenant.id, editingDlpUser.id, {
+      maxAttachmentSizeMb: clampedMaxMb,
+      defaultClassification: editDefaultClassification,
+      allowedClassifications: ensuredAllowed,
+      requireClassificationLabel: editRequireClassification,
+      externalShareAction: editExternalShareAction,
+      blockSensitiveKeywords: editBlockSensitiveKeywords,
+      configuredByRole: currentUserRole === 'Super Admin' ? 'Super Admin' : 'Tenant Admin',
+      updatedAt: new Date().toISOString(),
+    });
+    setEditingDlpUser(null);
+  };
+
   const handleProvisionSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!newUserName.trim() || !newUserLocalPart.trim()) return;
@@ -520,6 +643,24 @@ export function AdminConsoleView({
       .map((a) => a.trim().toLowerCase())
       .filter(Boolean)
       .map((a) => (a.includes('@') ? a : `${a.replace(/[^a-z0-9._-]/g, '')}@${selectedDomain}`));
+
+    const clampedMaxMb = Math.min(100, Math.max(1, Math.round(newUserMaxAttachmentMb || 25)));
+    const ensuredAllowed = newUserAllowedClassifications.includes(newUserDefaultClassification)
+      ? newUserAllowedClassifications
+      : [newUserDefaultClassification, ...newUserAllowedClassifications];
+
+    const dlpPolicy: MailboxDlpPolicy = canManageDlpNorms
+      ? {
+          maxAttachmentSizeMb: clampedMaxMb,
+          defaultClassification: newUserDefaultClassification,
+          allowedClassifications: ensuredAllowed,
+          requireClassificationLabel: newUserRequireClassification,
+          externalShareAction: newUserExternalShareAction,
+          blockSensitiveKeywords: newUserBlockSensitiveKeywords,
+          configuredByRole: currentUserRole === 'Super Admin' ? 'Super Admin' : 'Tenant Admin',
+          updatedAt: new Date().toISOString(),
+        }
+      : { ...DEFAULT_MAILBOX_DLP_POLICY };
 
     onProvisionUser(tenant.id, {
       name: newUserName.trim(),
@@ -537,6 +678,7 @@ export function AdminConsoleView({
       storageTier: newUserStorageTier,
       retentionLabel: newUserRetentionLabel,
       protocols: newUserProtocols.length > 0 ? newUserProtocols : ['Webmail'],
+      dlpPolicy,
       welcomeInviteSent: newUserSendInvite,
       forcePasswordReset: newUserForceReset,
     });
@@ -552,6 +694,12 @@ export function AdminConsoleView({
     setNewUserStorageTier('Standard SSD');
     setNewUserRetentionLabel('Tenant Default');
     setNewUserProtocols(['Webmail', 'IMAP', 'ActiveSync', 'SMTP Auth']);
+    setNewUserMaxAttachmentMb(DEFAULT_MAILBOX_DLP_POLICY.maxAttachmentSizeMb);
+    setNewUserDefaultClassification(DEFAULT_MAILBOX_DLP_POLICY.defaultClassification);
+    setNewUserAllowedClassifications([...DEFAULT_MAILBOX_DLP_POLICY.allowedClassifications]);
+    setNewUserRequireClassification(DEFAULT_MAILBOX_DLP_POLICY.requireClassificationLabel);
+    setNewUserExternalShareAction(DEFAULT_MAILBOX_DLP_POLICY.externalShareAction);
+    setNewUserBlockSensitiveKeywords(DEFAULT_MAILBOX_DLP_POLICY.blockSensitiveKeywords);
     setNewUserSendInvite(true);
     setNewUserForceReset(true);
     setShowProvisionModal(false);
@@ -995,6 +1143,7 @@ export function AdminConsoleView({
                       <th className="py-2.5 pl-5 pr-3 font-medium">User &amp; Primary Mailbox</th>
                       <th className="py-2.5 px-3 font-medium">RBAC Role</th>
                       <th className="py-2.5 px-3 font-medium">MFA Method</th>
+                      <th className="py-2.5 px-3 font-medium">Attachment &amp; DLP Policy</th>
                       <th className="py-2.5 px-3 font-medium">Quota Usage</th>
                       <th className="py-2.5 px-3 font-medium">State</th>
                       <th className="py-2.5 pl-3 pr-5 font-medium text-right">Governance</th>
@@ -1006,6 +1155,7 @@ export function AdminConsoleView({
                         100,
                         Math.round((user.quotaUsedGb / user.quotaLimitGb) * 100)
                       );
+                      const dlp = getEffectiveMailboxDlpPolicy(user);
                       return (
                         <tr
                           key={user.id}
@@ -1050,6 +1200,25 @@ export function AdminConsoleView({
                           <td className="py-3 px-3 text-slate-600 dark:text-slate-400 whitespace-nowrap">
                             {user.mfaMethod}
                           </td>
+                          <td className="py-3 px-3 whitespace-nowrap">
+                            <div className="flex items-center gap-1.5">
+                              <span className="inline-flex items-center gap-1 font-mono text-[11px] font-semibold text-slate-800 dark:text-slate-200 tabular-nums">
+                                <Paperclip className="w-3 h-3 text-slate-400" />
+                                {dlp.maxAttachmentSizeMb} MB
+                              </span>
+                              <span
+                                className={`inline-block px-1.5 py-0.5 rounded border text-[10px] font-semibold ${getClassificationBadgeClasses(
+                                  dlp.defaultClassification
+                                )}`}
+                              >
+                                {dlp.defaultClassification}
+                              </span>
+                            </div>
+                            <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                              {dlp.externalShareAction}
+                              {dlp.blockSensitiveKeywords ? ' · DLP Scan' : ''}
+                            </div>
+                          </td>
                           <td className="py-3 px-3 min-w-[140px]">
                             <div className="flex items-center justify-between font-mono tabular-nums text-[11px] mb-1">
                               <span>{user.quotaUsedGb.toFixed(1)} GB</span>
@@ -1078,6 +1247,16 @@ export function AdminConsoleView({
                             </span>
                           </td>
                           <td className="py-3 pl-3 pr-5 text-right whitespace-nowrap space-x-3">
+                            {canManageDlpNorms && (
+                              <button
+                                type="button"
+                                onClick={() => openEditDlpModal(user)}
+                                className="text-blue-700 hover:text-blue-900 dark:text-blue-400 dark:hover:text-blue-300 font-medium cursor-pointer"
+                                title="Configure max attachment size and document classification DLP norms"
+                              >
+                                Edit DLP
+                              </button>
+                            )}
                             <button
                               type="button"
                               onClick={() => onResetUserDefaultPassword(tenant.id, user.email)}
@@ -2752,6 +2931,170 @@ export function AdminConsoleView({
                   </label>
                 </div>
 
+                {/* Section 4: Attachment Size Limit & Document Classification (Basic DLP Norms) */}
+                <div className="pt-4 border-t border-slate-100 dark:border-slate-800 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-800 dark:text-slate-200">
+                      <Shield className="w-3.5 h-3.5 text-blue-700 dark:text-blue-400" />
+                      Attachment Size Cap &amp; Document Classification (Basic DLP Norms)
+                    </div>
+                    <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
+                      {canManageDlpNorms
+                        ? `Authority: ${currentUserRole}`
+                        : 'Read-only (Tenant Admin / Super Admin required)'}
+                    </span>
+                  </div>
+
+                  {!canManageDlpNorms && (
+                    <div className="text-[11px] text-amber-800 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-900 rounded px-3 py-2">
+                      Your active role ({currentUserRole}) cannot customize DLP limits. Tenant defaults (25 MB · Internal · Warn External) will be applied.
+                    </div>
+                  )}
+
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    <div>
+                      <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                        Max Attachment Size (MB)
+                      </label>
+                      <div className="flex items-center gap-1.5">
+                        <input
+                          type="number"
+                          min={1}
+                          max={100}
+                          disabled={!canManageDlpNorms}
+                          value={newUserMaxAttachmentMb}
+                          onChange={(e) =>
+                            setNewUserMaxAttachmentMb(
+                              Math.min(100, Math.max(1, Number(e.target.value) || 1))
+                            )
+                          }
+                          className="w-20 px-2.5 py-2 text-xs font-mono tabular-nums rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 disabled:opacity-60"
+                        />
+                        <select
+                          aria-label="Quick max attachment size preset"
+                          disabled={!canManageDlpNorms}
+                          value={
+                            (MAX_ATTACHMENT_PRESET_MB as readonly number[]).includes(
+                              newUserMaxAttachmentMb
+                            )
+                              ? String(newUserMaxAttachmentMb)
+                              : ''
+                          }
+                          onChange={(e) => {
+                            if (e.target.value) setNewUserMaxAttachmentMb(Number(e.target.value));
+                          }}
+                          className="flex-1 px-2 py-2 text-xs font-mono rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 disabled:opacity-60"
+                        >
+                          <option value="">Custom</option>
+                          {MAX_ATTACHMENT_PRESET_MB.map((mb) => (
+                            <option key={mb} value={mb}>
+                              {mb} MB
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                        Default Document Classification
+                      </label>
+                      <select
+                        disabled={!canManageDlpNorms}
+                        value={newUserDefaultClassification}
+                        onChange={(e) =>
+                          handleSelectNewDefaultClassification(
+                            e.target.value as DocumentClassificationLevel
+                          )
+                        }
+                        className="w-full px-2.5 py-2 text-xs rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 disabled:opacity-60"
+                      >
+                        {DOCUMENT_CLASSIFICATION_LEVELS.map((level) => (
+                          <option key={level} value={level}>
+                            {level}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                        External Sharing DLP Action
+                      </label>
+                      <select
+                        disabled={!canManageDlpNorms}
+                        value={newUserExternalShareAction}
+                        onChange={(e) =>
+                          setNewUserExternalShareAction(e.target.value as DlpEnforcementMode)
+                        }
+                        className="w-full px-2.5 py-2 text-xs rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 disabled:opacity-60"
+                      >
+                        {DLP_ENFORCEMENT_MODES.map((mode) => (
+                          <option key={mode} value={mode}>
+                            {mode}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+
+                  <div>
+                    <span className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
+                      Permitted Document Classifications for Outbound Mail
+                    </span>
+                    <div className="flex flex-wrap items-center gap-3 text-xs text-slate-700 dark:text-slate-300">
+                      {DOCUMENT_CLASSIFICATION_LEVELS.map((level) => {
+                        const isDefault = level === newUserDefaultClassification;
+                        return (
+                          <label
+                            key={level}
+                            className="inline-flex items-center gap-1.5 cursor-pointer"
+                          >
+                            <input
+                              type="checkbox"
+                              disabled={!canManageDlpNorms || isDefault}
+                              checked={newUserAllowedClassifications.includes(level)}
+                              onChange={() => toggleNewUserClassification(level)}
+                              className="rounded border-slate-300 dark:border-slate-700"
+                            />
+                            <span
+                              className={`px-1.5 py-0.5 rounded border text-[11px] font-medium ${getClassificationBadgeClasses(
+                                level
+                              )}`}
+                            >
+                              {level}
+                              {isDefault ? ' (Default)' : ''}
+                            </span>
+                          </label>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-5 pt-0.5 text-xs text-slate-700 dark:text-slate-300">
+                    <label className="inline-flex items-center gap-2 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        disabled={!canManageDlpNorms}
+                        checked={newUserRequireClassification}
+                        onChange={(e) => setNewUserRequireClassification(e.target.checked)}
+                        className="rounded border-slate-300 dark:border-slate-700"
+                      />
+                      Require classification label on every outbound email
+                    </label>
+                    <label className="inline-flex items-center gap-2 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        disabled={!canManageDlpNorms}
+                        checked={newUserBlockSensitiveKeywords}
+                        onChange={(e) => setNewUserBlockSensitiveKeywords(e.target.checked)}
+                        className="rounded border-slate-300 dark:border-slate-700"
+                      />
+                      Scan subject, body &amp; attachment names for basic DLP secrets (SSN/card/API keys)
+                    </label>
+                  </div>
+                </div>
+
                 <p className="text-[11px] text-slate-500 dark:text-slate-400">
                   Newly provisioned accounts are automatically initialized on the server with the workspace default password (salted per-user scrypt hash).
                 </p>
@@ -2775,6 +3118,200 @@ export function AdminConsoleView({
                   className="px-4 py-1.5 text-xs font-semibold bg-blue-700 hover:bg-blue-800 text-white rounded cursor-pointer whitespace-nowrap"
                 >
                   Provision Account
+                </button>
+              </div>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Edit Existing Mailbox Attachment Size & Document Classification DLP Modal */}
+      {editingDlpUser && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/45 p-3 sm:p-6"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Edit Mailbox Attachment & DLP Policy"
+        >
+          <form
+            onSubmit={handleSaveEditedDlp}
+            className="w-full max-w-xl rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-xl overflow-hidden"
+          >
+            <div className="flex items-center justify-between px-5 py-3.5 border-b border-slate-200 dark:border-slate-800">
+              <div>
+                <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                  Mailbox Attachment Cap &amp; Document Classification DLP
+                </h2>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 font-mono">
+                  {editingDlpUser.name} · {editingDlpUser.email}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setEditingDlpUser(null)}
+                className="p-1 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
+                aria-label="Close DLP policy modal"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-4 text-xs">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
+                    Max Attachment Size (MB)
+                  </label>
+                  <div className="flex items-center gap-1.5">
+                    <input
+                      type="number"
+                      min={1}
+                      max={100}
+                      value={editMaxAttachmentMb}
+                      onChange={(e) =>
+                        setEditMaxAttachmentMb(
+                          Math.min(100, Math.max(1, Number(e.target.value) || 1))
+                        )
+                      }
+                      className="w-20 px-2.5 py-2 text-xs font-mono tabular-nums rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
+                    />
+                    <select
+                      aria-label="Preset attachment size MB"
+                      value={
+                        (MAX_ATTACHMENT_PRESET_MB as readonly number[]).includes(
+                          editMaxAttachmentMb
+                        )
+                          ? String(editMaxAttachmentMb)
+                          : ''
+                      }
+                      onChange={(e) => {
+                        if (e.target.value) setEditMaxAttachmentMb(Number(e.target.value));
+                      }}
+                      className="flex-1 px-2 py-2 text-xs font-mono rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
+                    >
+                      <option value="">Custom</option>
+                      {MAX_ATTACHMENT_PRESET_MB.map((mb) => (
+                        <option key={mb} value={mb}>
+                          {mb} MB
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
+                    Default Document Classification
+                  </label>
+                  <select
+                    value={editDefaultClassification}
+                    onChange={(e) =>
+                      handleSelectEditDefaultClassification(
+                        e.target.value as DocumentClassificationLevel
+                      )
+                    }
+                    className="w-full px-2.5 py-2 text-xs rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
+                  >
+                    {DOCUMENT_CLASSIFICATION_LEVELS.map((level) => (
+                      <option key={level} value={level}>
+                        {level}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <div>
+                <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
+                  External Sharing Policy (for Confidential &amp; Restricted mail)
+                </label>
+                <select
+                  value={editExternalShareAction}
+                  onChange={(e) =>
+                    setEditExternalShareAction(e.target.value as DlpEnforcementMode)
+                  }
+                  className="w-full px-2.5 py-2 text-xs rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
+                >
+                  {DLP_ENFORCEMENT_MODES.map((mode) => (
+                    <option key={mode} value={mode}>
+                      {mode}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <span className="block font-medium text-slate-700 dark:text-slate-300 mb-1.5">
+                  Allowed Document Classification Levels
+                </span>
+                <div className="flex flex-wrap items-center gap-3">
+                  {DOCUMENT_CLASSIFICATION_LEVELS.map((level) => {
+                    const isDefault = level === editDefaultClassification;
+                    return (
+                      <label
+                        key={level}
+                        className="inline-flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <input
+                          type="checkbox"
+                          disabled={isDefault}
+                          checked={editAllowedClassifications.includes(level)}
+                          onChange={() => toggleEditClassification(level)}
+                          className="rounded border-slate-300 dark:border-slate-700"
+                        />
+                        <span
+                          className={`px-1.5 py-0.5 rounded border text-[11px] font-medium ${getClassificationBadgeClasses(
+                            level
+                          )}`}
+                        >
+                          {level}
+                          {isDefault ? ' (Default)' : ''}
+                        </span>
+                      </label>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="space-y-2 pt-1 text-slate-700 dark:text-slate-300">
+                <label className="flex items-center gap-2 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={editRequireClassification}
+                    onChange={(e) => setEditRequireClassification(e.target.checked)}
+                    className="rounded border-slate-300 dark:border-slate-700"
+                  />
+                  Require a document classification label before sending outbound mail
+                </label>
+                <label className="flex items-center gap-2 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={editBlockSensitiveKeywords}
+                    onChange={(e) => setEditBlockSensitiveKeywords(e.target.checked)}
+                    className="rounded border-slate-300 dark:border-slate-700"
+                  />
+                  Scan outbound subject, body &amp; attachment filenames for basic DLP patterns (SSN, card numbers, private keys, API tokens)
+                </label>
+              </div>
+            </div>
+
+            <div className="flex items-center justify-between gap-3 px-5 py-3 border-t border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900">
+              <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
+                Enforced live in Compose Mail · Authority: {currentUserRole}
+              </span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setEditingDlpUser(null)}
+                  className="px-3 py-1.5 text-xs font-medium text-slate-600 dark:text-slate-300 rounded hover:bg-slate-200/70 dark:hover:bg-slate-800 cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  className="px-4 py-1.5 text-xs font-semibold bg-blue-700 hover:bg-blue-800 text-white rounded cursor-pointer whitespace-nowrap"
+                >
+                  Save DLP Policy
                 </button>
               </div>
             </div>

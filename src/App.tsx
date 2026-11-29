@@ -44,6 +44,7 @@ import {
   FolderId,
   JournalCopyEntry,
   JournalingConfig,
+  MailboxDlpPolicy,
   MailboxExportFormat,
   MailboxExportJob,
   MailboxExportScope,
@@ -88,6 +89,7 @@ import { buildSearchIndex } from './utils/searchIndex';
 import { runAutoArchiveSweep } from './utils/autoArchiveEngine';
 import { runSmartFolderAutoClassification } from './utils/smartFolders';
 import { buildMailboxExportArtifact, filterThreadsForExport } from './utils/mailboxExport';
+import { getEffectiveMailboxDlpPolicy } from './utils/mailboxDlp';
 import {
   cycleMessageReadReceiptStatus,
   getSeedReceipts,
@@ -1096,6 +1098,7 @@ export default function App() {
           },
           readReceiptRequested: Boolean(draft.requestReadReceipt),
           readReceipt: receiptRecord,
+          documentClassification: draft.documentClassification,
         },
       ],
     };
@@ -1214,6 +1217,7 @@ export default function App() {
           bodyParagraphs: [draft.body],
           attachments: draft.attachments,
           readReceiptRequested: Boolean(draft.requestReadReceipt),
+          documentClassification: draft.documentClassification,
           auth: {
             spf: 'none',
             dkim: 'none',
@@ -2327,10 +2331,13 @@ export default function App() {
           quotaUsedGb: 0.0,
           aliases: user.aliases ?? [],
         };
+        const effectiveDlp = getEffectiveMailboxDlpPolicy(created);
         const detailSummary = [
           `mailbox:${user.email}`,
           `${user.quotaLimitGb}GB`,
           user.storageTier ?? 'Standard SSD',
+          `maxAtt:${effectiveDlp.maxAttachmentSizeMb}MB`,
+          `dlp:${effectiveDlp.defaultClassification}/${effectiveDlp.externalShareAction}`,
           user.aliases.length > 0 ? `${user.aliases.length} alias(es)` : null,
         ]
           .filter(Boolean)
@@ -2361,10 +2368,51 @@ export default function App() {
           .catch(() => {});
       }
     });
+    const provisionedDlp = getEffectiveMailboxDlpPolicy(user);
     notify(
-      `Provisioned mailbox ${user.email} (${user.role} · ${user.quotaLimitGb} GB${
-        user.aliases.length > 0 ? `, ${user.aliases.length} alias${user.aliases.length === 1 ? '' : 'es'}` : ''
-      }).`
+      `Provisioned mailbox ${user.email} (${user.role} · ${user.quotaLimitGb} GB · Max attachment ${provisionedDlp.maxAttachmentSizeMb} MB · DLP ${provisionedDlp.defaultClassification}).`
+    );
+  };
+
+  const handleUpdateUserDlpPolicy = (
+    tenantId: string,
+    userId: string,
+    dlpPolicy: MailboxDlpPolicy
+  ) => {
+    if (activeUser.role !== 'Super Admin' && activeUser.role !== 'Tenant Admin') {
+      notify('Only Tenant Admins or Super Admins can modify mailbox attachment & DLP norms.');
+      return;
+    }
+
+    let updatedEmail = '';
+    const stampedPolicy: MailboxDlpPolicy = {
+      ...dlpPolicy,
+      configuredByRole: activeUser.role,
+      updatedAt: new Date().toISOString(),
+    };
+
+    setTenants((prev) =>
+      prev.map((ten) => {
+        if (ten.id !== tenantId) return ten;
+        const nextUsers = ten.users.map((u) => {
+          if (u.id !== userId) return u;
+          updatedEmail = u.email;
+          return { ...u, dlpPolicy: stampedPolicy };
+        });
+        return {
+          ...ten,
+          users: nextUsers,
+          auditLogs: appendAudit(
+            ten,
+            'MAILBOX_DLP_POLICY_UPDATED',
+            `mailbox:${updatedEmail} · maxAtt:${stampedPolicy.maxAttachmentSizeMb}MB · default:${stampedPolicy.defaultClassification} · allowed:[${stampedPolicy.allowedClassifications.join(',')}] · external:${stampedPolicy.externalShareAction} · by:${activeUser.role}`
+          ),
+        };
+      })
+    );
+
+    notify(
+      `Updated DLP norms for ${updatedEmail}: max ${stampedPolicy.maxAttachmentSizeMb} MB attachment, default ${stampedPolicy.defaultClassification} (${stampedPolicy.externalShareAction}).`
     );
   };
 
@@ -3785,12 +3833,14 @@ export default function App() {
             <AdminConsoleView
               tenants={tenants}
               activeTenantId={activeTenantId}
+              currentUserRole={activeUser.role}
               calendarEvents={calendarEvents}
               onSelectTenant={setActiveTenantId}
               onAddDomain={handleAddDomain}
               onVerifyDomainDns={handleVerifyDomainDns}
               onProvisionUser={handleProvisionUser}
               onUpdateUserStatus={handleUpdateUserStatus}
+              onUpdateUserDlpPolicy={handleUpdateUserDlpPolicy}
               onResetUserDefaultPassword={handleResetUserDefaultPassword}
               onAddResource={handleAddResource}
               onUpdateResource={handleUpdateResource}
@@ -3866,7 +3916,22 @@ export default function App() {
       </nav>
 
       {/* Full-Size Compose Mail Window */}
-      {composeDraft && (
+      {composeDraft && (() => {
+        const activeUserEmailLower = activeUser.email.toLowerCase();
+        const activeTenantForDlp =
+          tenants.find((t) => t.id === activeUser.tenantId) ??
+          tenants.find((t) =>
+            t.users.some((u) => u.email.toLowerCase() === activeUserEmailLower)
+          ) ??
+          tenants[0];
+        const activeMailboxRecord = activeTenantForDlp?.users.find(
+          (u) => u.email.toLowerCase() === activeUserEmailLower
+        );
+        const activeMailboxDlpPolicy = getEffectiveMailboxDlpPolicy(activeMailboxRecord);
+        const activeInternalDomains =
+          activeTenantForDlp?.domains.map((d) => d.domain) ?? ['acme-corp.com'];
+
+        return (
         <ComposeModal
           initialDraft={composeDraft}
           signatures={signatures}
@@ -3874,6 +3939,8 @@ export default function App() {
           contacts={contacts}
           threads={threads}
           mailSettings={mailSettings}
+          mailboxDlpPolicy={activeMailboxDlpPolicy}
+          internalDomains={activeInternalDomains}
           senderName={activeUser.name}
           senderEmail={activeUser.email}
           activeFolder={activeFolder}
@@ -3928,7 +3995,8 @@ export default function App() {
           onSaveAsTemplate={handleAddTemplate}
           onOpenSignatureSettings={() => setProfileModalTab('signatures')}
         />
-      )}
+        );
+      })()}
 
       {/* User Profile Settings, Mail Display, HTML Signatures, Auto-Archive, Mobile Devices & Export Modal */}
       {profileModalTab && (
