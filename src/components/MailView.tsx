@@ -55,6 +55,7 @@ import {
   FileDown,
   Globe,
   Play,
+  Sparkles,
   Zap,
 } from 'lucide-react';
 import { getClassificationBadgeClasses } from '../utils/mailboxDlp';
@@ -78,6 +79,7 @@ import {
   SmartFolderField,
   AuthenticatedMailboxUser,
   SmartFolderOperator,
+  ThreadSummaryResult,
   UserMailSettings,
 } from '../types';
 import { Avatar } from './Avatar';
@@ -97,6 +99,10 @@ import {
   fetchQuickCategorySuggestions,
   getCachedQuickCategory,
 } from '../utils/quickCategoryClient';
+import {
+  fetchThreadSummary,
+  getCachedThreadSummary,
+} from '../utils/threadSummaryClient';
 import { getAggregateReceiptState } from '../utils/readReceiptService';
 import {
   getActivePolicyKeywordsList,
@@ -465,6 +471,14 @@ export function MailView({
   const [quickCatError, setQuickCatError] = useState<string | null>(null);
   const [quickCatDismissedForId, setQuickCatDismissedForId] = useState<string | null>(null);
   const quickCatAbortRef = useRef<AbortController | null>(null);
+
+  // AI Thread Summarize state
+  const [summaryResult, setSummaryResult] = useState<ThreadSummaryResult | null>(null);
+  const [summaryLoading, setSummaryLoading] = useState(false);
+  const [summaryError, setSummaryError] = useState<string | null>(null);
+  const [summaryDismissedForId, setSummaryDismissedForId] = useState<string | null>(null);
+  const [summaryCopied, setSummaryCopied] = useState(false);
+  const summaryAbortRef = useRef<AbortController | null>(null);
 
   // Quick-View Hover Preview state
   const [quickView, setQuickView] = useState<{
@@ -864,6 +878,9 @@ export function MailView({
 
     if (!selectedThreadId) {
       setQuickCatResult(null);
+      setSummaryResult(null);
+      setSummaryError(null);
+      setSummaryLoading(false);
       return;
     }
 
@@ -871,6 +888,16 @@ export function MailView({
     setQuickCatResult(cached);
     if (quickCatDismissedForId && quickCatDismissedForId !== selectedThreadId) {
       setQuickCatDismissedForId(null);
+    }
+
+    summaryAbortRef.current?.abort();
+    setSummaryLoading(false);
+    setSummaryError(null);
+    setSummaryCopied(false);
+    const activeThreadObj = threads.find((t) => t.id === selectedThreadId) ?? null;
+    setSummaryResult(activeThreadObj ? getCachedThreadSummary(activeThreadObj) : null);
+    if (summaryDismissedForId && summaryDismissedForId !== selectedThreadId) {
+      setSummaryDismissedForId(null);
     }
   }, [selectedThreadId]);
 
@@ -925,8 +952,55 @@ export function MailView({
   useEffect(() => {
     return () => {
       quickCatAbortRef.current?.abort();
+      summaryAbortRef.current?.abort();
     };
   }, []);
+
+  const handleSummarizeThread = async (forceRefresh = false) => {
+    if (!selectedThread) return;
+    summaryAbortRef.current?.abort();
+    const controller = new AbortController();
+    summaryAbortRef.current = controller;
+
+    setSummaryDismissedForId(null);
+    setSummaryError(null);
+    setSummaryCopied(false);
+    setSummaryLoading(true);
+
+    try {
+      const result = await fetchThreadSummary(selectedThread, {
+        forceRefresh,
+        signal: controller.signal,
+      });
+      if (!controller.signal.aborted) {
+        setSummaryResult(result);
+        threadScrollRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+      }
+    } catch (err: unknown) {
+      if ((err as { name?: string })?.name === 'AbortError') return;
+      const message =
+        err instanceof Error && err.message
+          ? err.message
+          : 'Unable to summarize this thread right now.';
+      setSummaryError(message);
+    } finally {
+      if (!controller.signal.aborted) {
+        setSummaryLoading(false);
+      }
+    }
+  };
+
+  const handleCopySummary = async () => {
+    if (!summaryResult?.summary) return;
+    try {
+      await navigator.clipboard?.writeText(summaryResult.summary);
+      setSummaryCopied(true);
+      onNotify('Copied AI thread summary to clipboard.');
+      window.setTimeout(() => setSummaryCopied(false), 1800);
+    } catch {
+      onNotify('Unable to copy summary to clipboard.');
+    }
+  };
 
   const handleAnalyzeQuickCategory = async (forceRefresh = false) => {
     if (!selectedThread) return;
@@ -3657,6 +3731,22 @@ export function MailView({
                   <FileDown className="w-3.5 h-3.5" />
                   <span className="hidden sm:inline">Export PDF</span>
                 </button>
+                {selectedThread.messages.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => void handleSummarizeThread(Boolean(summaryResult))}
+                    disabled={summaryLoading}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded bg-blue-700 hover:bg-blue-800 disabled:opacity-60 text-xs font-semibold text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                    title="Use Gemini AI to analyze message body paragraphs and generate a concise 2-sentence thread summary"
+                  >
+                    {summaryLoading ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Sparkles className="w-3.5 h-3.5" />
+                    )}
+                    AI Summarize
+                  </button>
+                )}
                 {selectedThread.folder !== 'drafts' && selectedThread.folder !== 'scheduled' && (
                   <button
                     type="button"
@@ -3852,6 +3942,117 @@ export function MailView({
                   )}
                 </div>
               </div>
+
+              {/* AI Thread Summary Snippet Card (Displayed at Top of Thread) */}
+              {(summaryLoading || summaryResult || summaryError) &&
+                summaryDismissedForId !== selectedThread.id && (
+                  <div
+                    role="region"
+                    aria-label="AI Thread Summary"
+                    className="rounded-lg border border-blue-200/90 dark:border-blue-800/80 bg-blue-50/60 dark:bg-blue-950/35 px-4 py-3.5 space-y-2.5"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center gap-2 min-w-0">
+                        <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-blue-900 dark:text-blue-200">
+                          <Sparkles className="w-3.5 h-3.5 text-blue-700 dark:text-blue-400 shrink-0" />
+                          AI Thread Summary
+                        </span>
+                        {summaryResult?.keyTakeaway && !summaryLoading && (
+                          <>
+                            <span
+                              aria-hidden="true"
+                              className="text-blue-300 dark:text-blue-700"
+                            >
+                              ·
+                            </span>
+                            <span className="text-xs font-medium text-slate-800 dark:text-slate-200 truncate">
+                              {summaryResult.keyTakeaway}
+                            </span>
+                          </>
+                        )}
+                      </div>
+
+                      <div className="flex items-center gap-2 shrink-0">
+                        {summaryResult && !summaryLoading && (
+                          <>
+                            <span className="hidden sm:inline text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                              {summaryResult.messageCount}{' '}
+                              {summaryResult.messageCount === 1 ? 'msg' : 'msgs'} ·{' '}
+                              {summaryResult.paragraphCount}{' '}
+                              {summaryResult.paragraphCount === 1 ? 'paragraph' : 'paragraphs'}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => void handleCopySummary()}
+                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-medium text-slate-600 hover:text-slate-950 hover:bg-white/70 dark:text-slate-300 dark:hover:text-white dark:hover:bg-slate-800/70 transition-colors cursor-pointer"
+                              title="Copy 2-sentence summary"
+                            >
+                              {summaryCopied ? (
+                                <Check className="w-3 h-3 text-emerald-600 dark:text-emerald-400" />
+                              ) : (
+                                <Copy className="w-3 h-3" />
+                              )}
+                              {summaryCopied ? 'Copied' : 'Copy'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => void handleSummarizeThread(true)}
+                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-medium text-slate-600 hover:text-slate-950 hover:bg-white/70 dark:text-slate-300 dark:hover:text-white dark:hover:bg-slate-800/70 transition-colors cursor-pointer"
+                              title="Regenerate 2-sentence summary"
+                            >
+                              <RefreshCw className="w-3 h-3" />
+                              Refresh
+                            </button>
+                          </>
+                        )}
+                        {!summaryLoading && (
+                          <button
+                            type="button"
+                            onClick={() => setSummaryDismissedForId(selectedThread.id)}
+                            className="p-0.5 rounded text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
+                            aria-label="Dismiss AI Thread Summary"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    {summaryLoading && (
+                      <div className="flex items-center gap-2 text-xs text-slate-700 dark:text-slate-300 py-0.5">
+                        <Loader2 className="w-3.5 h-3.5 animate-spin text-blue-700 dark:text-blue-400 shrink-0" />
+                        <span>
+                          Analyzing {selectedThread.messages.length}{' '}
+                          {selectedThread.messages.length === 1 ? 'message' : 'messages'} and body
+                          paragraphs with Gemini to generate a 2-sentence summary...
+                        </span>
+                      </div>
+                    )}
+
+                    {summaryError && !summaryLoading && (
+                      <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-red-200 dark:border-red-900/70 bg-red-50/80 dark:bg-red-950/40 px-3 py-2 text-xs text-red-800 dark:text-red-300">
+                        <span className="flex items-center gap-2">
+                          <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                          <span>{summaryError}</span>
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => void handleSummarizeThread(true)}
+                          className="inline-flex items-center gap-1 px-2 py-1 rounded bg-red-700 hover:bg-red-800 text-white text-[11px] font-medium cursor-pointer"
+                        >
+                          <RefreshCw className="w-3 h-3" />
+                          Retry
+                        </button>
+                      </div>
+                    )}
+
+                    {summaryResult && !summaryLoading && (
+                      <p className="text-[13px] leading-relaxed text-slate-800 dark:text-slate-100">
+                        {summaryResult.summary}
+                      </p>
+                    )}
+                  </div>
+                )}
 
               {/* Muted Thread Notification-Bypass Banner */}
               {selectedThread.isMuted && (

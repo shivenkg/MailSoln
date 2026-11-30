@@ -22,7 +22,6 @@ import {
   X,
 } from 'lucide-react';
 import {
-  AccentColorId,
   AfterDeleteAction,
   AutoMarkReadMode,
   ComposeFontFamily,
@@ -35,11 +34,14 @@ import {
   ThemeMode,
   UserMailSettings,
 } from '../types';
+import { COLOR_THEMES } from '../utils/colorThemes';
 
 export const DEFAULT_USER_MAIL_SETTINGS: UserMailSettings = {
   // Layout & Appearance
   readingPanePosition: 'right',
   accentColor: 'blue',
+  lightAccentColor: 'blue',
+  darkAccentColor: 'blue',
   density: 'comfortable',
   textSize: 'medium',
   focusedInboxEnabled: true,
@@ -214,20 +216,6 @@ const OUTLOOK_CATEGORIES: Array<{
     description: 'Alerts, sounds & unread badge preferences',
     icon: Bell,
   },
-];
-
-const ACCENT_PALETTES: Array<{
-  id: AccentColorId;
-  label: string;
-  swatchClass: string;
-}> = [
-  { id: 'blue', label: 'Ocean Blue', swatchClass: 'bg-blue-700' },
-  { id: 'indigo', label: 'Indigo', swatchClass: 'bg-indigo-700' },
-  { id: 'emerald', label: 'Emerald', swatchClass: 'bg-emerald-700' },
-  { id: 'teal', label: 'Teal', swatchClass: 'bg-teal-700' },
-  { id: 'amber', label: 'Amber', swatchClass: 'bg-amber-700' },
-  { id: 'rose', label: 'Rose', swatchClass: 'bg-rose-700' },
-  { id: 'slate', label: 'Graphite', swatchClass: 'bg-slate-700' },
 ];
 
 const READING_PANE_OPTIONS: Array<{
@@ -579,22 +567,28 @@ export function MailSettingsPanel({
 
                 <div className="space-y-2">
                   <span className="block text-xs font-medium text-slate-700 dark:text-slate-300">
-                    Accent Palette
+                    Color Theme Palette ({COLOR_THEMES.length} Light &amp; Dark Themes)
                   </span>
                   <div className="flex flex-wrap items-center gap-2">
-                    {ACCENT_PALETTES.map((palette) => {
+                    {COLOR_THEMES.map((palette) => {
                       const active = settings.accentColor === palette.id;
                       return (
                         <button
                           key={palette.id}
                           type="button"
-                          onClick={() => onUpdateSettings({ accentColor: palette.id })}
+                          onClick={() =>
+                            onUpdateSettings({
+                              accentColor: palette.id,
+                              lightAccentColor: palette.id,
+                              darkAccentColor: palette.id,
+                            })
+                          }
                           className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border text-xs font-medium transition-colors cursor-pointer ${
                             active
                               ? 'border-blue-600 bg-blue-50/70 text-slate-950 dark:border-blue-400 dark:bg-blue-950/50 dark:text-white'
                               : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800'
                           }`}
-                          title={`Use ${palette.label} accent color`}
+                          title={`Use ${palette.label} (${palette.category === 'surface' ? 'Full Surface Theme' : 'Accent Theme'})`}
                         >
                           <span
                             className={`w-3.5 h-3.5 rounded-full flex items-center justify-center shrink-0 ${palette.swatchClass}`}
@@ -602,7 +596,7 @@ export function MailSettingsPanel({
                           >
                             {active && <Check className="w-2.5 h-2.5 text-white stroke-[3]" />}
                           </span>
-                          <span>{palette.label}</span>
+                          <span>{palette.shortLabel}</span>
                         </button>
                       );
                     })}

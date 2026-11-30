@@ -5,11 +5,22 @@ export type ReadingPanePosition = 'right' | 'bottom' | 'off';
 export type AccentColorId =
   | 'blue'
   | 'indigo'
+  | 'violet'
+  | 'fuchsia'
+  | 'rose'
+  | 'crimson'
+  | 'orange'
+  | 'amber'
+  | 'lime'
   | 'emerald'
   | 'teal'
-  | 'amber'
-  | 'rose'
-  | 'slate';
+  | 'cyan'
+  | 'sky'
+  | 'slate'
+  | 'midnight'
+  | 'nord'
+  | 'sandstone'
+  | 'forest';
 
 export type MailDensity = 'comfortable' | 'cozy' | 'compact';
 
@@ -79,6 +90,8 @@ export interface UserMailSettings {
   // Layout & Appearance
   readingPanePosition: ReadingPanePosition;
   accentColor: AccentColorId;
+  lightAccentColor?: AccentColorId;
+  darkAccentColor?: AccentColorId;
   density: MailDensity;
   textSize: MailTextSize;
   focusedInboxEnabled: boolean;
@@ -829,6 +842,24 @@ export interface QuickCategoryResult {
   suggestions: QuickCategorySuggestion[];
 }
 
+export interface ThreadSummaryResult {
+  model: string;
+  summary: string;
+  keyTakeaway?: string;
+  messageCount: number;
+  paragraphCount: number;
+  generatedAt: string;
+}
+
+export interface TenantThemeConfig {
+  defaultMode: ThemeMode;
+  lightTheme: AccentColorId;
+  darkTheme: AccentColorId;
+  allowUserOverride: boolean;
+  updatedAt?: string;
+  updatedBy?: string;
+}
+
 export type QuotaThresholdLevel = 80 | 90 | 95;
 
 export interface QuotaAlertRule {
@@ -876,6 +907,7 @@ export interface Tenant {
   deliverabilityRate: number;
   monthlySpendUsd: number;
   saasLicense?: SaasLicenseConfig;
+  themeConfig?: TenantThemeConfig;
   domains: CustomDomain[];
   users: ManagedUser[];
   resources: ResourceMailbox[];

@@ -32,6 +32,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import {
+  AccentColorId,
   AuthProvider,
   CalendarEvent,
   CustomDomain,
@@ -56,12 +57,15 @@ import {
   RetentionTargetFolder,
   SaasLicenseConfig,
   Tenant,
+  TenantThemeConfig,
+  ThemeMode,
   UserRbacPolicy,
 } from '../types';
 import { Avatar } from './Avatar';
 import { AuthProvidersSection, NewAuthProviderInput } from './AuthProvidersSection';
 import { MailboxAnalyticsSection } from './MailboxAnalyticsSection';
 import { SaasEngineSection } from './SaasEngineSection';
+import { AdminThemesSection } from './AdminThemesSection';
 import { buildMessageTracePipeline, formatRetentionDays } from '../utils/tracePipeline';
 import {
   DEFAULT_MAILBOX_DLP_POLICY,
@@ -166,12 +170,19 @@ interface AdminConsoleViewProps {
   onUpdateQuotaAlerting: (tenantId: string, config: QuotaAlertingConfig) => void;
   onRunQuotaAlertSweep: (tenantId: string) => void;
   onSendTestQuotaAlert: (tenantId: string, thresholdPct: QuotaThresholdLevel) => void;
+  themeMode: ThemeMode;
+  activeLightTheme: AccentColorId;
+  activeDarkTheme: AccentColorId;
+  onChangeThemeMode: (mode: ThemeMode) => void;
+  onApplyColorTheme: (target: 'light' | 'dark' | 'both', themeId: AccentColorId) => void;
+  onSaveTenantThemeConfig: (tenantId: string, config: TenantThemeConfig) => void;
   onNotify: (message: string) => void;
 }
 
 type AdminTab =
   | 'overview'
   | 'saas'
+  | 'themes'
   | 'analytics'
   | 'domains'
   | 'users'
@@ -225,6 +236,12 @@ export function AdminConsoleView({
   onUpdateQuotaAlerting,
   onRunQuotaAlertSweep,
   onSendTestQuotaAlert,
+  themeMode,
+  activeLightTheme,
+  activeDarkTheme,
+  onChangeThemeMode,
+  onApplyColorTheme,
+  onSaveTenantThemeConfig,
   onNotify,
 }: AdminConsoleViewProps) {
   const [activeTab, setActiveTab] = useState<AdminTab>('overview');
@@ -1095,6 +1112,7 @@ export function AdminConsoleView({
             [
               { id: 'overview', label: 'Overview' },
               { id: 'saas', label: 'SaaS Engine' },
+              { id: 'themes', label: 'Color Themes' },
               { id: 'analytics', label: 'Mailbox Analytics' },
               { id: 'domains', label: `Domains & DNS (${accessibleDomains.length})` },
               { id: 'users', label: `Users & Mailboxes (${tenant.users.length})` },
@@ -1141,6 +1159,21 @@ export function AdminConsoleView({
               onRevokeTenantAdmin={onRevokeTenantAdmin}
               onOpenUserRbacConsole={openEditRbacModal}
               onOpenUserMailboxConsole={openEditMailboxModal}
+              onNotify={onNotify}
+            />
+          )}
+
+          {/* TAB: COLOR THEMES (LIGHT & DARK MODE APPEARANCE) */}
+          {activeTab === 'themes' && (
+            <AdminThemesSection
+              tenant={tenant}
+              currentUserRole={currentUserRole}
+              themeMode={themeMode}
+              activeLightTheme={activeLightTheme}
+              activeDarkTheme={activeDarkTheme}
+              onChangeThemeMode={onChangeThemeMode}
+              onApplyColorTheme={onApplyColorTheme}
+              onSaveTenantThemeConfig={onSaveTenantThemeConfig}
               onNotify={onNotify}
             />
           )}

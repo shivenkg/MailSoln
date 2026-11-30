@@ -52,6 +52,7 @@ import {
   MailboxExportScope,
   MailboxUserRole,
   MailRule,
+  AccentColorId,
   MailSyncState,
   ManagedUser,
   MessageReadReceipt,
@@ -67,6 +68,7 @@ import {
   SmartFolder,
   TaskItem,
   Tenant,
+  TenantThemeConfig,
   ThemeMode,
   UserMailSettings,
   UserRbacPolicy,
@@ -119,11 +121,22 @@ import {
   type AuthSessionResult,
 } from './utils/authClient';
 import { clearQuickCategoryCache } from './utils/quickCategoryClient';
+import { clearThreadSummaryCache } from './utils/threadSummaryClient';
+import { getColorThemeById, resolveActiveAccentTheme } from './utils/colorThemes';
+import {
+  HeaderSyncStatus,
+  OfflineMailboxCacheStats,
+  cacheMailboxThreadsOffline,
+  loadCachedMailboxThreads,
+  registerMailboxServiceWorker,
+} from './utils/offlineMailboxSync';
 import { Avatar } from './components/Avatar';
 import { MailboxAuthScreen } from './components/MailboxAuthScreen';
 import { OnboardingTour } from './components/OnboardingTour';
 import { MailView } from './components/MailView';
 import { ComposeModal } from './components/ComposeModal';
+import { PWAInstallButton } from './components/PWAInstallButton';
+import { OfflineBanner, SyncStatusIndicator } from './components/SyncStatusIndicator';
 import { ProfileSettingsModal } from './components/ProfileSettingsModal';
 import {
   DEFAULT_USER_MAIL_SETTINGS,
@@ -297,6 +310,20 @@ export default function App() {
     lastRunArchivedCount: 0,
     totalAutoArchived: 42,
   });
+  const [browserOnline, setBrowserOnline] = useState<boolean>(
+    typeof navigator !== 'undefined' ? navigator.onLine : true
+  );
+  const [isSimulatedOffline, setIsSimulatedOffline] = useState<boolean>(false);
+  const [isSyncingMailbox, setIsSyncingMailbox] = useState<boolean>(false);
+  const [offlineCacheStats, setOfflineCacheStats] = useState<OfflineMailboxCacheStats>({
+    threadCount: INITIAL_THREADS.length,
+    messageCount: INITIAL_THREADS.reduce((sum, t) => sum + t.messages.length, 0),
+    sizeBytes: 0,
+    cachedAt: null,
+    swState: 'registering',
+  });
+  const syncInFlightRef = useRef(false);
+  const wasOfflineRef = useRef(false);
   const [signatures, setSignatures] = useState<EmailSignature[]>(INITIAL_SIGNATURES);
   const [templates, setTemplates] = useState<EmailTemplate[]>(INITIAL_TEMPLATES);
   const [activeFolder, setActiveFolder] = useState<FolderId>('inbox');
@@ -409,6 +436,12 @@ export default function App() {
       const shouldUseDark =
         themeMode === 'dark' || (themeMode === 'system' && Boolean(media?.matches));
       document.documentElement.classList.toggle('dark', shouldUseDark);
+      const resolvedTheme = resolveActiveAccentTheme(mailSettings, shouldUseDark);
+      if (resolvedTheme === 'blue') {
+        delete document.documentElement.dataset.accent;
+      } else {
+        document.documentElement.dataset.accent = resolvedTheme;
+      }
     };
     applyTheme();
     try {
@@ -421,7 +454,7 @@ export default function App() {
       return () => media.removeEventListener('change', applyTheme);
     }
     return undefined;
-  }, [themeMode]);
+  }, [themeMode, mailSettings.accentColor, mailSettings.lightAccentColor, mailSettings.darkAccentColor]);
 
   const loadAuthStatus = async () => {
     setLoadingAuthStatus(true);
@@ -443,11 +476,6 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    if (mailSettings.accentColor === 'blue') {
-      delete document.documentElement.dataset.accent;
-    } else {
-      document.documentElement.dataset.accent = mailSettings.accentColor;
-    }
     try {
       window.localStorage.setItem(MAIL_SETTINGS_STORAGE_KEY, JSON.stringify(mailSettings));
     } catch {
@@ -487,7 +515,137 @@ export default function App() {
     toastTimerRef.current = window.setTimeout(() => setToastMessage(null), 3500);
   };
 
+  const isEffectivelyOffline = !browserOnline || isSimulatedOffline;
+  const headerSyncStatus: HeaderSyncStatus = isEffectivelyOffline
+    ? 'offline'
+    : isSyncingMailbox
+      ? 'syncing'
+      : 'up-to-date';
+
+  const syncMailboxWithServiceWorker = async (
+    threadsToCache: EmailThread[],
+    options: { syncServer?: boolean; minVisualMs?: number } = {}
+  ) => {
+    if (syncInFlightRef.current) return;
+    syncInFlightRef.current = true;
+    const offlineNow = !browserOnline || isSimulatedOffline;
+    if (!offlineNow) {
+      setIsSyncingMailbox(true);
+    }
+    const startedAt = Date.now();
+    try {
+      const accountEmail = authenticatedUser?.email ?? CURRENT_USER.email;
+      const { stats } = await cacheMailboxThreadsOffline(accountEmail, threadsToCache, {
+        syncServer: options.syncServer ?? !offlineNow,
+        isOffline: offlineNow,
+      });
+      if (!offlineNow && options.minVisualMs) {
+        const elapsed = Date.now() - startedAt;
+        if (elapsed < options.minVisualMs) {
+          await new Promise((r) => window.setTimeout(r, options.minVisualMs! - elapsed));
+        }
+      }
+      setOfflineCacheStats((prev) => ({
+        ...stats,
+        swState: prev.swState === 'active' ? 'active' : stats.swState,
+      }));
+    } finally {
+      syncInFlightRef.current = false;
+      setIsSyncingMailbox(false);
+    }
+  };
+
+  // Register Service Worker for offline mailbox caching and listen to browser online/offline events
+  useEffect(() => {
+    let mounted = true;
+    void registerMailboxServiceWorker((msg) => {
+      if (!mounted) return;
+      if (msg.type === 'SW_ACTIVATED') {
+        setOfflineCacheStats((prev) => ({ ...prev, swState: 'active' }));
+      } else if (msg.type === 'MAILBOX_CACHE_UPDATED' && msg.stats) {
+        setOfflineCacheStats((prev) => ({
+          ...prev,
+          ...msg.stats,
+          swState: 'active',
+        }));
+      }
+    }).then((swState) => {
+      if (!mounted) return;
+      setOfflineCacheStats((prev) => ({ ...prev, swState }));
+    });
+
+    // If launching offline, hydrate mailbox threads directly from Service Worker Cache Storage
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      const accountEmail = authenticatedUser?.email ?? CURRENT_USER.email;
+      void loadCachedMailboxThreads(accountEmail).then((snapshot) => {
+        if (!mounted || !snapshot || snapshot.threads.length === 0) return;
+        setThreads(snapshot.threads);
+        setOfflineCacheStats((prev) => ({
+          ...prev,
+          threadCount: snapshot.threadCount,
+          messageCount: snapshot.messageCount,
+          sizeBytes: snapshot.sizeBytes,
+          cachedAt: snapshot.cachedAt,
+        }));
+      });
+    }
+
+    const handleOnline = () => setBrowserOnline(true);
+    const handleOffline = () => setBrowserOnline(false);
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('offline', handleOffline);
+    return () => {
+      mounted = false;
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener('offline', handleOffline);
+    };
+  }, []);
+
+  // Automatically cache updated mailbox threads into the Service Worker cache
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      void syncMailboxWithServiceWorker(threads, {
+        syncServer: Boolean(authenticatedUser) && !isEffectivelyOffline,
+      });
+    }, 350);
+    return () => window.clearTimeout(timer);
+  }, [threads, authenticatedUser?.email, isEffectivelyOffline]);
+
+  // Re-sync automatically whenever connectivity transitions from Offline back to Online
+  useEffect(() => {
+    if (isEffectivelyOffline) {
+      wasOfflineRef.current = true;
+      return;
+    }
+    if (wasOfflineRef.current) {
+      wasOfflineRef.current = false;
+      void syncMailboxWithServiceWorker(threadsRef.current, {
+        syncServer: Boolean(authenticatedUser),
+        minVisualMs: 550,
+      }).then(() => {
+        const stamp = new Date().toLocaleTimeString([], {
+          hour: 'numeric',
+          minute: '2-digit',
+          second: '2-digit',
+        });
+        setSyncState((prev) => ({
+          ...prev,
+          lastSyncAt: stamp,
+          syncCount: prev.syncCount + 1,
+        }));
+        notify('Back online — mailbox threads synced and offline cache refreshed.');
+      });
+    }
+  }, [isEffectivelyOffline, authenticatedUser]);
+
   const handleRunDataSync = (source: 'periodic' | 'manual') => {
+    if (isEffectivelyOffline) {
+      if (source === 'manual') {
+        notify('Currently offline — displaying cached mailbox threads from Service Worker.');
+      }
+      return;
+    }
+
     const now = new Date();
     const syncStamp = now.toLocaleTimeString([], {
       hour: 'numeric',
@@ -496,6 +654,8 @@ export default function App() {
     });
 
     const result = runAutoArchiveSweep(threadsRef.current, autoArchiveRulesRef.current, now);
+    const nextThreadsForCache =
+      result.archivedCount > 0 ? result.nextThreads : threadsRef.current;
 
     if (result.archivedCount > 0) {
       setThreads(result.nextThreads);
@@ -517,6 +677,11 @@ export default function App() {
       totalAutoArchived: prev.totalAutoArchived + result.archivedCount,
     }));
 
+    void syncMailboxWithServiceWorker(nextThreadsForCache, {
+      syncServer: Boolean(authenticatedUser),
+      minVisualMs: source === 'manual' ? 500 : 250,
+    });
+
     if (result.archivedCount > 0) {
       const ruleSummary = result.ruleHits
         .map((h) => `${h.ruleName} (${h.count})`)
@@ -527,19 +692,19 @@ export default function App() {
         }: ${ruleSummary}.`
       );
     } else if (source === 'manual') {
-      notify('Mailbox synced. No active conversations matched auto-archive criteria.');
+      notify('Mailbox synced and cached offline for viewing.');
     }
   };
 
   // Periodic background data sync that evaluates enabled auto-archive rules
   useEffect(() => {
-    if (!syncState.enabled) return;
+    if (!syncState.enabled || isEffectivelyOffline) return;
     const intervalMs = Math.max(5, syncState.intervalSeconds) * 1000;
     const timerId = window.setInterval(() => {
       handleRunDataSync('periodic');
     }, intervalMs);
     return () => window.clearInterval(timerId);
-  }, [syncState.enabled, syncState.intervalSeconds]);
+  }, [syncState.enabled, syncState.intervalSeconds, isEffectivelyOffline]);
 
   // Periodic mock backend polling for RFC 3798 read receipt confirmations
   useEffect(() => {
@@ -2795,6 +2960,64 @@ export default function App() {
     notify(`Revoked Tenant Admin role for ${revokedEmail}; downgraded to Member.`);
   };
 
+  const handleApplyColorTheme = (
+    target: 'light' | 'dark' | 'both',
+    themeId: AccentColorId
+  ) => {
+    setMailSettings((prev) => ({
+      ...prev,
+      accentColor: target === 'both' ? themeId : prev.accentColor,
+      lightAccentColor:
+        target === 'light' || target === 'both'
+          ? themeId
+          : prev.lightAccentColor ?? prev.accentColor,
+      darkAccentColor:
+        target === 'dark' || target === 'both'
+          ? themeId
+          : prev.darkAccentColor ?? prev.accentColor,
+    }));
+  };
+
+  const handleSaveTenantThemeConfig = (tenantId: string, config: TenantThemeConfig) => {
+    const timestamp = new Date().toLocaleString('en-US', {
+      month: 'short',
+      day: 'numeric',
+      hour: 'numeric',
+      minute: '2-digit',
+    });
+    const lightLabel = getColorThemeById(config.lightTheme).label;
+    const darkLabel = getColorThemeById(config.darkTheme).label;
+
+    setTenants((prev) =>
+      prev.map((ten) => {
+        if (ten.id !== tenantId) return ten;
+        return {
+          ...ten,
+          themeConfig: {
+            ...config,
+            updatedAt: timestamp,
+            updatedBy: activeUser.email,
+          },
+          auditLogs: appendAudit(
+            ten,
+            'TENANT_THEME_UPDATED',
+            `light:${lightLabel} · dark:${darkLabel} · defaultMode:${config.defaultMode} · userOverride:${config.allowUserOverride ? 'allowed' : 'locked'}`
+          ),
+        };
+      })
+    );
+    setMailSettings((prev) => ({
+      ...prev,
+      accentColor: config.lightTheme,
+      lightAccentColor: config.lightTheme,
+      darkAccentColor: config.darkTheme,
+    }));
+    setThemeMode(config.defaultMode);
+    notify(
+      `Saved tenant color theme policy (Light: ${lightLabel}, Dark: ${darkLabel}).`
+    );
+  };
+
   const handleResetUserDefaultPassword = (tenantId: string, userEmail?: string) => {
     void resetUserDefaultPassword(
       userEmail ? { email: userEmail } : { tenantId, resetAll: true }
@@ -3396,6 +3619,7 @@ export default function App() {
     const departingUser = authenticatedUser;
     await logoutFromMailbox();
     clearQuickCategoryCache();
+    clearThreadSummaryCache();
     if (mailSettings.emptyTrashOnSignOut) {
       setThreads((prev) => prev.filter((t) => t.folder !== 'trash'));
     }
@@ -3547,8 +3771,30 @@ export default function App() {
           </span>
         </div>
 
-        {/* Zone 2: Window Auto-Fit Minimize + Theme Toggle + Primary Action + Account Profile */}
+        {/* Zone 2: Sync Status + PWA Install + Window Auto-Fit Minimize + Theme Toggle + Compose + Profile */}
         <div className="flex items-center gap-2 shrink-0">
+          <SyncStatusIndicator
+            status={headerSyncStatus}
+            cacheStats={offlineCacheStats}
+            lastSyncAt={syncState.lastSyncAt}
+            isSimulatedOffline={isSimulatedOffline}
+            browserOnline={browserOnline}
+            onSyncNow={() => handleRunDataSync('manual')}
+            onToggleSimulatedOffline={() => {
+              setIsSimulatedOffline((prev) => {
+                const next = !prev;
+                if (next) {
+                  notify(
+                    `Offline preview enabled — viewing ${offlineCacheStats.threadCount} cached mailbox threads.`
+                  );
+                }
+                return next;
+              });
+            }}
+          />
+
+          <PWAInstallButton />
+
           <div data-tour="window-controls" className="flex items-center gap-2">
             <button
               type="button"
@@ -4258,6 +4504,12 @@ export default function App() {
               onUpdateQuotaAlerting={handleUpdateQuotaAlerting}
               onRunQuotaAlertSweep={handleRunQuotaAlertSweep}
               onSendTestQuotaAlert={handleSendTestQuotaAlert}
+              themeMode={themeMode}
+              activeLightTheme={mailSettings.lightAccentColor ?? mailSettings.accentColor}
+              activeDarkTheme={mailSettings.darkAccentColor ?? mailSettings.accentColor}
+              onChangeThemeMode={setThemeMode}
+              onApplyColorTheme={handleApplyColorTheme}
+              onSaveTenantThemeConfig={handleSaveTenantThemeConfig}
               onNotify={notify}
             />
           )}
@@ -4623,6 +4875,13 @@ export default function App() {
           </button>
         </div>
       )}
+      {/* Offline Mode Connectivity Indicator */}
+      <OfflineBanner
+        isOffline={isEffectivelyOffline}
+        cachedThreadCount={offlineCacheStats.threadCount}
+        isSimulatedOffline={isSimulatedOffline}
+        onReconnect={() => setIsSimulatedOffline(false)}
+      />
       </div>
     </div>
   );

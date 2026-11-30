@@ -8,7 +8,12 @@
     --font-mono: 'IBM Plex Mono', ui-monospace, SFMono-Regular, monospace;
   }
 
-  /* Dynamic User Accent Color Palettes (re-maps Tailwind v4 primary accent tokens) */
+  /* ==========================================================================
+     Dynamic Color Themes (Light & Dark Mode Calibrated)
+     Re-maps Tailwind v4 primary accent tokens (--color-blue-*) and, for full
+     studio surface themes, harmonizes light/dark neutral surfaces (--color-slate-*).
+     ========================================================================== */
+
   :root[data-accent="indigo"] {
     --color-blue-50: #eef2ff;
     --color-blue-100: #e0e7ff;
@@ -21,6 +26,104 @@
     --color-blue-800: #3730a3;
     --color-blue-900: #312e81;
     --color-blue-950: #1e1b4b;
+  }
+
+  :root[data-accent="violet"] {
+    --color-blue-50: #f5f3ff;
+    --color-blue-100: #ede9fe;
+    --color-blue-200: #ddd6fe;
+    --color-blue-300: #c4b5fd;
+    --color-blue-400: #a78bfa;
+    --color-blue-500: #8b5cf6;
+    --color-blue-600: #7c3aed;
+    --color-blue-700: #6d28d9;
+    --color-blue-800: #5b21b6;
+    --color-blue-900: #4c1d95;
+    --color-blue-950: #2e1065;
+  }
+
+  :root[data-accent="fuchsia"] {
+    --color-blue-50: #fdf4ff;
+    --color-blue-100: #fae8ff;
+    --color-blue-200: #f5d0fe;
+    --color-blue-300: #f0abfc;
+    --color-blue-400: #e879f9;
+    --color-blue-500: #d946ef;
+    --color-blue-600: #c026d3;
+    --color-blue-700: #a21caf;
+    --color-blue-800: #86198f;
+    --color-blue-900: #701a75;
+    --color-blue-950: #4a044e;
+  }
+
+  :root[data-accent="rose"] {
+    --color-blue-50: #fff1f2;
+    --color-blue-100: #ffe4e6;
+    --color-blue-200: #fecdd3;
+    --color-blue-300: #fda4af;
+    --color-blue-400: #fb7185;
+    --color-blue-500: #f43f5e;
+    --color-blue-600: #e11d48;
+    --color-blue-700: #be123c;
+    --color-blue-800: #9f1239;
+    --color-blue-900: #881337;
+    --color-blue-950: #4c0519;
+  }
+
+  :root[data-accent="crimson"] {
+    --color-blue-50: #fef2f2;
+    --color-blue-100: #fee2e2;
+    --color-blue-200: #fecaca;
+    --color-blue-300: #fca5a5;
+    --color-blue-400: #f87171;
+    --color-blue-500: #ef4444;
+    --color-blue-600: #dc2626;
+    --color-blue-700: #b91c1c;
+    --color-blue-800: #991b1b;
+    --color-blue-900: #7f1d1d;
+    --color-blue-950: #450a0a;
+  }
+
+  :root[data-accent="orange"] {
+    --color-blue-50: #fff7ed;
+    --color-blue-100: #ffedd5;
+    --color-blue-200: #fed7aa;
+    --color-blue-300: #fdba74;
+    --color-blue-400: #fb923c;
+    --color-blue-500: #f97316;
+    --color-blue-600: #ea580c;
+    --color-blue-700: #c2410c;
+    --color-blue-800: #9a3412;
+    --color-blue-900: #7c2d12;
+    --color-blue-950: #431407;
+  }
+
+  :root[data-accent="amber"] {
+    --color-blue-50: #fffbeb;
+    --color-blue-100: #fef3c7;
+    --color-blue-200: #fde68a;
+    --color-blue-300: #fcd34d;
+    --color-blue-400: #fbbf24;
+    --color-blue-500: #f59e0b;
+    --color-blue-600: #d97706;
+    --color-blue-700: #b45309;
+    --color-blue-800: #92400e;
+    --color-blue-900: #78350f;
+    --color-blue-950: #451a03;
+  }
+
+  :root[data-accent="lime"] {
+    --color-blue-50: #f7fee7;
+    --color-blue-100: #ecfccb;
+    --color-blue-200: #d9f99d;
+    --color-blue-300: #bef264;
+    --color-blue-400: #a3e635;
+    --color-blue-500: #84cc16;
+    --color-blue-600: #65a30d;
+    --color-blue-700: #4d7c0f;
+    --color-blue-800: #3f6212;
+    --color-blue-900: #365314;
+    --color-blue-950: #1a2e05;
   }
 
   :root[data-accent="emerald"] {
@@ -51,32 +154,32 @@
     --color-blue-950: #042f2e;
   }
 
-  :root[data-accent="amber"] {
-    --color-blue-50: #fffbeb;
-    --color-blue-100: #fef3c7;
-    --color-blue-200: #fde68a;
-    --color-blue-300: #fcd34d;
-    --color-blue-400: #fbbf24;
-    --color-blue-500: #f59e0b;
-    --color-blue-600: #d97706;
-    --color-blue-700: #b45309;
-    --color-blue-800: #92400e;
-    --color-blue-900: #78350f;
-    --color-blue-950: #451a03;
+  :root[data-accent="cyan"] {
+    --color-blue-50: #ecfeff;
+    --color-blue-100: #cffafe;
+    --color-blue-200: #a5f3fc;
+    --color-blue-300: #67e8f9;
+    --color-blue-400: #22d3ee;
+    --color-blue-500: #06b6d4;
+    --color-blue-600: #0891b2;
+    --color-blue-700: #0e7490;
+    --color-blue-800: #155e75;
+    --color-blue-900: #164e63;
+    --color-blue-950: #083344;
   }
 
-  :root[data-accent="rose"] {
-    --color-blue-50: #fff1f2;
-    --color-blue-100: #ffe4e6;
-    --color-blue-200: #fecdd3;
-    --color-blue-300: #fda4af;
-    --color-blue-400: #fb7185;
-    --color-blue-500: #f43f5e;
-    --color-blue-600: #e11d48;
-    --color-blue-700: #be123c;
-    --color-blue-800: #9f1239;
-    --color-blue-900: #881337;
-    --color-blue-950: #4c0519;
+  :root[data-accent="sky"] {
+    --color-blue-50: #f0f9ff;
+    --color-blue-100: #e0f2fe;
+    --color-blue-200: #bae6fd;
+    --color-blue-300: #7dd3fc;
+    --color-blue-400: #38bdf8;
+    --color-blue-500: #0ea5e9;
+    --color-blue-600: #0284c7;
+    --color-blue-700: #0369a1;
+    --color-blue-800: #075985;
+    --color-blue-900: #0c4a6e;
+    --color-blue-950: #082f49;
   }
 
   :root[data-accent="slate"] {
@@ -91,6 +194,141 @@
     --color-blue-800: #1e293b;
     --color-blue-900: #0f172a;
     --color-blue-950: #020617;
+  }
+
+  /* Full Surface Theme: Midnight Sapphire (Cool porcelain light / deep sapphire-obsidian dark) */
+  :root[data-accent="midnight"] {
+    --color-blue-50: #eff4ff;
+    --color-blue-100: #dbe6fe;
+    --color-blue-200: #bfd3fe;
+    --color-blue-300: #93b4fd;
+    --color-blue-400: #608bfa;
+    --color-blue-500: #3b66f5;
+    --color-blue-600: #2548eb;
+    --color-blue-700: #1d39d8;
+    --color-blue-800: #1e2faf;
+    --color-blue-900: #1e2c8a;
+    --color-blue-950: #141c54;
+    --color-slate-50: #f4f6fc;
+    --color-slate-100: #e9eef9;
+    --color-slate-200: #d5ddf0;
+    --color-slate-300: #b8c4e0;
+  }
+
+  :root.dark[data-accent="midnight"] {
+    --color-blue-400: #7da2ff;
+    --color-blue-500: #557eff;
+    --color-slate-700: #2a3352;
+    --color-slate-800: #1c233b;
+    --color-slate-900: #12172a;
+    --color-slate-950: #090c18;
+  }
+
+  /* Full Surface Theme: Nordic Frost (Glacial light / Nord polar night dark) */
+  :root[data-accent="nord"] {
+    --color-blue-50: #eef7fa;
+    --color-blue-100: #d8edf4;
+    --color-blue-200: #b6dce8;
+    --color-blue-300: #88c0d0;
+    --color-blue-400: #63a7be;
+    --color-blue-500: #4c8eab;
+    --color-blue-600: #3d7591;
+    --color-blue-700: #335f77;
+    --color-blue-800: #2b4f63;
+    --color-blue-900: #244152;
+    --color-blue-950: #162934;
+    --color-slate-50: #f5f8fa;
+    --color-slate-100: #eceff4;
+    --color-slate-200: #d8dee9;
+    --color-slate-300: #c0cadb;
+  }
+
+  :root.dark[data-accent="nord"] {
+    --color-blue-400: #88c0d0;
+    --color-blue-500: #81a1c1;
+    --color-blue-600: #5e81ac;
+    --color-blue-700: #4c6f99;
+    --color-slate-700: #434c5e;
+    --color-slate-800: #3b4252;
+    --color-slate-900: #2e3440;
+    --color-slate-950: #242933;
+  }
+
+  /* Full Surface Theme: Warm Sandstone (Warm ivory paper light / espresso charcoal dark) */
+  :root[data-accent="sandstone"] {
+    --color-blue-50: #fdf8ef;
+    --color-blue-100: #f9ebd4;
+    --color-blue-200: #f2d4a6;
+    --color-blue-300: #e9b670;
+    --color-blue-400: #df9239;
+    --color-blue-500: #c87620;
+    --color-blue-600: #ad5c16;
+    --color-blue-700: #8e4614;
+    --color-blue-800: #743916;
+    --color-blue-900: #603015;
+    --color-blue-950: #361708;
+    --color-slate-50: #faf8f5;
+    --color-slate-100: #f4efe8;
+    --color-slate-200: #e7dfd4;
+    --color-slate-300: #d4c8b8;
+  }
+
+  :root.dark[data-accent="sandstone"] {
+    --color-blue-400: #efb062;
+    --color-blue-500: #df9239;
+    --color-slate-700: #443d36;
+    --color-slate-800: #322c26;
+    --color-slate-900: #211d19;
+    --color-slate-950: #161310;
+  }
+
+  /* Full Surface Theme: Evergreen Pine (Crisp botanical mist light / deep pine charcoal dark) */
+  :root[data-accent="forest"] {
+    --color-blue-50: #eef8f2;
+    --color-blue-100: #d6efe0;
+    --color-blue-200: #b0dfc4;
+    --color-blue-300: #7dc7a0;
+    --color-blue-400: #48aa7a;
+    --color-blue-500: #288d5d;
+    --color-blue-600: #1c7149;
+    --color-blue-700: #175a3c;
+    --color-blue-800: #154831;
+    --color-blue-900: #123b29;
+    --color-blue-950: #092117;
+    --color-slate-50: #f4f8f5;
+    --color-slate-100: #e9f1ec;
+    --color-slate-200: #d4e2d9;
+    --color-slate-300: #b8ccc0;
+  }
+
+  :root.dark[data-accent="forest"] {
+    --color-blue-400: #5bc28f;
+    --color-blue-500: #3aa371;
+    --color-slate-700: #293e34;
+    --color-slate-800: #1d2d25;
+    --color-slate-900: #121e18;
+    --color-slate-950: #0a120e;
+  }
+
+  /* Calibrated dark-mode accent luminosity boosts for high legibility on dark surfaces */
+  :root.dark[data-accent="crimson"] {
+    --color-blue-400: #fca5a5;
+    --color-blue-500: #f87171;
+  }
+
+  :root.dark[data-accent="orange"] {
+    --color-blue-400: #fdba74;
+    --color-blue-500: #fb923c;
+  }
+
+  :root.dark[data-accent="lime"] {
+    --color-blue-400: #bef264;
+    --color-blue-500: #a3e635;
+  }
+
+  :root.dark[data-accent="slate"] {
+    --color-blue-400: #cbd5e1;
+    --color-blue-500: #94a3b8;
   }
 
   html {

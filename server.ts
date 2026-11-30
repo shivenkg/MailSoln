@@ -528,6 +528,23 @@ interface ParsedQuickCategoryResponse {
   }>;
 }
 
+interface SummarizeThreadMessageInput {
+  senderName?: unknown;
+  senderEmail?: unknown;
+  displayTime?: unknown;
+  bodyParagraphs?: unknown;
+}
+
+interface SummarizeThreadRequestBody {
+  subject?: unknown;
+  messages?: unknown;
+}
+
+interface ParsedThreadSummaryResponse {
+  summary: string;
+  keyTakeaway?: string;
+}
+
 function sanitizeSingleLine(input: unknown, maxLen: number): string {
   if (typeof input !== 'string') return '';
   return input
@@ -1432,6 +1449,225 @@ async function startServer() {
 
       res.status(statusCode).json({ error: message });
     }
+  });
+
+  app.post('/api/ai/summarize-thread', requireAuth, async (req: AuthenticatedRequest, res: Response) => {
+    const body = (req.body ?? {}) as SummarizeThreadRequestBody;
+    const subject = sanitizeSingleLine(body.subject, 300);
+    const rawMessages = Array.isArray(body.messages)
+      ? (body.messages as SummarizeThreadMessageInput[]).slice(0, 20)
+      : [];
+
+    const sanitizedMessages: Array<{
+      senderName: string;
+      senderEmail: string;
+      displayTime: string;
+      bodyParagraphs: string[];
+    }> = [];
+    let totalParagraphCount = 0;
+
+    for (const msg of rawMessages) {
+      if (!msg || typeof msg !== 'object') continue;
+      const rawParas = Array.isArray(msg.bodyParagraphs) ? msg.bodyParagraphs.slice(0, 25) : [];
+      const cleanedParas = rawParas
+        .map((p) => sanitizeSingleLine(p, 1200))
+        .filter((p) => p.length > 0);
+      if (cleanedParas.length === 0) continue;
+      totalParagraphCount += cleanedParas.length;
+      sanitizedMessages.push({
+        senderName: sanitizeSingleLine(msg.senderName, 120) || 'Participant',
+        senderEmail: sanitizeSingleLine(msg.senderEmail, 254),
+        displayTime: sanitizeSingleLine(msg.displayTime, 80),
+        bodyParagraphs: cleanedParas,
+      });
+    }
+
+    if (sanitizedMessages.length === 0 || totalParagraphCount === 0) {
+      res.status(400).json({
+        error: 'Provide at least one email message with body paragraphs to summarize.',
+      });
+      return;
+    }
+
+    const ai = createGeminiClient();
+    if (!ai) {
+      res.status(503).json({
+        error:
+          'Gemini API key is not configured on the server. Add GEMINI_API_KEY in Settings > Secrets to enable AI Summarize.',
+      });
+      return;
+    }
+
+    const transcript = sanitizedMessages
+      .map((m, idx) => {
+        const senderLabel = m.senderEmail ? `${m.senderName} <${m.senderEmail}>` : m.senderName;
+        const header = `Message ${idx + 1} — From: ${senderLabel}${m.displayTime ? ` (${m.displayTime})` : ''}`;
+        const paragraphs = m.bodyParagraphs.map((p, pIdx) => `  P${pIdx + 1}: ${p}`).join('\n');
+        return `${header}\n${paragraphs}`;
+      })
+      .join('\n\n')
+      .slice(0, 18000);
+
+    const prompt = [
+      `Thread Subject: ${subject || '(No subject)'}`,
+      `Total Messages: ${sanitizedMessages.length}`,
+      '',
+      'Thread Body Paragraphs:',
+      transcript,
+    ].join('\n');
+
+    const callSummarize = () =>
+      ai.models.generateContent({
+        model: MODEL_ID,
+        contents: prompt,
+        config: {
+          systemInstruction:
+            'You are an executive email summarization engine for Meridian Mail. Analyze all message body paragraphs in the provided email thread and write a concise, accurate, plain-text summary snippet that is strictly 2 sentences long. Sentence 1 should capture the core topic, decision, or situation across the thread; Sentence 2 should state the current status, key numbers/dates, or concrete next action. Do not use bullet points, markdown formatting, or prefatory phrases like "This email thread discusses".',
+          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              summary: {
+                type: Type.STRING,
+                description:
+                  'A concise, plain-text summary snippet of the email thread that is strictly 2 sentences long.',
+              },
+              keyTakeaway: {
+                type: Type.STRING,
+                description:
+                  'A short 4-to-10 word executive headline highlighting the primary action or topic.',
+              },
+            },
+            required: ['summary', 'keyTakeaway'],
+          },
+        },
+      });
+
+    try {
+      let response;
+      try {
+        response = await callSummarize();
+      } catch (firstErr: unknown) {
+        const firstStatus = (firstErr as { status?: number })?.status;
+        if (firstStatus === 500 || firstStatus === 502 || firstStatus === 503 || firstStatus === 504) {
+          await new Promise((resolve) => setTimeout(resolve, 650));
+          response = await callSummarize();
+        } else {
+          throw firstErr;
+        }
+      }
+
+      const rawText = response.text?.trim();
+      if (!rawText) {
+        res.status(502).json({
+          error: 'Gemini returned an empty summary response. Please try again.',
+        });
+        return;
+      }
+
+      const parsed = JSON.parse(rawText) as ParsedThreadSummaryResponse;
+      const summary = sanitizeSingleLine(parsed.summary, 650);
+      const keyTakeaway = sanitizeSingleLine(parsed.keyTakeaway, 120);
+
+      if (!summary) {
+        res.status(502).json({
+          error: 'Gemini could not generate a summary for this thread. Please try again.',
+        });
+        return;
+      }
+
+      res.json({
+        model: MODEL_ID,
+        summary,
+        keyTakeaway: keyTakeaway || undefined,
+        messageCount: sanitizedMessages.length,
+        paragraphCount: totalParagraphCount,
+        generatedAt: new Date().toISOString(),
+      });
+    } catch (err: unknown) {
+      const errObj = err as { status?: number; message?: string };
+      const statusCode =
+        typeof errObj?.status === 'number' && errObj.status >= 400 && errObj.status < 600
+          ? errObj.status
+          : 502;
+
+      let message = 'Unable to summarize thread with Gemini right now.';
+      if (statusCode === 401 || statusCode === 403) {
+        message =
+          'Gemini API authentication failed. Please check your GEMINI_API_KEY in Settings > Secrets.';
+      } else if (statusCode === 429) {
+        message = 'Gemini API rate limit reached. Wait a moment and try again.';
+      } else if (typeof errObj?.message === 'string' && errObj.message.trim()) {
+        message = `Gemini API error: ${errObj.message.slice(0, 220)}`;
+      }
+
+      res.status(statusCode).json({ error: message });
+    }
+  });
+
+  // Per-account synced mailbox threads snapshot store (used with Service Worker offline cache)
+  const mailboxThreadsStore = new Map<
+    string,
+    { accountEmail: string; threads: unknown[]; syncedAt: string }
+  >();
+
+  app.get(
+    '/api/mailbox/threads',
+    requireAuth,
+    (req: AuthenticatedRequest, res: Response) => {
+      const actorEmail = req.authSession!.sub.toLowerCase();
+      const entry = mailboxThreadsStore.get(actorEmail);
+      res.setHeader('Cache-Control', 'no-store');
+      if (!entry) {
+        res.json({
+          accountEmail: actorEmail,
+          threads: null,
+          syncedAt: new Date().toISOString(),
+        });
+        return;
+      }
+      res.json(entry);
+    }
+  );
+
+  app.put(
+    '/api/mailbox/threads',
+    express.json({ limit: '2mb' }),
+    requireAuth,
+    (req: AuthenticatedRequest, res: Response) => {
+      res.setHeader('Cache-Control', 'no-store');
+      const actorEmail = req.authSession!.sub.toLowerCase();
+      const body = (req.body ?? {}) as { threads?: unknown; syncedAt?: unknown };
+      if (!Array.isArray(body.threads)) {
+        res.status(400).json({ error: 'threads must be an array.' });
+        return;
+      }
+      const boundedThreads = body.threads.slice(0, 500);
+      const syncedAt =
+        typeof body.syncedAt === 'string' && body.syncedAt.length <= 64
+          ? body.syncedAt
+          : new Date().toISOString();
+      const snapshot = {
+        accountEmail: actorEmail,
+        threads: boundedThreads,
+        syncedAt,
+      };
+      mailboxThreadsStore.set(actorEmail, snapshot);
+      res.json({
+        ok: true,
+        accountEmail: actorEmail,
+        threadCount: boundedThreads.length,
+        syncedAt,
+      });
+    }
+  );
+
+  // Ensure Service Worker updates never get stuck in intermediate HTTP caches
+  app.use('/sw.js', (_req, res, next) => {
+    res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+    res.setHeader('Service-Worker-Allowed', '/');
+    next();
   });
 
   if (process.env.NODE_ENV !== 'production') {
