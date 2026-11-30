@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   ArrowRight,
+  Ban,
   Building2,
   Calendar as CalendarIcon,
   Check,
@@ -18,10 +19,14 @@ import {
   Play,
   Plus,
   RefreshCw,
+  Scale,
   Search,
   Send,
   Shield,
+  ShieldCheck,
+  SlidersHorizontal,
   Trash2,
+  UserCheck,
   UserPlus,
   X,
   XCircle,
@@ -31,24 +36,32 @@ import {
   CalendarEvent,
   CustomDomain,
   DlpEnforcementMode,
+  DnsAccessLevel,
   DocumentClassificationLevel,
+  DomainFeatureKey,
   JournalingConfig,
   MailboxDlpPolicy,
+  MailboxProtocolOption,
+  MailboxStorageTier,
   MailboxUserRole,
   ManagedUser,
   MessageTraceEntry,
   QuotaAlertingConfig,
   QuotaThresholdLevel,
+  RbacModulePermission,
   ResourceMailbox,
   RetentionAction,
   RetentionPolicy,
   RetentionScope,
   RetentionTargetFolder,
+  SaasLicenseConfig,
   Tenant,
+  UserRbacPolicy,
 } from '../types';
 import { Avatar } from './Avatar';
 import { AuthProvidersSection, NewAuthProviderInput } from './AuthProvidersSection';
 import { MailboxAnalyticsSection } from './MailboxAnalyticsSection';
+import { SaasEngineSection } from './SaasEngineSection';
 import { buildMessageTracePipeline, formatRetentionDays } from '../utils/tracePipeline';
 import {
   DEFAULT_MAILBOX_DLP_POLICY,
@@ -58,11 +71,25 @@ import {
   getClassificationBadgeClasses,
   getEffectiveMailboxDlpPolicy,
 } from '../utils/mailboxDlp';
+import {
+  DNS_ACCESS_LEVEL_OPTIONS,
+  RBAC_PERMISSION_CATALOG,
+  canActorAccessDomain,
+  canActorEditTargetRbac,
+  extractDomainFromEmail,
+  getAccessibleDomainsForActor,
+  getDefaultDnsAccessForRole,
+  getDefaultPermissionsForRole,
+  getDnsAccessLabel,
+  getEffectiveUserRbac,
+} from '../utils/userRbac';
 
 interface AdminConsoleViewProps {
   tenants: Tenant[];
   activeTenantId: string;
   currentUserRole?: MailboxUserRole;
+  currentUserEmail?: string;
+  currentUserTenantId?: string;
   calendarEvents: CalendarEvent[];
   onSelectTenant: (tenantId: string) => void;
   onAddDomain: (tenantId: string, domainFqdn: string) => void;
@@ -71,6 +98,7 @@ interface AdminConsoleViewProps {
     tenantId: string,
     user: Omit<ManagedUser, 'id' | 'lastLogin' | 'quotaUsedGb'>
   ) => void;
+  onUpdateUser: (tenantId: string, user: ManagedUser) => void;
   onUpdateUserStatus: (
     tenantId: string,
     userId: string,
@@ -81,6 +109,30 @@ interface AdminConsoleViewProps {
     userId: string,
     dlpPolicy: MailboxDlpPolicy
   ) => void;
+  onUpdateUserRbac: (
+    tenantId: string,
+    userId: string,
+    role: MailboxUserRole,
+    rbacPolicy: UserRbacPolicy,
+    nextStatus?: ManagedUser['status']
+  ) => void;
+  onUpdateSaasLicense: (tenantId: string, license: SaasLicenseConfig) => void;
+  onUpdateDomainFeatures: (
+    tenantId: string,
+    domainId: string,
+    enabledFeatures: DomainFeatureKey[]
+  ) => void;
+  onDefineTenantAdmin: (
+    tenantId: string,
+    payload: {
+      userId: string;
+      assignedDomains: string[];
+      allowAllTenantDomains: boolean;
+      dnsAccessLevel: DnsAccessLevel;
+      setAsPrimaryContact: boolean;
+    }
+  ) => void;
+  onRevokeTenantAdmin: (tenantId: string, userId: string) => void;
   onResetUserDefaultPassword: (tenantId: string, userEmail?: string) => void;
   onAddResource: (
     tenantId: string,
@@ -119,6 +171,7 @@ interface AdminConsoleViewProps {
 
 type AdminTab =
   | 'overview'
+  | 'saas'
   | 'analytics'
   | 'domains'
   | 'users'
@@ -133,13 +186,21 @@ export function AdminConsoleView({
   tenants,
   activeTenantId,
   currentUserRole = 'Super Admin',
+  currentUserEmail,
+  currentUserTenantId,
   calendarEvents,
   onSelectTenant,
   onAddDomain,
   onVerifyDomainDns,
   onProvisionUser,
+  onUpdateUser,
   onUpdateUserStatus,
   onUpdateUserDlpPolicy,
+  onUpdateUserRbac,
+  onUpdateSaasLicense,
+  onUpdateDomainFeatures,
+  onDefineTenantAdmin,
+  onRevokeTenantAdmin,
   onResetUserDefaultPassword,
   onAddResource,
   onUpdateResource,
@@ -221,8 +282,26 @@ export function AdminConsoleView({
   const [newUserSendInvite, setNewUserSendInvite] = useState(true);
   const [newUserForceReset, setNewUserForceReset] = useState(true);
 
-  // Edit Existing Mailbox DLP Modal State
-  const [editingDlpUser, setEditingDlpUser] = useState<ManagedUser | null>(null);
+  // Edit Existing Mailbox (Full Features + DLP) Modal State
+  const [editingMailboxUser, setEditingMailboxUser] = useState<ManagedUser | null>(null);
+  const [editMbName, setEditMbName] = useState('');
+  const [editMbTitle, setEditMbTitle] = useState('');
+  const [editMbAliases, setEditMbAliases] = useState('');
+  const [editMbDept, setEditMbDept] = useState('');
+  const [editMbLocation, setEditMbLocation] = useState('');
+  const [editMbManager, setEditMbManager] = useState('');
+  const [editMbRecoveryEmail, setEditMbRecoveryEmail] = useState('');
+  const [editMbMfa, setEditMbMfa] = useState<ManagedUser['mfaMethod']>('Passkey / FIDO2');
+  const [editMbStatus, setEditMbStatus] = useState<ManagedUser['status']>('Active');
+  const [editMbQuota, setEditMbQuota] = useState<number>(50);
+  const [editMbStorageTier, setEditMbStorageTier] = useState<MailboxStorageTier>('Standard SSD');
+  const [editMbRetentionLabel, setEditMbRetentionLabel] = useState('Tenant Default');
+  const [editMbProtocols, setEditMbProtocols] = useState<MailboxProtocolOption[]>([
+    'Webmail',
+    'IMAP',
+    'ActiveSync',
+    'SMTP Auth',
+  ]);
   const [editMaxAttachmentMb, setEditMaxAttachmentMb] = useState<number>(25);
   const [editDefaultClassification, setEditDefaultClassification] =
     useState<DocumentClassificationLevel>('Internal');
@@ -233,6 +312,15 @@ export function AdminConsoleView({
   const [editExternalShareAction, setEditExternalShareAction] =
     useState<DlpEnforcementMode>('Warn External');
   const [editBlockSensitiveKeywords, setEditBlockSensitiveKeywords] = useState<boolean>(true);
+
+  // Edit User-Wise RBAC & Domain/DNS Isolation Modal State
+  const [editingRbacUser, setEditingRbacUser] = useState<ManagedUser | null>(null);
+  const [rbacEditRole, setRbacEditRole] = useState<MailboxUserRole>('Member');
+  const [rbacEditStatus, setRbacEditStatus] = useState<ManagedUser['status']>('Active');
+  const [rbacEditAllowedDomains, setRbacEditAllowedDomains] = useState<string[]>([]);
+  const [rbacEditDnsLevel, setRbacEditDnsLevel] = useState<DnsAccessLevel>('none');
+  const [rbacEditPermissions, setRbacEditPermissions] = useState<RbacModulePermission[]>([]);
+  const [rbacEditAllowAll, setRbacEditAllowAll] = useState<boolean>(false);
 
   const canManageDlpNorms =
     currentUserRole === 'Super Admin' || currentUserRole === 'Tenant Admin';
@@ -267,10 +355,60 @@ export function AdminConsoleView({
   const [inlineCapacity, setInlineCapacity] = useState<number>(1);
   const [inlineLocation, setInlineLocation] = useState<string>('');
 
+  const isSuperAdmin = currentUserRole === 'Super Admin';
+  const effectiveTenantId =
+    !isSuperAdmin && currentUserTenantId ? currentUserTenantId : activeTenantId;
+
   const tenant = useMemo(
-    () => tenants.find((t) => t.id === activeTenantId) ?? tenants[0],
-    [tenants, activeTenantId]
+    () => tenants.find((t) => t.id === effectiveTenantId) ?? tenants[0],
+    [tenants, effectiveTenantId]
   );
+
+  const actingManagedUser = useMemo(() => {
+    const emailLower = (currentUserEmail ?? '').trim().toLowerCase();
+    const matched = emailLower
+      ? tenant.users.find((u) => u.email.toLowerCase() === emailLower)
+      : undefined;
+    if (matched) {
+      return { ...matched, role: currentUserRole };
+    }
+    return {
+      email: currentUserEmail ?? '',
+      role: currentUserRole,
+      rbacPolicy: undefined,
+    };
+  }, [tenant.users, currentUserEmail, currentUserRole]);
+
+  const actorRbac = useMemo(
+    () => getEffectiveUserRbac(actingManagedUser, tenant.domains),
+    [actingManagedUser, tenant.domains]
+  );
+
+  const accessibleDomains = useMemo(
+    () => getAccessibleDomainsForActor(actingManagedUser, tenant.domains),
+    [actingManagedUser, tenant.domains]
+  );
+
+  const restrictedDomainsCount = Math.max(0, tenant.domains.length - accessibleDomains.length);
+  const canViewDomainsDns =
+    isSuperAdmin || (actorRbac.dnsAccessLevel !== 'none' && accessibleDomains.length > 0);
+  const canVerifyDomains =
+    isSuperAdmin ||
+    actorRbac.dnsAccessLevel === 'verify' ||
+    actorRbac.dnsAccessLevel === 'manage';
+  const canAddDomain =
+    isSuperAdmin ||
+    (currentUserRole === 'Tenant Admin' &&
+      actorRbac.dnsAccessLevel === 'manage' &&
+      actorRbac.permissions.includes('manage_domains_dns'));
+  const canProvisionMailbox =
+    isSuperAdmin ||
+    (currentUserRole === 'Tenant Admin' &&
+      accessibleDomains.length > 0 &&
+      actorRbac.permissions.includes('provision_mailboxes'));
+  const canManageRbac =
+    isSuperAdmin ||
+    (currentUserRole === 'Tenant Admin' && actorRbac.permissions.includes('manage_rbac'));
 
   // Email Journaling Form State (synced to active tenant)
   const [jEnabled, setJEnabled] = useState(tenant.journaling.enabled);
@@ -310,7 +448,12 @@ export function AdminConsoleView({
     });
   };
 
-  const primaryDomain = tenant.domains.find((d) => d.isPrimary)?.domain ?? tenant.domains[0]?.domain ?? 'acme-corp.com';
+  const primaryDomain =
+    accessibleDomains.find((d) => d.isPrimary)?.domain ??
+    accessibleDomains[0]?.domain ??
+    tenant.domains.find((d) => d.isPrimary)?.domain ??
+    tenant.domains[0]?.domain ??
+    'acme-corp.com';
 
   const filteredUsers = useMemo(() => {
     const q = userSearch.trim().toLowerCase();
@@ -540,6 +683,12 @@ export function AdminConsoleView({
   };
 
   const handleVerifyDomain = (domain: CustomDomain) => {
+    if (!canVerifyDomains || !canActorAccessDomain(actingManagedUser, domain.domain, tenant.domains)) {
+      onNotify(
+        `Access denied: your RBAC domain scope does not permit verifying DNS records for ${domain.domain}.`
+      );
+      return;
+    }
     setVerifyingDomainId(domain.id);
     setTimeout(() => {
       onVerifyDomainDns(tenant.id, domain.id);
@@ -549,6 +698,10 @@ export function AdminConsoleView({
 
   const handleAddDomainSubmit = (e: React.FormEvent) => {
     e.preventDefault();
+    if (!canAddDomain) {
+      onNotify('Access denied: your RBAC policy does not permit adding new tenant domains.');
+      return;
+    }
     const cleaned = newDomainFqdn.trim().toLowerCase().replace(/^https?:\/\//, '').replace(/\/.*$/, '');
     if (!cleaned || !cleaned.includes('.')) return;
     onAddDomain(tenant.id, cleaned);
@@ -581,19 +734,50 @@ export function AdminConsoleView({
     );
   };
 
-  const openEditDlpModal = (user: ManagedUser) => {
+  const openEditMailboxModal = (user: ManagedUser) => {
     if (!canManageDlpNorms) {
-      onNotify('Only Tenant Admin or Super Admin can modify mailbox attachment & DLP norms.');
+      onNotify('Only Tenant Admin or Super Admin can edit existing mailbox features.');
+      return;
+    }
+    if (!isSuperAdmin && user.role === 'Super Admin') {
+      onNotify('Tenant Admins cannot edit Super Admin mailbox configurations.');
       return;
     }
     const effective = getEffectiveMailboxDlpPolicy(user);
-    setEditingDlpUser(user);
+    setEditingMailboxUser(user);
+    setEditMbName(user.name);
+    setEditMbTitle(user.title ?? '');
+    setEditMbAliases(user.aliases.join(', '));
+    setEditMbDept(user.department);
+    setEditMbLocation(user.location ?? '');
+    setEditMbManager(user.managerEmail ?? '');
+    setEditMbRecoveryEmail(user.recoveryEmail ?? '');
+    setEditMbMfa(user.mfaMethod);
+    setEditMbStatus(user.status);
+    setEditMbQuota(user.quotaLimitGb);
+    setEditMbStorageTier(user.storageTier ?? 'Standard SSD');
+    setEditMbRetentionLabel(user.retentionLabel ?? 'Tenant Default');
+    setEditMbProtocols(
+      user.protocols && user.protocols.length > 0
+        ? [...user.protocols]
+        : ['Webmail', 'IMAP', 'ActiveSync', 'SMTP Auth']
+    );
     setEditMaxAttachmentMb(effective.maxAttachmentSizeMb);
     setEditDefaultClassification(effective.defaultClassification);
     setEditAllowedClassifications([...effective.allowedClassifications]);
     setEditRequireClassification(effective.requireClassificationLabel);
     setEditExternalShareAction(effective.externalShareAction);
     setEditBlockSensitiveKeywords(effective.blockSensitiveKeywords);
+  };
+
+  const toggleEditMbProtocol = (proto: MailboxProtocolOption) => {
+    setEditMbProtocols((prev) => {
+      if (prev.includes(proto)) {
+        if (prev.length === 1) return prev;
+        return prev.filter((p) => p !== proto);
+      }
+      return [...prev, proto];
+    });
   };
 
   const toggleEditClassification = (level: DocumentClassificationLevel) => {
@@ -613,31 +797,151 @@ export function AdminConsoleView({
     );
   };
 
-  const handleSaveEditedDlp = (e: React.FormEvent) => {
+  const handleSaveEditedMailbox = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!editingDlpUser || !canManageDlpNorms) return;
+    if (!editingMailboxUser || !canManageDlpNorms) return;
     const clampedMaxMb = Math.min(100, Math.max(1, Math.round(editMaxAttachmentMb || 25)));
     const ensuredAllowed = editAllowedClassifications.includes(editDefaultClassification)
       ? editAllowedClassifications
       : [editDefaultClassification, ...editAllowedClassifications];
-    onUpdateUserDlpPolicy(tenant.id, editingDlpUser.id, {
+    const userDomain = extractDomainFromEmail(editingMailboxUser.email) || primaryDomain;
+    const parsedAliases = editMbAliases
+      .split(',')
+      .map((a) => a.trim().toLowerCase())
+      .filter(Boolean)
+      .map((a) => (a.includes('@') ? a : `${a.replace(/[^a-z0-9._-]/g, '')}@${userDomain}`));
+
+    const updatedDlp: MailboxDlpPolicy = {
       maxAttachmentSizeMb: clampedMaxMb,
       defaultClassification: editDefaultClassification,
       allowedClassifications: ensuredAllowed,
       requireClassificationLabel: editRequireClassification,
       externalShareAction: editExternalShareAction,
       blockSensitiveKeywords: editBlockSensitiveKeywords,
-      configuredByRole: currentUserRole === 'Super Admin' ? 'Super Admin' : 'Tenant Admin',
+      configuredByRole: isSuperAdmin ? 'Super Admin' : 'Tenant Admin',
       updatedAt: new Date().toISOString(),
+    };
+
+    onUpdateUser(tenant.id, {
+      ...editingMailboxUser,
+      name: editMbName.trim() || editingMailboxUser.name,
+      title: editMbTitle.trim() || undefined,
+      aliases: parsedAliases,
+      department: editMbDept.trim() || editingMailboxUser.department,
+      location: editMbLocation.trim() || undefined,
+      managerEmail: editMbManager.trim() || undefined,
+      recoveryEmail: editMbRecoveryEmail.trim() || undefined,
+      mfaMethod: editMbMfa,
+      status: editMbStatus,
+      quotaLimitGb: Math.max(5, Math.min(2000, Number(editMbQuota) || editingMailboxUser.quotaLimitGb)),
+      storageTier: editMbStorageTier,
+      retentionLabel: editMbRetentionLabel,
+      protocols: editMbProtocols.length > 0 ? editMbProtocols : ['Webmail'],
+      dlpPolicy: updatedDlp,
     });
-    setEditingDlpUser(null);
+    onUpdateUserDlpPolicy(tenant.id, editingMailboxUser.id, updatedDlp);
+    setEditingMailboxUser(null);
+  };
+
+  const openEditRbacModal = (user: ManagedUser) => {
+    if (!canActorEditTargetRbac(currentUserRole, user, actorRbac)) {
+      onNotify(
+        user.role === 'Super Admin'
+          ? 'Only a Super Admin can modify another Super Admin account.'
+          : 'You do not have permission to edit user-wise RBAC.'
+      );
+      return;
+    }
+    const effective = getEffectiveUserRbac(user, tenant.domains);
+    setEditingRbacUser(user);
+    setRbacEditRole(user.role);
+    setRbacEditStatus(user.status);
+    setRbacEditAllowedDomains([...effective.allowedDomains]);
+    setRbacEditDnsLevel(effective.dnsAccessLevel);
+    setRbacEditPermissions([...effective.permissions]);
+    setRbacEditAllowAll(Boolean(user.role === 'Super Admin' && effective.allowAllTenantDomains));
+  };
+
+  const handleRbacRoleSelect = (nextRole: MailboxUserRole) => {
+    setRbacEditRole(nextRole);
+    setRbacEditPermissions(getDefaultPermissionsForRole(nextRole));
+    setRbacEditDnsLevel(getDefaultDnsAccessForRole(nextRole));
+    if (nextRole === 'Super Admin' && isSuperAdmin) {
+      setRbacEditAllowAll(true);
+      setRbacEditAllowedDomains(accessibleDomains.map((d) => d.domain.toLowerCase()));
+    } else {
+      setRbacEditAllowAll(false);
+    }
+  };
+
+  const toggleRbacDomain = (fqdn: string) => {
+    const clean = fqdn.toLowerCase();
+    setRbacEditAllowAll(false);
+    setRbacEditAllowedDomains((prev) =>
+      prev.includes(clean) ? prev.filter((d) => d !== clean) : [...prev, clean]
+    );
+  };
+
+  const toggleRbacPermission = (perm: RbacModulePermission) => {
+    setRbacEditPermissions((prev) =>
+      prev.includes(perm) ? prev.filter((p) => p !== perm) : [...prev, perm]
+    );
+  };
+
+  const handleSaveUserRbac = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingRbacUser) return;
+    if (!isSuperAdmin && rbacEditRole === 'Super Admin') {
+      onNotify('Tenant Admins cannot assign the Super Admin role.');
+      return;
+    }
+
+    const assignableSet = new Set(accessibleDomains.map((d) => d.domain.toLowerCase()));
+    const sanitizedDomains = rbacEditAllowedDomains
+      .map((d) => d.toLowerCase())
+      .filter((d) => assignableSet.has(d));
+
+    const allowAll = isSuperAdmin && rbacEditRole === 'Super Admin' && rbacEditAllowAll;
+    const effectiveDnsLevel: DnsAccessLevel =
+      !allowAll && sanitizedDomains.length === 0 ? 'none' : rbacEditDnsLevel;
+
+    onUpdateUserRbac(
+      tenant.id,
+      editingRbacUser.id,
+      rbacEditRole,
+      {
+        allowedDomains: allowAll
+          ? tenant.domains.map((d) => d.domain.toLowerCase())
+          : sanitizedDomains,
+        allowAllTenantDomains: allowAll,
+        dnsAccessLevel: effectiveDnsLevel,
+        permissions: rbacEditPermissions,
+        strictDomainIsolation: !allowAll,
+        updatedBy: currentUserEmail,
+        updatedByRole: isSuperAdmin ? 'Super Admin' : 'Tenant Admin',
+        updatedAt: new Date().toISOString(),
+      },
+      rbacEditStatus
+    );
+    setEditingRbacUser(null);
   };
 
   const handleProvisionSubmit = (e: React.FormEvent) => {
     e.preventDefault();
+    if (!canProvisionMailbox) {
+      onNotify('Your RBAC policy does not permit provisioning new mailboxes in this domain scope.');
+      return;
+    }
     if (!newUserName.trim() || !newUserLocalPart.trim()) return;
     const local = newUserLocalPart.trim().toLowerCase().replace(/[^a-z0-9._-]/g, '');
-    const selectedDomain = newUserDomain || primaryDomain;
+    const selectedDomain = (newUserDomain || primaryDomain).toLowerCase();
+    if (!canActorAccessDomain(actingManagedUser, selectedDomain, tenant.domains)) {
+      onNotify(`Access denied: you cannot provision mailboxes under domain ${selectedDomain}.`);
+      return;
+    }
+    const effectiveRole: MailboxUserRole =
+      !isSuperAdmin && newUserRole === 'Super Admin' ? 'Tenant Admin' : newUserRole;
+
     const parsedAliases = newUserAliases
       .split(',')
       .map((a) => a.trim().toLowerCase())
@@ -657,17 +961,31 @@ export function AdminConsoleView({
           requireClassificationLabel: newUserRequireClassification,
           externalShareAction: newUserExternalShareAction,
           blockSensitiveKeywords: newUserBlockSensitiveKeywords,
-          configuredByRole: currentUserRole === 'Super Admin' ? 'Super Admin' : 'Tenant Admin',
+          configuredByRole: isSuperAdmin ? 'Super Admin' : 'Tenant Admin',
           updatedAt: new Date().toISOString(),
         }
       : { ...DEFAULT_MAILBOX_DLP_POLICY };
+
+    const initialRbacPolicy: UserRbacPolicy = {
+      allowedDomains:
+        effectiveRole === 'Super Admin' && isSuperAdmin
+          ? tenant.domains.map((d) => d.domain.toLowerCase())
+          : [selectedDomain],
+      allowAllTenantDomains: effectiveRole === 'Super Admin' && isSuperAdmin,
+      dnsAccessLevel: getDefaultDnsAccessForRole(effectiveRole),
+      permissions: getDefaultPermissionsForRole(effectiveRole),
+      strictDomainIsolation: !(effectiveRole === 'Super Admin' && isSuperAdmin),
+      updatedBy: currentUserEmail,
+      updatedByRole: isSuperAdmin ? 'Super Admin' : 'Tenant Admin',
+      updatedAt: new Date().toISOString(),
+    };
 
     onProvisionUser(tenant.id, {
       name: newUserName.trim(),
       title: newUserTitle.trim() || undefined,
       email: `${local}@${selectedDomain}`,
       aliases: parsedAliases,
-      role: newUserRole,
+      role: effectiveRole,
       department: newUserDept.trim() || 'Operations',
       location: newUserLocation.trim() || undefined,
       managerEmail: newUserManager.trim() || undefined,
@@ -679,6 +997,7 @@ export function AdminConsoleView({
       retentionLabel: newUserRetentionLabel,
       protocols: newUserProtocols.length > 0 ? newUserProtocols : ['Webmail'],
       dlpPolicy,
+      rbacPolicy: initialRbacPolicy,
       welcomeInviteSent: newUserSendInvite,
       forcePasswordReset: newUserForceReset,
     });
@@ -720,40 +1039,54 @@ export function AdminConsoleView({
             <label htmlFor="tenant-select" className="text-xs font-medium text-slate-500 dark:text-slate-400">
               Tenant Context
             </label>
-            <select
-              id="tenant-select"
-              value={tenant.id}
-              onChange={(e) => onSelectTenant(e.target.value)}
-              className="px-3 py-1.5 text-sm font-semibold rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-950 dark:text-white focus:outline-none focus:ring-1 focus:ring-blue-600"
-            >
-              {tenants.map((t) => (
-                <option key={t.id} value={t.id}>
-                  {t.name}
-                </option>
-              ))}
-            </select>
+            {isSuperAdmin ? (
+              <select
+                id="tenant-select"
+                value={tenant.id}
+                onChange={(e) => onSelectTenant(e.target.value)}
+                className="px-3 py-1.5 text-sm font-semibold rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-950 dark:text-white focus:outline-none focus:ring-1 focus:ring-blue-600"
+              >
+                {tenants.map((t) => (
+                  <option key={t.id} value={t.id}>
+                    {t.name}
+                  </option>
+                ))}
+              </select>
+            ) : (
+              <span
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-sm font-semibold rounded-md border border-slate-300 dark:border-slate-700 bg-slate-100/80 dark:bg-slate-900 text-slate-900 dark:text-slate-100"
+                title="Cross-tenant switching is restricted to Super Admin. Your session is strictly isolated to your assigned tenant."
+              >
+                <Lock className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+                {tenant.name}
+              </span>
+            )}
             <span className="text-xs text-slate-500 dark:text-slate-400">
               {tenant.plan} · {tenant.region}
             </span>
           </div>
 
           <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={() => setShowAddDomainModal(true)}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-medium text-slate-800 dark:text-slate-200 whitespace-nowrap cursor-pointer"
-            >
-              <Globe className="w-3.5 h-3.5" />
-              Add Domain
-            </button>
-            <button
-              type="button"
-              onClick={() => setShowProvisionModal(true)}
-              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-md bg-blue-700 hover:bg-blue-800 text-white text-xs font-semibold whitespace-nowrap cursor-pointer"
-            >
-              <UserPlus className="w-3.5 h-3.5" />
-              Provision Mailbox
-            </button>
+            {canAddDomain && (
+              <button
+                type="button"
+                onClick={() => setShowAddDomainModal(true)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-medium text-slate-800 dark:text-slate-200 whitespace-nowrap cursor-pointer"
+              >
+                <Globe className="w-3.5 h-3.5" />
+                Add Domain
+              </button>
+            )}
+            {canProvisionMailbox && (
+              <button
+                type="button"
+                onClick={() => setShowProvisionModal(true)}
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-md bg-blue-700 hover:bg-blue-800 text-white text-xs font-semibold whitespace-nowrap cursor-pointer"
+              >
+                <UserPlus className="w-3.5 h-3.5" />
+                Provision Mailbox
+              </button>
+            )}
           </div>
         </div>
 
@@ -761,8 +1094,9 @@ export function AdminConsoleView({
           {(
             [
               { id: 'overview', label: 'Overview' },
+              { id: 'saas', label: 'SaaS Engine' },
               { id: 'analytics', label: 'Mailbox Analytics' },
-              { id: 'domains', label: `Domains & DNS (${tenant.domains.length})` },
+              { id: 'domains', label: `Domains & DNS (${accessibleDomains.length})` },
               { id: 'users', label: `Users & Mailboxes (${tenant.users.length})` },
               { id: 'resources', label: `Resources (${tenant.resources.length})` },
               {
@@ -794,6 +1128,23 @@ export function AdminConsoleView({
       {/* Main Scrollable Admin Content */}
       <div className="flex-1 overflow-y-auto">
         <div className="max-w-7xl mx-auto px-6 py-6 space-y-8">
+          {/* TAB: SAAS ENGINE (LICENSING, DOMAIN FEATURES & TENANT ADMIN) */}
+          {activeTab === 'saas' && (
+            <SaasEngineSection
+              tenant={tenant}
+              accessibleDomains={accessibleDomains}
+              currentUserRole={currentUserRole}
+              currentUserEmail={currentUserEmail}
+              onUpdateSaasLicense={onUpdateSaasLicense}
+              onUpdateDomainFeatures={onUpdateDomainFeatures}
+              onDefineTenantAdmin={onDefineTenantAdmin}
+              onRevokeTenantAdmin={onRevokeTenantAdmin}
+              onOpenUserRbacConsole={openEditRbacModal}
+              onOpenUserMailboxConsole={openEditMailboxModal}
+              onNotify={onNotify}
+            />
+          )}
+
           {/* TAB: MAILBOX ANALYTICS */}
           {activeTab === 'analytics' && (
             <MailboxAnalyticsSection
@@ -989,59 +1340,107 @@ export function AdminConsoleView({
             </>
           )}
 
-          {/* TAB 2: DOMAINS & DNS */}
+          {/* TAB 2: DOMAINS & DNS (Strictly Enforced User-Wise Domain Isolation) */}
           {activeTab === 'domains' && (
             <div className="space-y-6">
-              {tenant.domains.map((dom) => {
-                const isVerifying = verifyingDomainId === dom.id;
-                return (
-                  <div
-                    key={dom.id}
-                    className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 overflow-hidden"
-                  >
-                    <div className="flex flex-wrap items-center justify-between gap-4 px-5 py-4 border-b border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-900/40">
-                      <div>
-                        <div className="flex items-center gap-2.5">
-                          <h2 className="text-base font-semibold font-mono text-slate-950 dark:text-white">
-                            {dom.domain}
-                          </h2>
-                          {dom.isPrimary && (
-                            <span className="text-xs font-medium text-blue-700 dark:text-blue-400">
-                              · Primary
-                            </span>
-                          )}
-                        </div>
-                        <div className="text-xs text-slate-500 dark:text-slate-400 mt-1 tabular-nums">
-                          <span
-                            className={
-                              dom.status === 'verified'
-                                ? 'text-emerald-700 dark:text-emerald-400 font-medium'
-                                : 'text-amber-700 dark:text-amber-400 font-medium'
-                            }
-                          >
-                            {dom.status === 'verified'
-                              ? 'All DNS Records Verified'
-                              : 'DNS Propagation Pending'}
-                          </span>
-                          {' · '}
-                          {dom.mailboxesCount.toLocaleString()} mailboxes
-                          {' · '}
-                          DKIM rotation every {dom.dkimRotationDays} days
-                        </div>
-                      </div>
-
-                      <button
-                        type="button"
-                        onClick={() => handleVerifyDomain(dom)}
-                        disabled={isVerifying}
-                        className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-medium text-slate-800 dark:text-slate-200 transition-colors whitespace-nowrap cursor-pointer disabled:opacity-60"
-                      >
-                        <RefreshCw
-                          className={`w-3.5 h-3.5 ${isVerifying ? 'animate-spin' : ''}`}
-                        />
-                        {isVerifying ? 'Querying DNS...' : 'Verify DNS Records'}
-                      </button>
+              <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/50 px-5 py-3.5 flex flex-wrap items-center justify-between gap-3 text-xs">
+                <div className="flex items-start gap-2.5 min-w-0">
+                  <Shield className="w-4 h-4 text-blue-700 dark:text-blue-400 shrink-0 mt-0.5" />
+                  <div>
+                    <div className="font-semibold text-slate-900 dark:text-slate-100">
+                      Domain &amp; DNS Access Isolation Active · Role: {currentUserRole} ({getDnsAccessLabel(actorRbac.dnsAccessLevel)})
                     </div>
+                    <p className="text-slate-600 dark:text-slate-400 mt-0.5">
+                      {isSuperAdmin && actorRbac.allowAllTenantDomains
+                        ? `Super Admin unrestricted view across all ${tenant.domains.length} domain(s) in ${tenant.name}. Use Users & Mailboxes → Edit RBAC to lock any user or delegated admin to specific domain(s).`
+                        : accessibleDomains.length > 0
+                          ? `Authorized domain scope: ${accessibleDomains.map((d) => d.domain).join(', ')}.${
+                              restrictedDomainsCount > 0
+                                ? ` ${restrictedDomainsCount} other domain${restrictedDomainsCount === 1 ? '' : 's'} in this tenant ${restrictedDomainsCount === 1 ? 'is' : 'are'} strictly isolated and inaccessible.`
+                                : ''
+                            }`
+                          : 'Your account has no authorized domains/DNS zones assigned. Contact your Tenant Admin or Super Admin.'}
+                    </p>
+                  </div>
+                </div>
+                {canManageRbac && (
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('users')}
+                    className="px-3 py-1.5 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-medium text-slate-800 dark:text-slate-200 whitespace-nowrap cursor-pointer"
+                  >
+                    Manage User Domain RBAC
+                  </button>
+                )}
+              </div>
+
+              {!canViewDomainsDns ? (
+                <div className="rounded-lg border border-amber-200 dark:border-amber-900/70 bg-amber-50/60 dark:bg-amber-950/30 p-8 text-center space-y-2">
+                  <Lock className="w-7 h-7 text-amber-700 dark:text-amber-400 mx-auto" />
+                  <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                    Domain &amp; DNS Zone Access Restricted
+                  </h2>
+                  <p className="text-xs text-slate-600 dark:text-slate-400 max-w-md mx-auto">
+                    Your user-wise RBAC policy does not grant access to any domain or DNS zone in{' '}
+                    <span className="font-semibold">{tenant.name}</span>. Users cannot view, verify, or modify domains outside their explicitly assigned scope.
+                  </p>
+                </div>
+              ) : (
+                accessibleDomains.map((dom) => {
+                  const isVerifying = verifyingDomainId === dom.id;
+                  return (
+                    <div
+                      key={dom.id}
+                      className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 overflow-hidden"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-4 px-5 py-4 border-b border-slate-200 dark:border-slate-800 bg-slate-50/50 dark:bg-slate-900/40">
+                        <div>
+                          <div className="flex items-center gap-2.5">
+                            <h2 className="text-base font-semibold font-mono text-slate-950 dark:text-white">
+                              {dom.domain}
+                            </h2>
+                            {dom.isPrimary && (
+                              <span className="text-xs font-medium text-blue-700 dark:text-blue-400">
+                                · Primary
+                              </span>
+                            )}
+                          </div>
+                          <div className="text-xs text-slate-500 dark:text-slate-400 mt-1 tabular-nums">
+                            <span
+                              className={
+                                dom.status === 'verified'
+                                  ? 'text-emerald-700 dark:text-emerald-400 font-medium'
+                                  : 'text-amber-700 dark:text-amber-400 font-medium'
+                              }
+                            >
+                              {dom.status === 'verified'
+                                ? 'All DNS Records Verified'
+                                : 'DNS Propagation Pending'}
+                            </span>
+                            {' · '}
+                            {dom.mailboxesCount.toLocaleString()} mailboxes
+                            {' · '}
+                            DKIM rotation every {dom.dkimRotationDays} days
+                          </div>
+                        </div>
+
+                        <button
+                          type="button"
+                          onClick={() => handleVerifyDomain(dom)}
+                          disabled={isVerifying || !canVerifyDomains}
+                          title={
+                            canVerifyDomains
+                              ? 'Query live MX, SPF, DKIM, and DMARC records for this authorized domain'
+                              : 'Read-only DNS access: your RBAC policy does not allow running DNS verification'
+                          }
+                          className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-medium text-slate-800 dark:text-slate-200 transition-colors whitespace-nowrap cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+                        >
+                          <RefreshCw
+                            className={`w-3.5 h-3.5 ${isVerifying ? 'animate-spin' : ''}`}
+                          />
+                          {isVerifying ? 'Querying DNS...' : 'Verify DNS Records'}
+                        </button>
+                      </div>
 
                     <div className="overflow-x-auto">
                       <table className="w-full text-left border-collapse text-xs">
@@ -1102,8 +1501,9 @@ export function AdminConsoleView({
                       </table>
                     </div>
                   </div>
-                );
-              })}
+                  );
+                })
+              )}
             </div>
           )}
 
@@ -1141,7 +1541,7 @@ export function AdminConsoleView({
                   <thead className="border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-slate-500 dark:text-slate-400">
                     <tr>
                       <th className="py-2.5 pl-5 pr-3 font-medium">User &amp; Primary Mailbox</th>
-                      <th className="py-2.5 px-3 font-medium">RBAC Role</th>
+                      <th className="py-2.5 px-3 font-medium">RBAC Role &amp; Domain/DNS Scope</th>
                       <th className="py-2.5 px-3 font-medium">MFA Method</th>
                       <th className="py-2.5 px-3 font-medium">Attachment &amp; DLP Policy</th>
                       <th className="py-2.5 px-3 font-medium">Quota Usage</th>
@@ -1156,6 +1556,10 @@ export function AdminConsoleView({
                         Math.round((user.quotaUsedGb / user.quotaLimitGb) * 100)
                       );
                       const dlp = getEffectiveMailboxDlpPolicy(user);
+                      const rbac = getEffectiveUserRbac(user, tenant.domains);
+                      const canEditThisRbac = canActorEditTargetRbac(currentUserRole, user, actorRbac);
+                      const canEditThisMailbox =
+                        canManageDlpNorms && (isSuperAdmin || user.role !== 'Super Admin');
                       return (
                         <tr
                           key={user.id}
@@ -1189,13 +1593,42 @@ export function AdminConsoleView({
                               </div>
                             </div>
                           </td>
-                          <td className="py-3 px-3 text-slate-700 dark:text-slate-300 whitespace-nowrap">
-                            <div>{user.role}</div>
-                            {user.retentionLabel && (
-                              <div className="text-[11px] text-slate-400 dark:text-slate-500">
-                                {user.retentionLabel}
-                              </div>
-                            )}
+                          <td className="py-3 px-3 text-slate-700 dark:text-slate-300">
+                            <div className="flex items-center gap-1.5 whitespace-nowrap">
+                              <span className="font-medium text-slate-900 dark:text-slate-100">
+                                {user.role}
+                              </span>
+                              <span className="px-1.5 py-0.5 rounded border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-[10px] font-mono text-slate-600 dark:text-slate-300">
+                                {getDnsAccessLabel(rbac.dnsAccessLevel)}
+                              </span>
+                            </div>
+                            <div className="flex flex-wrap items-center gap-1 mt-1">
+                              {rbac.allowAllTenantDomains ? (
+                                <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border border-blue-200 dark:border-blue-800/70 bg-blue-50/80 dark:bg-blue-950/50 text-[10px] font-mono text-blue-800 dark:text-blue-300">
+                                  <Globe className="w-2.5 h-2.5 shrink-0" />
+                                  All Tenant Domains
+                                </span>
+                              ) : rbac.allowedDomains.length > 0 ? (
+                                rbac.allowedDomains.map((dom) => (
+                                  <span
+                                    key={dom}
+                                    title={`Strictly isolated to ${dom} (cannot access other domains)`}
+                                    className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border border-emerald-200 dark:border-emerald-800/70 bg-emerald-50/70 dark:bg-emerald-950/40 text-[10px] font-mono text-emerald-800 dark:text-emerald-300"
+                                  >
+                                    <Lock className="w-2.5 h-2.5 shrink-0" />
+                                    {dom}
+                                  </span>
+                                ))
+                              ) : (
+                                <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border border-amber-200 dark:border-amber-800/70 bg-amber-50/70 dark:bg-amber-950/40 text-[10px] font-mono text-amber-800 dark:text-amber-300">
+                                  No Domain / DNS Access
+                                </span>
+                              )}
+                            </div>
+                            <div className="text-[10px] text-slate-400 dark:text-slate-500 mt-0.5">
+                              {rbac.permissions.length} permission{rbac.permissions.length === 1 ? '' : 's'}
+                              {user.retentionLabel ? ` · ${user.retentionLabel}` : ''}
+                            </div>
                           </td>
                           <td className="py-3 px-3 text-slate-600 dark:text-slate-400 whitespace-nowrap">
                             {user.mfaMethod}
@@ -1246,51 +1679,98 @@ export function AdminConsoleView({
                               {user.status}
                             </span>
                           </td>
-                          <td className="py-3 pl-3 pr-5 text-right whitespace-nowrap space-x-3">
-                            {canManageDlpNorms && (
+                          <td className="py-3 pl-3 pr-5 text-right whitespace-nowrap">
+                            <div className="inline-flex items-center justify-end gap-1">
+                              {canEditThisMailbox && (
+                                <button
+                                  type="button"
+                                  onClick={() => openEditMailboxModal(user)}
+                                  className="p-1.5 rounded-md text-blue-700 hover:bg-blue-50 hover:text-blue-900 dark:text-blue-400 dark:hover:bg-blue-950/60 dark:hover:text-blue-300 transition-colors cursor-pointer"
+                                  title="Open Edit Mailbox Console (identity, quota, protocols, attachment cap & DLP norms)"
+                                  aria-label={`Open Edit Mailbox console for ${user.name}`}
+                                >
+                                  <SlidersHorizontal className="w-4 h-4" />
+                                </button>
+                              )}
+                              {canEditThisRbac && (
+                                <button
+                                  type="button"
+                                  onClick={() => openEditRbacModal(user)}
+                                  className="p-1.5 rounded-md text-indigo-700 hover:bg-indigo-50 hover:text-indigo-900 dark:text-indigo-400 dark:hover:bg-indigo-950/60 dark:hover:text-indigo-300 transition-colors cursor-pointer"
+                                  title="Open Governance RBAC, Mailbox State & Domain/DNS Isolation Console"
+                                  aria-label={`Open Governance RBAC console for ${user.name}`}
+                                >
+                                  <ShieldCheck className="w-4 h-4" />
+                                </button>
+                              )}
                               <button
                                 type="button"
-                                onClick={() => openEditDlpModal(user)}
-                                className="text-blue-700 hover:text-blue-900 dark:text-blue-400 dark:hover:text-blue-300 font-medium cursor-pointer"
-                                title="Configure max attachment size and document classification DLP norms"
+                                onClick={() => onResetUserDefaultPassword(tenant.id, user.email)}
+                                className="p-1.5 rounded-md text-sky-700 hover:bg-sky-50 hover:text-sky-900 dark:text-sky-400 dark:hover:bg-sky-950/60 dark:hover:text-sky-300 transition-colors cursor-pointer"
+                                title="Reset password to workspace default"
+                                aria-label={`Reset password for ${user.name}`}
                               >
-                                Edit DLP
+                                <KeyRound className="w-4 h-4" />
                               </button>
-                            )}
-                            <button
-                              type="button"
-                              onClick={() => onResetUserDefaultPassword(tenant.id, user.email)}
-                              className="text-blue-700 hover:text-blue-900 dark:text-blue-400 dark:hover:text-blue-300 font-medium cursor-pointer"
-                              title="Reset this user's password to the workspace default password"
-                            >
-                              Reset Password
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() =>
-                                onUpdateUserStatus(
-                                  tenant.id,
-                                  user.id,
-                                  user.status === 'Legal Hold' ? 'Active' : 'Legal Hold'
-                                )
-                              }
-                              className="text-slate-600 hover:text-slate-950 dark:text-slate-400 dark:hover:text-white font-medium cursor-pointer"
-                            >
-                              {user.status === 'Legal Hold' ? 'Release Hold' : 'Legal Hold'}
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() =>
-                                onUpdateUserStatus(
-                                  tenant.id,
-                                  user.id,
-                                  user.status === 'Suspended' ? 'Active' : 'Suspended'
-                                )
-                              }
-                              className="text-red-700 dark:text-red-400 hover:underline font-medium cursor-pointer"
-                            >
-                              {user.status === 'Suspended' ? 'Reactivate' : 'Suspend'}
-                            </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  onUpdateUserStatus(
+                                    tenant.id,
+                                    user.id,
+                                    user.status === 'Legal Hold' ? 'Active' : 'Legal Hold'
+                                  )
+                                }
+                                className={`p-1.5 rounded-md transition-colors cursor-pointer ${
+                                  user.status === 'Legal Hold'
+                                    ? 'bg-amber-50 text-amber-700 hover:bg-amber-100 dark:bg-amber-950/60 dark:text-amber-400 dark:hover:bg-amber-900/60'
+                                    : 'text-slate-500 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-100'
+                                }`}
+                                title={
+                                  user.status === 'Legal Hold'
+                                    ? 'Release Legal Hold (set Active)'
+                                    : 'Place Mailbox on Legal Hold'
+                                }
+                                aria-label={
+                                  user.status === 'Legal Hold'
+                                    ? `Release Legal Hold for ${user.name}`
+                                    : `Place ${user.name} on Legal Hold`
+                                }
+                              >
+                                <Scale className="w-4 h-4" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  onUpdateUserStatus(
+                                    tenant.id,
+                                    user.id,
+                                    user.status === 'Suspended' ? 'Active' : 'Suspended'
+                                  )
+                                }
+                                className={`p-1.5 rounded-md transition-colors cursor-pointer ${
+                                  user.status === 'Suspended'
+                                    ? 'bg-emerald-50 text-emerald-700 hover:bg-emerald-100 dark:bg-emerald-950/60 dark:text-emerald-400 dark:hover:bg-emerald-900/60'
+                                    : 'text-red-600 hover:bg-red-50 hover:text-red-800 dark:text-red-400 dark:hover:bg-red-950/50 dark:hover:text-red-300'
+                                }`}
+                                title={
+                                  user.status === 'Suspended'
+                                    ? 'Reactivate Suspended Mailbox'
+                                    : 'Suspend Mailbox'
+                                }
+                                aria-label={
+                                  user.status === 'Suspended'
+                                    ? `Reactivate ${user.name}`
+                                    : `Suspend ${user.name}`
+                                }
+                              >
+                                {user.status === 'Suspended' ? (
+                                  <UserCheck className="w-4 h-4" />
+                                ) : (
+                                  <Ban className="w-4 h-4" />
+                                )}
+                              </button>
+                            </div>
                           </td>
                         </tr>
                       );
@@ -2701,7 +3181,7 @@ export function AdminConsoleView({
                         onChange={(e) => setNewUserDomain(e.target.value)}
                         className="px-2.5 py-2 text-xs font-mono bg-slate-50 dark:bg-slate-900 text-slate-700 dark:text-slate-300 border-l border-slate-200 dark:border-slate-700 focus:outline-none"
                       >
-                        {tenant.domains.map((dom) => (
+                        {accessibleDomains.map((dom) => (
                           <option key={dom.id} value={dom.domain}>
                             @{dom.domain}
                           </option>
@@ -2956,43 +3436,19 @@ export function AdminConsoleView({
                       <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
                         Max Attachment Size (MB)
                       </label>
-                      <div className="flex items-center gap-1.5">
-                        <input
-                          type="number"
-                          min={1}
-                          max={100}
-                          disabled={!canManageDlpNorms}
-                          value={newUserMaxAttachmentMb}
-                          onChange={(e) =>
-                            setNewUserMaxAttachmentMb(
-                              Math.min(100, Math.max(1, Number(e.target.value) || 1))
-                            )
-                          }
-                          className="w-20 px-2.5 py-2 text-xs font-mono tabular-nums rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 disabled:opacity-60"
-                        />
-                        <select
-                          aria-label="Quick max attachment size preset"
-                          disabled={!canManageDlpNorms}
-                          value={
-                            (MAX_ATTACHMENT_PRESET_MB as readonly number[]).includes(
-                              newUserMaxAttachmentMb
-                            )
-                              ? String(newUserMaxAttachmentMb)
-                              : ''
-                          }
-                          onChange={(e) => {
-                            if (e.target.value) setNewUserMaxAttachmentMb(Number(e.target.value));
-                          }}
-                          className="flex-1 px-2 py-2 text-xs font-mono rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 disabled:opacity-60"
-                        >
-                          <option value="">Custom</option>
-                          {MAX_ATTACHMENT_PRESET_MB.map((mb) => (
-                            <option key={mb} value={mb}>
-                              {mb} MB
-                            </option>
-                          ))}
-                        </select>
-                      </div>
+                      <select
+                        aria-label="Max attachment size in MB"
+                        disabled={!canManageDlpNorms}
+                        value={newUserMaxAttachmentMb}
+                        onChange={(e) => setNewUserMaxAttachmentMb(Number(e.target.value))}
+                        className="w-full px-2.5 py-2 text-xs font-mono rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 disabled:opacity-60"
+                      >
+                        {MAX_ATTACHMENT_PRESET_MB.map((mb) => (
+                          <option key={mb} value={mb}>
+                            {mb} MB
+                          </option>
+                        ))}
+                      </select>
                     </div>
 
                     <div>
@@ -3125,71 +3581,253 @@ export function AdminConsoleView({
         </div>
       )}
 
-      {/* Edit Existing Mailbox Attachment Size & Document Classification DLP Modal */}
-      {editingDlpUser && (
+      {/* Edit Existing Mailbox Features & DLP Modal */}
+      {editingMailboxUser && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/45 p-3 sm:p-6"
           role="dialog"
           aria-modal="true"
-          aria-label="Edit Mailbox Attachment & DLP Policy"
+          aria-label="Edit Existing Mailbox Features"
         >
           <form
-            onSubmit={handleSaveEditedDlp}
-            className="w-full max-w-xl rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-xl overflow-hidden"
+            onSubmit={handleSaveEditedMailbox}
+            className="w-full max-w-2xl max-h-[88vh] flex flex-col rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-xl overflow-hidden"
           >
-            <div className="flex items-center justify-between px-5 py-3.5 border-b border-slate-200 dark:border-slate-800">
+            <div className="flex items-center justify-between px-5 py-3.5 border-b border-slate-200 dark:border-slate-800 shrink-0">
               <div>
                 <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-                  Mailbox Attachment Cap &amp; Document Classification DLP
+                  Edit Existing Mailbox Features
                 </h2>
                 <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 font-mono">
-                  {editingDlpUser.name} · {editingDlpUser.email}
+                  {editingMailboxUser.email} · Role: {editingMailboxUser.role}
                 </p>
               </div>
               <button
                 type="button"
-                onClick={() => setEditingDlpUser(null)}
+                onClick={() => setEditingMailboxUser(null)}
                 className="p-1 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
-                aria-label="Close DLP policy modal"
+                aria-label="Close Edit Mailbox modal"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
 
-            <div className="p-5 space-y-4 text-xs">
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
-                    Max Attachment Size (MB)
-                  </label>
-                  <div className="flex items-center gap-1.5">
+            <div className="flex-1 overflow-y-auto p-5 space-y-5 text-xs">
+              {/* Identity & Aliases */}
+              <div className="space-y-3">
+                <div className="font-semibold text-slate-700 dark:text-slate-300">
+                  Identity, Aliases &amp; Directory
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
+                      Display Name
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      value={editMbName}
+                      onChange={(e) => setEditMbName(e.target.value)}
+                      className="w-full px-3 py-2 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
+                      Job Title
+                    </label>
+                    <input
+                      type="text"
+                      value={editMbTitle}
+                      onChange={(e) => setEditMbTitle(e.target.value)}
+                      placeholder="Principal Engineer"
+                      className="w-full px-3 py-2 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
+                    />
+                  </div>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
+                      Department / OU
+                    </label>
+                    <input
+                      type="text"
+                      value={editMbDept}
+                      onChange={(e) => setEditMbDept(e.target.value)}
+                      className="w-full px-3 py-2 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
+                      Email Aliases (comma-separated)
+                    </label>
+                    <input
+                      type="text"
+                      value={editMbAliases}
+                      onChange={(e) => setEditMbAliases(e.target.value)}
+                      placeholder="alias1, alias2@domain.com"
+                      className="w-full px-3 py-2 font-mono rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
+                    />
+                  </div>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div>
+                    <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
+                      Office Location
+                    </label>
+                    <input
+                      type="text"
+                      value={editMbLocation}
+                      onChange={(e) => setEditMbLocation(e.target.value)}
+                      placeholder="San Francisco HQ"
+                      className="w-full px-3 py-2 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
+                      Manager Email
+                    </label>
+                    <input
+                      type="email"
+                      value={editMbManager}
+                      onChange={(e) => setEditMbManager(e.target.value)}
+                      placeholder={`manager@${primaryDomain}`}
+                      className="w-full px-3 py-2 font-mono rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
+                    />
+                  </div>
+                  <div>
+                    <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
+                      Recovery Email
+                    </label>
+                    <input
+                      type="email"
+                      value={editMbRecoveryEmail}
+                      onChange={(e) => setEditMbRecoveryEmail(e.target.value)}
+                      placeholder="recovery@example.com"
+                      className="w-full px-3 py-2 font-mono rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
+                    />
+                  </div>
+                </div>
+              </div>
+
+              {/* Storage, Quota, MFA & Client Protocols */}
+              <div className="pt-4 border-t border-slate-100 dark:border-slate-800 space-y-3">
+                <div className="font-semibold text-slate-700 dark:text-slate-300">
+                  Storage, Protocols &amp; Security State
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div>
+                    <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
+                      Mailbox Quota (GB)
+                    </label>
                     <input
                       type="number"
-                      min={1}
-                      max={100}
-                      value={editMaxAttachmentMb}
-                      onChange={(e) =>
-                        setEditMaxAttachmentMb(
-                          Math.min(100, Math.max(1, Number(e.target.value) || 1))
-                        )
-                      }
-                      className="w-20 px-2.5 py-2 text-xs font-mono tabular-nums rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
+                      min={5}
+                      max={2000}
+                      value={editMbQuota}
+                      onChange={(e) => setEditMbQuota(Number(e.target.value))}
+                      className="w-full px-3 py-2 font-mono tabular-nums rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
                     />
+                  </div>
+                  <div>
+                    <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
+                      Storage Tier
+                    </label>
                     <select
-                      aria-label="Preset attachment size MB"
-                      value={
-                        (MAX_ATTACHMENT_PRESET_MB as readonly number[]).includes(
-                          editMaxAttachmentMb
-                        )
-                          ? String(editMaxAttachmentMb)
-                          : ''
-                      }
-                      onChange={(e) => {
-                        if (e.target.value) setEditMaxAttachmentMb(Number(e.target.value));
-                      }}
-                      className="flex-1 px-2 py-2 text-xs font-mono rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
+                      value={editMbStorageTier}
+                      onChange={(e) => setEditMbStorageTier(e.target.value as MailboxStorageTier)}
+                      className="w-full px-2.5 py-2 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
                     >
-                      <option value="">Custom</option>
+                      <option value="Standard SSD">Standard SSD</option>
+                      <option value="Sovereign Encrypted">Sovereign Encrypted</option>
+                      <option value="Archive Cold">Archive Cold</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
+                      Retention Label
+                    </label>
+                    <select
+                      value={editMbRetentionLabel}
+                      onChange={(e) => setEditMbRetentionLabel(e.target.value)}
+                      className="w-full px-2.5 py-2 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
+                    >
+                      <option value="Tenant Default">Tenant Default</option>
+                      <option value="7-Year SEC/FINRA WORM">7-Year SEC/FINRA WORM</option>
+                      <option value="3-Year Corporate">3-Year Corporate</option>
+                      <option value="90-Day Ephemeral">90-Day Ephemeral</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
+                      MFA Enforcement
+                    </label>
+                    <select
+                      value={editMbMfa}
+                      onChange={(e) => setEditMbMfa(e.target.value as ManagedUser['mfaMethod'])}
+                      className="w-full px-2.5 py-2 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
+                    >
+                      <option value="Passkey / FIDO2">Passkey / FIDO2</option>
+                      <option value="TOTP App">TOTP App</option>
+                      <option value="Enrolling">Enrolling</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
+                      Account State
+                    </label>
+                    <select
+                      value={editMbStatus}
+                      onChange={(e) => setEditMbStatus(e.target.value as ManagedUser['status'])}
+                      className="w-full px-2.5 py-2 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
+                    >
+                      <option value="Active">Active</option>
+                      <option value="Legal Hold">Legal Hold</option>
+                      <option value="Suspended">Suspended</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div>
+                  <span className="block font-medium text-slate-700 dark:text-slate-300 mb-1.5">
+                    Enabled Mail Client Protocols
+                  </span>
+                  <div className="flex flex-wrap items-center gap-3 text-slate-700 dark:text-slate-300">
+                    {(['Webmail', 'IMAP', 'ActiveSync', 'SMTP Auth', 'POP3'] as MailboxProtocolOption[]).map(
+                      (proto) => (
+                        <label key={proto} className="inline-flex items-center gap-1.5 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={editMbProtocols.includes(proto)}
+                            onChange={() => toggleEditMbProtocol(proto)}
+                            className="rounded border-slate-300 dark:border-slate-700"
+                          />
+                          <span>{proto}</span>
+                        </label>
+                      )
+                    )}
+                  </div>
+                </div>
+              </div>
+
+              {/* Attachment Cap & Basic DLP Norms */}
+              <div className="pt-4 border-t border-slate-100 dark:border-slate-800 space-y-3">
+                <div className="font-semibold text-slate-700 dark:text-slate-300">
+                  Attachment Limit &amp; Document Classification (Basic DLP Norms)
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div>
+                    <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
+                      Max Attachment Size (MB)
+                    </label>
+                    <select
+                      aria-label="Edit max attachment size in MB"
+                      value={editMaxAttachmentMb}
+                      onChange={(e) => setEditMaxAttachmentMb(Number(e.target.value))}
+                      className="w-full px-2.5 py-2 font-mono rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
+                    >
                       {MAX_ATTACHMENT_PRESET_MB.map((mb) => (
                         <option key={mb} value={mb}>
                           {mb} MB
@@ -3197,112 +3835,112 @@ export function AdminConsoleView({
                       ))}
                     </select>
                   </div>
+
+                  <div>
+                    <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
+                      Default Classification
+                    </label>
+                    <select
+                      value={editDefaultClassification}
+                      onChange={(e) =>
+                        handleSelectEditDefaultClassification(
+                          e.target.value as DocumentClassificationLevel
+                        )
+                      }
+                      className="w-full px-2.5 py-2 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
+                    >
+                      {DOCUMENT_CLASSIFICATION_LEVELS.map((level) => (
+                        <option key={level} value={level}>
+                          {level}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
+                      External Sharing Policy
+                    </label>
+                    <select
+                      value={editExternalShareAction}
+                      onChange={(e) =>
+                        setEditExternalShareAction(e.target.value as DlpEnforcementMode)
+                      }
+                      className="w-full px-2.5 py-2 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
+                    >
+                      {DLP_ENFORCEMENT_MODES.map((mode) => (
+                        <option key={mode} value={mode}>
+                          {mode}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
                 </div>
 
                 <div>
-                  <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
-                    Default Document Classification
-                  </label>
-                  <select
-                    value={editDefaultClassification}
-                    onChange={(e) =>
-                      handleSelectEditDefaultClassification(
-                        e.target.value as DocumentClassificationLevel
-                      )
-                    }
-                    className="w-full px-2.5 py-2 text-xs rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
-                  >
-                    {DOCUMENT_CLASSIFICATION_LEVELS.map((level) => (
-                      <option key={level} value={level}>
-                        {level}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              </div>
-
-              <div>
-                <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
-                  External Sharing Policy (for Confidential &amp; Restricted mail)
-                </label>
-                <select
-                  value={editExternalShareAction}
-                  onChange={(e) =>
-                    setEditExternalShareAction(e.target.value as DlpEnforcementMode)
-                  }
-                  className="w-full px-2.5 py-2 text-xs rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
-                >
-                  {DLP_ENFORCEMENT_MODES.map((mode) => (
-                    <option key={mode} value={mode}>
-                      {mode}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              <div>
-                <span className="block font-medium text-slate-700 dark:text-slate-300 mb-1.5">
-                  Allowed Document Classification Levels
-                </span>
-                <div className="flex flex-wrap items-center gap-3">
-                  {DOCUMENT_CLASSIFICATION_LEVELS.map((level) => {
-                    const isDefault = level === editDefaultClassification;
-                    return (
-                      <label
-                        key={level}
-                        className="inline-flex items-center gap-1.5 cursor-pointer"
-                      >
-                        <input
-                          type="checkbox"
-                          disabled={isDefault}
-                          checked={editAllowedClassifications.includes(level)}
-                          onChange={() => toggleEditClassification(level)}
-                          className="rounded border-slate-300 dark:border-slate-700"
-                        />
-                        <span
-                          className={`px-1.5 py-0.5 rounded border text-[11px] font-medium ${getClassificationBadgeClasses(
-                            level
-                          )}`}
+                  <span className="block font-medium text-slate-700 dark:text-slate-300 mb-1.5">
+                    Permitted Document Classification Levels
+                  </span>
+                  <div className="flex flex-wrap items-center gap-3">
+                    {DOCUMENT_CLASSIFICATION_LEVELS.map((level) => {
+                      const isDefault = level === editDefaultClassification;
+                      return (
+                        <label
+                          key={level}
+                          className="inline-flex items-center gap-1.5 cursor-pointer"
                         >
-                          {level}
-                          {isDefault ? ' (Default)' : ''}
-                        </span>
-                      </label>
-                    );
-                  })}
+                          <input
+                            type="checkbox"
+                            disabled={isDefault}
+                            checked={editAllowedClassifications.includes(level)}
+                            onChange={() => toggleEditClassification(level)}
+                            className="rounded border-slate-300 dark:border-slate-700"
+                          />
+                          <span
+                            className={`px-1.5 py-0.5 rounded border text-[11px] font-medium ${getClassificationBadgeClasses(
+                              level
+                            )}`}
+                          >
+                            {level}
+                            {isDefault ? ' (Default)' : ''}
+                          </span>
+                        </label>
+                      );
+                    })}
+                  </div>
                 </div>
-              </div>
 
-              <div className="space-y-2 pt-1 text-slate-700 dark:text-slate-300">
-                <label className="flex items-center gap-2 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={editRequireClassification}
-                    onChange={(e) => setEditRequireClassification(e.target.checked)}
-                    className="rounded border-slate-300 dark:border-slate-700"
-                  />
-                  Require a document classification label before sending outbound mail
-                </label>
-                <label className="flex items-center gap-2 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={editBlockSensitiveKeywords}
-                    onChange={(e) => setEditBlockSensitiveKeywords(e.target.checked)}
-                    className="rounded border-slate-300 dark:border-slate-700"
-                  />
-                  Scan outbound subject, body &amp; attachment filenames for basic DLP patterns (SSN, card numbers, private keys, API tokens)
-                </label>
+                <div className="space-y-2 pt-1 text-slate-700 dark:text-slate-300">
+                  <label className="flex items-center gap-2 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={editRequireClassification}
+                      onChange={(e) => setEditRequireClassification(e.target.checked)}
+                      className="rounded border-slate-300 dark:border-slate-700"
+                    />
+                    Require a document classification label before sending outbound mail
+                  </label>
+                  <label className="flex items-center gap-2 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={editBlockSensitiveKeywords}
+                      onChange={(e) => setEditBlockSensitiveKeywords(e.target.checked)}
+                      className="rounded border-slate-300 dark:border-slate-700"
+                    />
+                    Scan outbound subject, body &amp; attachment filenames for basic DLP patterns (SSN, card numbers, private keys, API tokens)
+                  </label>
+                </div>
               </div>
             </div>
 
-            <div className="flex items-center justify-between gap-3 px-5 py-3 border-t border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900">
+            <div className="flex items-center justify-between gap-3 px-5 py-3 border-t border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 shrink-0">
               <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
-                Enforced live in Compose Mail · Authority: {currentUserRole}
+                Changes apply immediately · Authority: {currentUserRole}
               </span>
               <div className="flex items-center gap-2">
                 <button
                   type="button"
-                  onClick={() => setEditingDlpUser(null)}
+                  onClick={() => setEditingMailboxUser(null)}
                   className="px-3 py-1.5 text-xs font-medium text-slate-600 dark:text-slate-300 rounded hover:bg-slate-200/70 dark:hover:bg-slate-800 cursor-pointer"
                 >
                   Cancel
@@ -3311,7 +3949,283 @@ export function AdminConsoleView({
                   type="submit"
                   className="px-4 py-1.5 text-xs font-semibold bg-blue-700 hover:bg-blue-800 text-white rounded cursor-pointer whitespace-nowrap"
                 >
-                  Save DLP Policy
+                  Save Mailbox Changes
+                </button>
+              </div>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Edit User-Wise RBAC & Strict Domain / DNS Isolation Modal */}
+      {editingRbacUser && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/45 p-3 sm:p-6"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Edit User-Wise RBAC & Domain Access"
+        >
+          <form
+            onSubmit={handleSaveUserRbac}
+            className="w-full max-w-2xl max-h-[88vh] flex flex-col rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-xl overflow-hidden"
+          >
+            <div className="flex items-center justify-between px-5 py-3.5 border-b border-slate-200 dark:border-slate-800 shrink-0">
+              <div>
+                <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                  Edit User-Wise RBAC &amp; Domain / DNS Access Isolation
+                </h2>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 font-mono">
+                  {editingRbacUser.name} · {editingRbacUser.email}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setEditingRbacUser(null)}
+                className="p-1 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
+                aria-label="Close RBAC modal"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="flex-1 overflow-y-auto p-5 space-y-5 text-xs">
+              {/* Role, Mailbox State & DNS Access Level */}
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                <div>
+                  <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
+                    Assigned RBAC Role
+                  </label>
+                  <select
+                    value={rbacEditRole}
+                    onChange={(e) => handleRbacRoleSelect(e.target.value as MailboxUserRole)}
+                    className="w-full px-2.5 py-2 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
+                  >
+                    <option value="Member">Member (Standard Mailbox User)</option>
+                    <option value="Security Auditor">Security Auditor (Trace &amp; Quarantine)</option>
+                    <option value="Tenant Admin">Tenant Admin (Domain-Scoped Admin)</option>
+                    {isSuperAdmin && (
+                      <option value="Super Admin">Super Admin (Global Platform)</option>
+                    )}
+                  </select>
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="rbac-mailbox-state"
+                    className="block font-medium text-slate-700 dark:text-slate-300 mb-1"
+                  >
+                    Mailbox State
+                  </label>
+                  <select
+                    id="rbac-mailbox-state"
+                    aria-label="Mailbox state"
+                    value={rbacEditStatus}
+                    onChange={(e) =>
+                      setRbacEditStatus(e.target.value as ManagedUser['status'])
+                    }
+                    className={`w-full px-2.5 py-2 rounded border font-medium bg-white dark:bg-slate-950 ${
+                      rbacEditStatus === 'Active'
+                        ? 'border-emerald-300 dark:border-emerald-800 text-emerald-800 dark:text-emerald-300'
+                        : rbacEditStatus === 'Legal Hold'
+                          ? 'border-amber-300 dark:border-amber-800 text-amber-800 dark:text-amber-300'
+                          : 'border-red-300 dark:border-red-800 text-red-800 dark:text-red-300'
+                    }`}
+                  >
+                    <option value="Active">Active (Normal Access)</option>
+                    <option value="Legal Hold">Legal Hold (Immutable Archive)</option>
+                    <option value="Suspended">Suspended (Access Blocked)</option>
+                  </select>
+                  <p className="text-[10px] text-slate-500 dark:text-slate-400 mt-1">
+                    {rbacEditStatus === 'Active'
+                      ? 'Full login and mail transport permitted.'
+                      : rbacEditStatus === 'Legal Hold'
+                        ? 'Retention purges blocked; immutable legal preservation.'
+                        : 'Immediate sign-in and IMAP/SMTP transport block.'}
+                  </p>
+                </div>
+
+                <div>
+                  <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
+                    DNS Zone Access Level
+                  </label>
+                  <select
+                    value={rbacEditDnsLevel}
+                    onChange={(e) => setRbacEditDnsLevel(e.target.value as DnsAccessLevel)}
+                    className="w-full px-2.5 py-2 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
+                  >
+                    {DNS_ACCESS_LEVEL_OPTIONS.map((opt) => (
+                      <option key={opt.value} value={opt.value}>
+                        {opt.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              {/* Strict Domain / DNS Isolation Selection */}
+              <div className="rounded-md border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 p-4 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <div className="font-semibold text-slate-900 dark:text-slate-100 flex items-center gap-1.5">
+                      <Lock className="w-3.5 h-3.5 text-blue-700 dark:text-blue-400" />
+                      Authorized Domain(s) / DNS Zones (Strict Isolation)
+                    </div>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                      This user can ONLY view, verify, or manage the checked domain(s) below and shall NOT be able to access any other domain.
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const ownDom = extractDomainFromEmail(editingRbacUser.email);
+                        const match = accessibleDomains.find(
+                          (d) => d.domain.toLowerCase() === ownDom
+                        );
+                        setRbacEditAllowAll(false);
+                        setRbacEditAllowedDomains(match ? [match.domain.toLowerCase()] : []);
+                      }}
+                      className="px-2 py-1 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-[11px] text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                    >
+                      Own Domain Only
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setRbacEditAllowAll(isSuperAdmin && rbacEditRole === 'Super Admin');
+                        setRbacEditAllowedDomains(
+                          accessibleDomains.map((d) => d.domain.toLowerCase())
+                        );
+                      }}
+                      className="px-2 py-1 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-[11px] text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                    >
+                      All Assignable
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setRbacEditAllowAll(false);
+                        setRbacEditAllowedDomains([]);
+                        setRbacEditDnsLevel('none');
+                      }}
+                      className="px-2 py-1 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-[11px] text-red-700 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30 cursor-pointer"
+                    >
+                      None
+                    </button>
+                  </div>
+                </div>
+
+                {isSuperAdmin && rbacEditRole === 'Super Admin' && (
+                  <label className="flex items-center gap-2 text-slate-700 dark:text-slate-300 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={rbacEditAllowAll}
+                      onChange={(e) => {
+                        setRbacEditAllowAll(e.target.checked);
+                        if (e.target.checked) {
+                          setRbacEditAllowedDomains(
+                            accessibleDomains.map((d) => d.domain.toLowerCase())
+                          );
+                        }
+                      }}
+                      className="rounded border-slate-300 dark:border-slate-700"
+                    />
+                    <span>Allow unrestricted access across all current &amp; future tenant domains (Super Admin only)</span>
+                  </label>
+                )}
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  {accessibleDomains.map((dom) => {
+                    const domLower = dom.domain.toLowerCase();
+                    const checked = rbacEditAllowAll || rbacEditAllowedDomains.includes(domLower);
+                    return (
+                      <label
+                        key={dom.id}
+                        className={`flex items-start gap-2.5 p-2.5 rounded border transition-colors cursor-pointer ${
+                          checked
+                            ? 'border-blue-600/70 bg-blue-50/70 dark:border-blue-500/70 dark:bg-blue-950/40'
+                            : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 hover:border-slate-300 dark:hover:border-slate-700'
+                        }`}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={() => toggleRbacDomain(domLower)}
+                          className="mt-0.5 rounded border-slate-300 dark:border-slate-700"
+                        />
+                        <div className="min-w-0">
+                          <div className="font-mono font-semibold text-slate-900 dark:text-slate-100 truncate">
+                            {dom.domain}
+                          </div>
+                          <div className="text-[10px] text-slate-500 dark:text-slate-400">
+                            {dom.isPrimary ? 'Primary Domain' : 'Secondary Zone'} ·{' '}
+                            {dom.status === 'verified' ? 'DNS Verified' : 'DNS Pending'} ·{' '}
+                            {dom.records.length} records
+                          </div>
+                        </div>
+                      </label>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Granular Module Permissions */}
+              <div className="space-y-2.5">
+                <div className="font-semibold text-slate-700 dark:text-slate-300">
+                  Granular Administrative RBAC Permissions
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  {RBAC_PERMISSION_CATALOG.map((perm) => {
+                    const checked = rbacEditPermissions.includes(perm.id);
+                    return (
+                      <label
+                        key={perm.id}
+                        className={`flex items-start gap-2 p-2.5 rounded border cursor-pointer transition-colors ${
+                          checked
+                            ? 'border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/60'
+                            : 'border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-950'
+                        }`}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={() => toggleRbacPermission(perm.id)}
+                          className="mt-0.5 rounded border-slate-300 dark:border-slate-700"
+                        />
+                        <div className="min-w-0">
+                          <div className="font-medium text-slate-900 dark:text-slate-100">
+                            {perm.label}
+                          </div>
+                          <div className="text-[11px] text-slate-500 dark:text-slate-400 leading-snug">
+                            {perm.description}
+                          </div>
+                        </div>
+                      </label>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+
+            <div className="flex items-center justify-between gap-3 px-5 py-3 border-t border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 shrink-0">
+              <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
+                {rbacEditAllowAll
+                  ? 'All tenant domains'
+                  : `${rbacEditAllowedDomains.length} domain(s) allowed · strict isolation`}
+              </span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setEditingRbacUser(null)}
+                  className="px-3 py-1.5 text-xs font-medium text-slate-600 dark:text-slate-300 rounded hover:bg-slate-200/70 dark:hover:bg-slate-800 cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  className="px-4 py-1.5 text-xs font-semibold bg-blue-700 hover:bg-blue-800 text-white rounded cursor-pointer whitespace-nowrap"
+                >
+                  Save RBAC &amp; Domain Scope
                 </button>
               </div>
             </div>

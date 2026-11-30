@@ -57,6 +57,7 @@ import { generateSubjectLineSuggestions } from '../utils/subjectLineAssistant';
 import { evaluateSmartFolder } from '../utils/smartFolders';
 import {
   DEFAULT_MAILBOX_DLP_POLICY,
+  DOCUMENT_CLASSIFICATION_LEVELS,
   evaluateOutboundDlp,
   getClassificationBadgeClasses,
 } from '../utils/mailboxDlp';
@@ -1125,6 +1126,61 @@ export function ComposeModal({
                 <span>Subject Assistant</span>
               </button>
             </div>
+
+            {/* Mail Classification Selector Row (User-selectable within provisioned DLP permissions) */}
+            <div className="flex flex-wrap items-center justify-between gap-2 py-2">
+              <div className="flex flex-wrap items-center gap-2 min-w-0">
+                <span className="w-16 text-xs font-medium text-slate-500 dark:text-slate-400 shrink-0">
+                  Classify
+                </span>
+                <div
+                  role="radiogroup"
+                  aria-label="Mail Classification"
+                  className="flex flex-wrap items-center gap-1.5"
+                >
+                  {DOCUMENT_CLASSIFICATION_LEVELS.map((level) => {
+                    const isPermitted =
+                      effectiveDlpPolicy.allowedClassifications.includes(level);
+                    const isSelected =
+                      (draft.documentClassification ?? effectiveDlpPolicy.defaultClassification) ===
+                      level;
+                    return (
+                      <button
+                        key={level}
+                        type="button"
+                        role="radio"
+                        aria-checked={isSelected}
+                        disabled={!isPermitted}
+                        onClick={() =>
+                          setDraft((prev) => ({
+                            ...prev,
+                            documentClassification: level,
+                          }))
+                        }
+                        title={
+                          isPermitted
+                            ? `Classify this email as ${level}`
+                            : `${level} is restricted by your mailbox DLP policy`
+                        }
+                        className={`inline-flex items-center gap-1 px-2.5 py-1 rounded border text-[11px] font-semibold transition-all whitespace-nowrap ${
+                          isSelected
+                            ? `${getClassificationBadgeClasses(level)} ring-1 ring-offset-1 ring-blue-500/50 dark:ring-offset-slate-950`
+                            : isPermitted
+                              ? 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 hover:border-slate-300 dark:hover:border-slate-600 cursor-pointer'
+                              : 'border-slate-200/70 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/40 text-slate-400 dark:text-slate-600 opacity-55 cursor-not-allowed line-through'
+                        }`}
+                      >
+                        <ShieldCheck className="w-3 h-3 shrink-0" />
+                        <span>{level}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+              <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400 whitespace-nowrap shrink-0">
+                DLP: Max {effectiveDlpPolicy.maxAttachmentSizeMb} MB · {effectiveDlpPolicy.externalShareAction}
+              </span>
+            </div>
           </div>
 
           {/* Subject Line Assistant Drawer */}
@@ -1438,41 +1494,6 @@ export function ComposeModal({
             </div>
 
             <div className="flex flex-wrap items-center gap-2.5 text-xs text-slate-500 dark:text-slate-400">
-              {/* Document Classification / Basic DLP Selector */}
-              <div
-                className="flex items-center gap-1.5"
-                title={`Provisioned Mailbox DLP Policy (set by ${effectiveDlpPolicy.configuredByRole}): Max attachment ${effectiveDlpPolicy.maxAttachmentSizeMb} MB · External rule: ${effectiveDlpPolicy.externalShareAction}`}
-              >
-                <ShieldCheck className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400 shrink-0" />
-                <label htmlFor="compose-classification" className="hidden xl:inline whitespace-nowrap">
-                  Classification
-                </label>
-                <select
-                  id="compose-classification"
-                  aria-label="Document classification"
-                  value={draft.documentClassification ?? effectiveDlpPolicy.defaultClassification}
-                  onChange={(e) =>
-                    setDraft((prev) => ({
-                      ...prev,
-                      documentClassification: e.target.value as DocumentClassificationLevel,
-                    }))
-                  }
-                  className={`rounded border px-2 py-1 text-xs font-semibold focus:outline-none focus:ring-1 focus:ring-blue-600 cursor-pointer ${getClassificationBadgeClasses(
-                    draft.documentClassification ?? effectiveDlpPolicy.defaultClassification
-                  )}`}
-                >
-                  {effectiveDlpPolicy.allowedClassifications.map((level) => (
-                    <option
-                      key={level}
-                      value={level}
-                      className="bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100"
-                    >
-                      {level}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
               {/* Template Selector Dropdown */}
               <div className="flex items-center gap-1.5">
                 <LayoutTemplate className="w-3.5 h-3.5 text-slate-400 shrink-0" />

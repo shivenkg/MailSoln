@@ -1,4 +1,4 @@
-import { EmailThread, SmartFolder, SmartFolderCondition } from '../types';
+import { EmailThread, MailRule, SmartFolder, SmartFolderCondition } from '../types';
 
 function extractSenderDomains(thread: EmailThread): string[] {
   const domains = new Set<string>();
@@ -357,6 +357,190 @@ export function describeSmartFolder(folder: SmartFolder): string {
       return `${f} ${OP_LABELS[c.operator]} "${c.value}"`;
     })
     .join(joiner);
+}
+
+export interface SmartFolderColorTheme {
+  id: string;
+  dotClass: string;
+  chipClass: string;
+  leftBarClass: string;
+  textClass: string;
+}
+
+const SMART_FOLDER_PALETTE: SmartFolderColorTheme[] = [
+  {
+    id: 'indigo',
+    dotClass: 'bg-indigo-600 dark:bg-indigo-400',
+    chipClass:
+      'border-indigo-200/90 bg-indigo-50/90 text-indigo-800 dark:border-indigo-800/80 dark:bg-indigo-950/60 dark:text-indigo-200',
+    leftBarClass: 'border-l-indigo-500 dark:border-l-indigo-400',
+    textClass: 'text-indigo-700 dark:text-indigo-300',
+  },
+  {
+    id: 'violet',
+    dotClass: 'bg-violet-600 dark:bg-violet-400',
+    chipClass:
+      'border-violet-200/90 bg-violet-50/90 text-violet-800 dark:border-violet-800/80 dark:bg-violet-950/60 dark:text-violet-200',
+    leftBarClass: 'border-l-violet-500 dark:border-l-violet-400',
+    textClass: 'text-violet-700 dark:text-violet-300',
+  },
+  {
+    id: 'emerald',
+    dotClass: 'bg-emerald-600 dark:bg-emerald-400',
+    chipClass:
+      'border-emerald-200/90 bg-emerald-50/90 text-emerald-800 dark:border-emerald-800/80 dark:bg-emerald-950/60 dark:text-emerald-200',
+    leftBarClass: 'border-l-emerald-500 dark:border-l-emerald-400',
+    textClass: 'text-emerald-700 dark:text-emerald-300',
+  },
+  {
+    id: 'amber',
+    dotClass: 'bg-amber-500 dark:bg-amber-400',
+    chipClass:
+      'border-amber-200/90 bg-amber-50/90 text-amber-800 dark:border-amber-800/80 dark:bg-amber-950/60 dark:text-amber-200',
+    leftBarClass: 'border-l-amber-500 dark:border-l-amber-400',
+    textClass: 'text-amber-700 dark:text-amber-300',
+  },
+  {
+    id: 'rose',
+    dotClass: 'bg-rose-600 dark:bg-rose-400',
+    chipClass:
+      'border-rose-200/90 bg-rose-50/90 text-rose-800 dark:border-rose-800/80 dark:bg-rose-950/60 dark:text-rose-200',
+    leftBarClass: 'border-l-rose-500 dark:border-l-rose-400',
+    textClass: 'text-rose-700 dark:text-rose-300',
+  },
+  {
+    id: 'cyan',
+    dotClass: 'bg-cyan-600 dark:bg-cyan-400',
+    chipClass:
+      'border-cyan-200/90 bg-cyan-50/90 text-cyan-800 dark:border-cyan-800/80 dark:bg-cyan-950/60 dark:text-cyan-200',
+    leftBarClass: 'border-l-cyan-500 dark:border-l-cyan-400',
+    textClass: 'text-cyan-700 dark:text-cyan-300',
+  },
+  {
+    id: 'teal',
+    dotClass: 'bg-teal-600 dark:bg-teal-400',
+    chipClass:
+      'border-teal-200/90 bg-teal-50/90 text-teal-800 dark:border-teal-800/80 dark:bg-teal-950/60 dark:text-teal-200',
+    leftBarClass: 'border-l-teal-500 dark:border-l-teal-400',
+    textClass: 'text-teal-700 dark:text-teal-300',
+  },
+  {
+    id: 'fuchsia',
+    dotClass: 'bg-fuchsia-600 dark:bg-fuchsia-400',
+    chipClass:
+      'border-fuchsia-200/90 bg-fuchsia-50/90 text-fuchsia-800 dark:border-fuchsia-800/80 dark:bg-fuchsia-950/60 dark:text-fuchsia-200',
+    leftBarClass: 'border-l-fuchsia-500 dark:border-l-fuchsia-400',
+    textClass: 'text-fuchsia-700 dark:text-fuchsia-300',
+  },
+];
+
+export function getSmartFolderColorTheme(
+  folderOrId: Pick<SmartFolder, 'id' | 'name'> | string,
+  index?: number
+): SmartFolderColorTheme {
+  const key =
+    typeof folderOrId === 'string'
+      ? folderOrId.toLowerCase()
+      : `${folderOrId.id} ${folderOrId.name}`.toLowerCase();
+
+  if (key.includes('compliance') || key.includes('legal') || key.includes('audit')) {
+    return SMART_FOLDER_PALETTE[1]; // violet
+  }
+  if (key.includes('security') || key.includes('alert') || key.includes('incident') || key.includes('dmarc')) {
+    return SMART_FOLDER_PALETTE[4]; // rose
+  }
+  if (key.includes('external') || key.includes('verified') || key.includes('vendor')) {
+    return SMART_FOLDER_PALETTE[2]; // emerald
+  }
+  if (key.includes('finance') || key.includes('invoice') || key.includes('executive') || key.includes('vip')) {
+    return SMART_FOLDER_PALETTE[3]; // amber
+  }
+  if (key.includes('internal') || key.includes('docs') || key.includes('files') || key.includes('engineering')) {
+    return SMART_FOLDER_PALETTE[0]; // indigo
+  }
+
+  if (typeof index === 'number' && index >= 0) {
+    return SMART_FOLDER_PALETTE[index % SMART_FOLDER_PALETTE.length];
+  }
+
+  let hash = 0;
+  for (let i = 0; i < key.length; i += 1) {
+    hash = (hash * 31 + key.charCodeAt(i)) >>> 0;
+  }
+  return SMART_FOLDER_PALETTE[hash % SMART_FOLDER_PALETTE.length];
+}
+
+export interface ThreadClassificationIndicator {
+  id: string;
+  kind: 'smartFolder' | 'mailRule';
+  label: string;
+  smartFolderId?: string;
+  isAutoClassify: boolean;
+  tooltip: string;
+  theme: SmartFolderColorTheme;
+}
+
+function doesMailRuleMatchThread(thread: EmailThread, rule: MailRule): boolean {
+  if (!rule.enabled) return false;
+  const val = rule.conditionValue.trim().toLowerCase();
+  if (!val) return false;
+
+  switch (rule.conditionField) {
+    case 'from':
+      return thread.messages.some((m) =>
+        `${m.from.name} ${m.from.email}`.toLowerCase().includes(val)
+      );
+    case 'subject':
+      return thread.subject.toLowerCase().includes(val);
+    case 'to':
+      return thread.messages.some((m) =>
+        [...m.to, ...(m.cc ?? [])].some((r) =>
+          `${r.name} ${r.email}`.toLowerCase().includes(val)
+        )
+      );
+    default:
+      return false;
+  }
+}
+
+export function getThreadClassificationIndicators(
+  thread: EmailThread,
+  smartFolders: SmartFolder[],
+  rules: MailRule[] = []
+): ThreadClassificationIndicator[] {
+  const results: ThreadClassificationIndicator[] = [];
+
+  smartFolders.forEach((sf, idx) => {
+    if (!evaluateSmartFolder(thread, sf)) return;
+    const isAuto = Boolean(sf.autoClassify?.enabled);
+    const theme = getSmartFolderColorTheme(sf, idx);
+    results.push({
+      id: `sf-${sf.id}`,
+      kind: 'smartFolder',
+      label: sf.name,
+      smartFolderId: sf.id,
+      isAutoClassify: isAuto,
+      tooltip: `${isAuto ? 'Auto-Classification Rule' : 'Smart Folder'}: ${sf.name} (${describeSmartFolder(sf)})`,
+      theme,
+    });
+  });
+
+  rules.forEach((rule, idx) => {
+    if (!doesMailRuleMatchThread(thread, rule)) return;
+    const theme = getSmartFolderColorTheme(`rule-${rule.id}-${rule.name}`, idx + 3);
+    results.push({
+      id: `rule-${rule.id}`,
+      kind: 'mailRule',
+      label: rule.name,
+      isAutoClassify: true,
+      tooltip: `Mail Rule: ${rule.name} (${rule.conditionField} contains "${rule.conditionValue}" -> ${rule.actionType}${
+        rule.actionTarget ? ` ${rule.actionTarget}` : ''
+      })`,
+      theme,
+    });
+  });
+
+  return results;
 }
 
 export function describeAutoClassifyActions(folder: SmartFolder): string {

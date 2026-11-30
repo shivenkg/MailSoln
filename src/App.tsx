@@ -38,6 +38,8 @@ import {
   ComposeDraft,
   Contact,
   DeviceWipeScope,
+  DnsAccessLevel,
+  DomainFeatureKey,
   EmailSignature,
   EmailTemplate,
   EmailThread,
@@ -48,6 +50,7 @@ import {
   MailboxExportFormat,
   MailboxExportJob,
   MailboxExportScope,
+  MailboxUserRole,
   MailRule,
   MailSyncState,
   ManagedUser,
@@ -59,12 +62,14 @@ import {
   QuotaThresholdLevel,
   ResourceMailbox,
   RetentionPolicy,
+  SaasLicenseConfig,
   SearchIndexState,
   SmartFolder,
   TaskItem,
   Tenant,
   ThemeMode,
   UserMailSettings,
+  UserRbacPolicy,
   WorkspaceSection,
 } from './types';
 import {
@@ -91,6 +96,11 @@ import { runSmartFolderAutoClassification } from './utils/smartFolders';
 import { buildMailboxExportArtifact, filterThreadsForExport } from './utils/mailboxExport';
 import { getEffectiveMailboxDlpPolicy } from './utils/mailboxDlp';
 import {
+  calculateEstimatedMonthlySpend,
+  getEffectiveSaasLicense,
+} from './utils/saasEngine';
+import { getDefaultPermissionsForRole } from './utils/userRbac';
+import {
   cycleMessageReadReceiptStatus,
   getSeedReceipts,
   pollReadReceiptBackend,
@@ -105,6 +115,7 @@ import {
   logoutFromMailbox,
   provisionDirectoryUser,
   resetUserDefaultPassword,
+  updateDirectoryUserRbac,
   type AuthSessionResult,
 } from './utils/authClient';
 import { clearQuickCategoryCache } from './utils/quickCategoryClient';
@@ -2233,6 +2244,20 @@ export default function App() {
   };
 
   const handleAddDomain = (tenantId: string, domainFqdn: string) => {
+    const targetTenantCheck = tenants.find((ten) => ten.id === tenantId);
+    if (targetTenantCheck) {
+      const effectiveLicense = getEffectiveSaasLicense(targetTenantCheck);
+      if (effectiveLicense.status === 'Suspended') {
+        notify('Cannot add new domains while the tenant SaaS license is Suspended.');
+        return;
+      }
+      if (targetTenantCheck.domains.length >= effectiveLicense.maxDomains) {
+        notify(
+          `Domain entitlement limit reached (${targetTenantCheck.domains.length}/${effectiveLicense.maxDomains}). Increase Max Authorized Domains in SaaS Engine.`
+        );
+        return;
+      }
+    }
     setTenants((prev) =>
       prev.map((ten) => {
         if (ten.id !== tenantId) return ten;
@@ -2319,6 +2344,24 @@ export default function App() {
     tenantId: string,
     user: Omit<ManagedUser, 'id' | 'lastLogin' | 'quotaUsedGb'>
   ) => {
+    const targetTenantCheck = tenants.find((ten) => ten.id === tenantId);
+    if (targetTenantCheck) {
+      const effectiveLicense = getEffectiveSaasLicense(targetTenantCheck);
+      if (effectiveLicense.status === 'Suspended') {
+        notify('Cannot provision new mailboxes while the tenant SaaS license is Suspended.');
+        return;
+      }
+      if (
+        effectiveLicense.enforceSeatCap &&
+        targetTenantCheck.seatsUsed >= effectiveLicense.seatsLicensed
+      ) {
+        notify(
+          `Seat cap reached (${targetTenantCheck.seatsUsed}/${effectiveLicense.seatsLicensed}). Increase licensed seats in SaaS Engine first.`
+        );
+        return;
+      }
+    }
+
     setTenants((prev) =>
       prev.map((ten) => {
         if (ten.id !== tenantId) return ten;
@@ -2414,6 +2457,342 @@ export default function App() {
     notify(
       `Updated DLP norms for ${updatedEmail}: max ${stampedPolicy.maxAttachmentSizeMb} MB attachment, default ${stampedPolicy.defaultClassification} (${stampedPolicy.externalShareAction}).`
     );
+  };
+
+  const handleUpdateUser = (tenantId: string, updatedUser: ManagedUser) => {
+    if (activeUser.role !== 'Super Admin' && activeUser.role !== 'Tenant Admin') {
+      notify('Only Tenant Admins or Super Admins can edit existing mailbox features.');
+      return;
+    }
+    if (activeUser.role !== 'Super Admin' && tenantId !== activeUser.tenantId) {
+      notify('Tenant Admins can only modify mailboxes within their own tenant.');
+      return;
+    }
+
+    setTenants((prev) =>
+      prev.map((ten) => {
+        if (ten.id !== tenantId) return ten;
+        return {
+          ...ten,
+          users: ten.users.map((u) => (u.id === updatedUser.id ? updatedUser : u)),
+          auditLogs: appendAudit(
+            ten,
+            'MAILBOX_FEATURES_UPDATED',
+            `mailbox:${updatedUser.email} · quota:${updatedUser.quotaLimitGb}GB · tier:${
+              updatedUser.storageTier ?? 'Standard SSD'
+            } · protocols:${(updatedUser.protocols ?? []).join('/')} · by:${activeUser.role}`
+          ),
+        };
+      })
+    );
+
+    notify(`Saved mailbox feature updates for ${updatedUser.email}.`);
+  };
+
+  const handleUpdateUserRbac = (
+    tenantId: string,
+    userId: string,
+    role: MailboxUserRole,
+    rbacPolicy: UserRbacPolicy,
+    nextStatus?: ManagedUser['status']
+  ) => {
+    if (activeUser.role !== 'Super Admin' && activeUser.role !== 'Tenant Admin') {
+      notify('Only Tenant Admins or Super Admins can edit user-wise RBAC.');
+      return;
+    }
+    if (activeUser.role !== 'Super Admin' && tenantId !== activeUser.tenantId) {
+      notify('Tenant Admins cannot modify RBAC outside their own tenant.');
+      return;
+    }
+    if (activeUser.role !== 'Super Admin' && role === 'Super Admin') {
+      notify('Tenant Admins cannot assign the Super Admin role.');
+      return;
+    }
+
+    let updatedEmail = '';
+    let resolvedStatus: ManagedUser['status'] | undefined = nextStatus;
+    setTenants((prev) =>
+      prev.map((ten) => {
+        if (ten.id !== tenantId) return ten;
+        const nextUsers = ten.users.map((u) => {
+          if (u.id !== userId) return u;
+          if (activeUser.role !== 'Super Admin' && u.role === 'Super Admin') return u;
+          updatedEmail = u.email;
+          resolvedStatus = nextStatus ?? u.status;
+          return { ...u, role, rbacPolicy, status: resolvedStatus };
+        });
+        if (!updatedEmail) return ten;
+        const domainSummary = rbacPolicy.allowAllTenantDomains
+          ? 'ALL_TENANT_DOMAINS'
+          : rbacPolicy.allowedDomains.length > 0
+            ? rbacPolicy.allowedDomains.join(',')
+            : 'NONE';
+        return {
+          ...ten,
+          users: nextUsers,
+          auditLogs: appendAudit(
+            ten,
+            'USER_RBAC_UPDATED',
+            `mailbox:${updatedEmail} · role:${role} · state:${resolvedStatus ?? 'Active'} · domains:[${domainSummary}] · dns:${rbacPolicy.dnsAccessLevel} · perms:${rbacPolicy.permissions.length} · by:${activeUser.role}`
+          ),
+        };
+      })
+    );
+
+    if (!updatedEmail) return;
+
+    if (authenticatedUser && authenticatedUser.email.toLowerCase() === updatedEmail.toLowerCase()) {
+      setAuthenticatedUser((prev) => (prev ? { ...prev, role } : prev));
+    }
+
+    void updateDirectoryUserRbac({
+      email: updatedEmail,
+      role,
+      allowedDomains: rbacPolicy.allowedDomains,
+      dnsAccessLevel: rbacPolicy.dnsAccessLevel,
+      permissions: rbacPolicy.permissions,
+    });
+
+    const domainText = rbacPolicy.allowAllTenantDomains
+      ? 'all tenant domains'
+      : rbacPolicy.allowedDomains.length > 0
+        ? rbacPolicy.allowedDomains.join(', ')
+        : 'no domain/DNS access';
+    notify(
+      `Updated RBAC for ${updatedEmail}: ${role} · State: ${resolvedStatus ?? 'Active'} · Domain scope: ${domainText} (DNS: ${rbacPolicy.dnsAccessLevel}).`
+    );
+  };
+
+  const handleUpdateSaasLicense = (tenantId: string, license: SaasLicenseConfig) => {
+    if (activeUser.role !== 'Super Admin') {
+      notify('Only Super Admins can modify tenant SaaS licensing entitlements.');
+      return;
+    }
+    const monthlySpendUsd = calculateEstimatedMonthlySpend(license);
+    setTenants((prev) =>
+      prev.map((ten) => {
+        if (ten.id !== tenantId) return ten;
+        return {
+          ...ten,
+          plan: license.plan,
+          seatsAllocated: license.seatsLicensed,
+          storageQuotaTb: license.storagePoolTb,
+          monthlySpendUsd,
+          saasLicense: {
+            ...license,
+            updatedAt: new Date().toISOString(),
+            updatedBy: activeUser.email,
+          },
+          auditLogs: appendAudit(
+            ten,
+            'SAAS_LICENSE_UPDATED',
+            `plan:${license.plan} · status:${license.status} · seats:${license.seatsLicensed} · maxDomains:${license.maxDomains} · storage:${license.storagePoolTb}TB · key:${license.licenseKey}`
+          ),
+        };
+      })
+    );
+    notify(
+      `Saved SaaS license (${license.plan} · ${license.status} · ${license.seatsLicensed.toLocaleString()} seats · $${monthlySpendUsd.toLocaleString()}/mo).`
+    );
+  };
+
+  const handleUpdateDomainFeatures = (
+    tenantId: string,
+    domainId: string,
+    enabledFeatures: DomainFeatureKey[]
+  ) => {
+    if (activeUser.role !== 'Super Admin' && activeUser.role !== 'Tenant Admin') {
+      notify('Only Tenant Admins or Super Admins can configure domain-wise SaaS features.');
+      return;
+    }
+    if (activeUser.role !== 'Super Admin' && tenantId !== activeUser.tenantId) {
+      notify('Cannot modify domain features outside your assigned tenant.');
+      return;
+    }
+    let updatedDomainName = '';
+    setTenants((prev) =>
+      prev.map((ten) => {
+        if (ten.id !== tenantId) return ten;
+        const nextDomains = ten.domains.map((dom) => {
+          if (dom.id !== domainId) return dom;
+          updatedDomainName = dom.domain;
+          return { ...dom, enabledFeatures: [...enabledFeatures] };
+        });
+        if (!updatedDomainName) return ten;
+        return {
+          ...ten,
+          domains: nextDomains,
+          auditLogs: appendAudit(
+            ten,
+            'DOMAIN_FEATURES_UPDATED',
+            `domain:${updatedDomainName} · modules:${enabledFeatures.length} · [${enabledFeatures.join(',')}] · by:${activeUser.role}`
+          ),
+        };
+      })
+    );
+    if (updatedDomainName) {
+      notify(
+        `Saved ${enabledFeatures.length} enabled SaaS module(s) for domain ${updatedDomainName}.`
+      );
+    }
+  };
+
+  const handleDefineTenantAdmin = (
+    tenantId: string,
+    payload: {
+      userId: string;
+      assignedDomains: string[];
+      allowAllTenantDomains: boolean;
+      dnsAccessLevel: DnsAccessLevel;
+      setAsPrimaryContact: boolean;
+    }
+  ) => {
+    if (activeUser.role !== 'Super Admin' && activeUser.role !== 'Tenant Admin') {
+      notify('Only Super Admins or Tenant Admins can define Tenant Administrators.');
+      return;
+    }
+    if (activeUser.role !== 'Super Admin' && tenantId !== activeUser.tenantId) {
+      notify('Cannot define Tenant Admins outside your assigned tenant.');
+      return;
+    }
+
+    let adminEmail = '';
+    let adminRole: MailboxUserRole = 'Tenant Admin';
+    const permissions = getDefaultPermissionsForRole('Tenant Admin');
+
+    setTenants((prev) =>
+      prev.map((ten) => {
+        if (ten.id !== tenantId) return ten;
+        const targetUser = ten.users.find((u) => u.id === payload.userId);
+        if (!targetUser) return ten;
+        adminEmail = targetUser.email;
+        adminRole = targetUser.role === 'Super Admin' ? 'Super Admin' : 'Tenant Admin';
+        const effectiveLicense = getEffectiveSaasLicense(ten);
+        const normalizedDomains = payload.assignedDomains.map((d) => d.toLowerCase());
+        const nextRbac: UserRbacPolicy = {
+          allowedDomains: payload.allowAllTenantDomains
+            ? ten.domains.map((d) => d.domain.toLowerCase())
+            : normalizedDomains,
+          allowAllTenantDomains: payload.allowAllTenantDomains,
+          dnsAccessLevel: payload.dnsAccessLevel,
+          permissions,
+          strictDomainIsolation: !payload.allowAllTenantDomains,
+          updatedBy: activeUser.email,
+          updatedByRole: activeUser.role === 'Super Admin' ? 'Super Admin' : 'Tenant Admin',
+          updatedAt: new Date().toISOString(),
+        };
+
+        const nextUsers = ten.users.map((u) =>
+          u.id === payload.userId ? { ...u, role: adminRole, rbacPolicy: nextRbac } : u
+        );
+        const nextDomains = ten.domains.map((dom) => {
+          const domLower = dom.domain.toLowerCase();
+          if (payload.allowAllTenantDomains || normalizedDomains.includes(domLower)) {
+            return { ...dom, assignedTenantAdminEmail: adminEmail };
+          }
+          return dom;
+        });
+
+        return {
+          ...ten,
+          users: nextUsers,
+          domains: nextDomains,
+          saasLicense: payload.setAsPrimaryContact
+            ? {
+                ...effectiveLicense,
+                primaryTenantAdminEmail: adminEmail,
+                updatedAt: new Date().toISOString(),
+                updatedBy: activeUser.email,
+              }
+            : effectiveLicense,
+          auditLogs: appendAudit(
+            ten,
+            'TENANT_ADMIN_DEFINED',
+            `admin:${adminEmail} · role:${adminRole} · domains:[${
+              payload.allowAllTenantDomains ? 'ALL' : normalizedDomains.join(',')
+            }] · dns:${payload.dnsAccessLevel} · primary:${payload.setAsPrimaryContact}`
+          ),
+        };
+      })
+    );
+
+    if (!adminEmail) return;
+
+    void updateDirectoryUserRbac({
+      email: adminEmail,
+      role: adminRole,
+      allowedDomains: payload.assignedDomains,
+      dnsAccessLevel: payload.dnsAccessLevel,
+      permissions,
+    });
+
+    notify(
+      `Defined ${adminEmail} as Tenant Admin (${
+        payload.allowAllTenantDomains
+          ? 'all tenant domains'
+          : `${payload.assignedDomains.length} domain(s)`
+      }).`
+    );
+  };
+
+  const handleRevokeTenantAdmin = (tenantId: string, userId: string) => {
+    if (activeUser.role !== 'Super Admin' && activeUser.role !== 'Tenant Admin') {
+      notify('Only Super Admins or Tenant Admins can revoke Tenant Admin privileges.');
+      return;
+    }
+    let revokedEmail = '';
+    const memberPermissions = getDefaultPermissionsForRole('Member');
+    setTenants((prev) =>
+      prev.map((ten) => {
+        if (ten.id !== tenantId) return ten;
+        const target = ten.users.find((u) => u.id === userId);
+        if (!target || target.role !== 'Tenant Admin') return ten;
+        revokedEmail = target.email;
+        const effectiveLicense = getEffectiveSaasLicense(ten);
+        const ownDomain = target.email.split('@')[1]?.toLowerCase();
+        const nextRbac: UserRbacPolicy = {
+          allowedDomains: ownDomain ? [ownDomain] : [],
+          allowAllTenantDomains: false,
+          dnsAccessLevel: 'none',
+          permissions: memberPermissions,
+          strictDomainIsolation: true,
+          updatedBy: activeUser.email,
+          updatedByRole: activeUser.role === 'Super Admin' ? 'Super Admin' : 'Tenant Admin',
+          updatedAt: new Date().toISOString(),
+        };
+        const nextUsers = ten.users.map((u) =>
+          u.id === userId ? { ...u, role: 'Member' as const, rbacPolicy: nextRbac } : u
+        );
+        const nextDomains = ten.domains.map((dom) =>
+          dom.assignedTenantAdminEmail?.toLowerCase() === revokedEmail.toLowerCase()
+            ? { ...dom, assignedTenantAdminEmail: undefined }
+            : dom
+        );
+        return {
+          ...ten,
+          users: nextUsers,
+          domains: nextDomains,
+          saasLicense:
+            effectiveLicense.primaryTenantAdminEmail?.toLowerCase() === revokedEmail.toLowerCase()
+              ? { ...effectiveLicense, primaryTenantAdminEmail: undefined }
+              : effectiveLicense,
+          auditLogs: appendAudit(
+            ten,
+            'TENANT_ADMIN_REVOKED',
+            `mailbox:${revokedEmail} · demotedTo:Member · by:${activeUser.role}`
+          ),
+        };
+      })
+    );
+    if (!revokedEmail) return;
+    void updateDirectoryUserRbac({
+      email: revokedEmail,
+      role: 'Member',
+      allowedDomains: [],
+      dnsAccessLevel: 'none',
+      permissions: memberPermissions,
+    });
+    notify(`Revoked Tenant Admin role for ${revokedEmail}; downgraded to Member.`);
   };
 
   const handleResetUserDefaultPassword = (tenantId: string, userEmail?: string) => {
@@ -3832,15 +4211,29 @@ export default function App() {
           {section === 'admin' && (
             <AdminConsoleView
               tenants={tenants}
-              activeTenantId={activeTenantId}
+              activeTenantId={activeUser.role === 'Super Admin' ? activeTenantId : activeUser.tenantId}
               currentUserRole={activeUser.role}
+              currentUserEmail={activeUser.email}
+              currentUserTenantId={activeUser.tenantId}
               calendarEvents={calendarEvents}
-              onSelectTenant={setActiveTenantId}
+              onSelectTenant={(nextTenantId) => {
+                if (activeUser.role !== 'Super Admin') {
+                  notify('Only Super Admins can switch across tenant contexts.');
+                  return;
+                }
+                setActiveTenantId(nextTenantId);
+              }}
               onAddDomain={handleAddDomain}
               onVerifyDomainDns={handleVerifyDomainDns}
               onProvisionUser={handleProvisionUser}
+              onUpdateUser={handleUpdateUser}
               onUpdateUserStatus={handleUpdateUserStatus}
               onUpdateUserDlpPolicy={handleUpdateUserDlpPolicy}
+              onUpdateUserRbac={handleUpdateUserRbac}
+              onUpdateSaasLicense={handleUpdateSaasLicense}
+              onUpdateDomainFeatures={handleUpdateDomainFeatures}
+              onDefineTenantAdmin={handleDefineTenantAdmin}
+              onRevokeTenantAdmin={handleRevokeTenantAdmin}
               onResetUserDefaultPassword={handleResetUserDefaultPassword}
               onAddResource={handleAddResource}
               onUpdateResource={handleUpdateResource}

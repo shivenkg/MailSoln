@@ -87,6 +87,9 @@ import {
   describeAutoClassifyActions,
   describeSmartFolder,
   evaluateSmartFolder,
+  getSmartFolderColorTheme,
+  getThreadClassificationIndicators,
+  type ThreadClassificationIndicator,
 } from '../utils/smartFolders';
 import { getThreadLatestDate } from '../utils/autoArchiveEngine';
 import { SafeHtmlSignature, htmlToPlainText } from '../utils/safeHtmlSignature';
@@ -600,6 +603,14 @@ export function MailView({
     }
     return counts;
   }, [smartFolders, threads]);
+
+  const threadClassificationMap = useMemo(() => {
+    const map: Record<string, ThreadClassificationIndicator[]> = {};
+    for (const t of threads) {
+      map[t.id] = getThreadClassificationIndicators(t, smartFolders, rules);
+    }
+    return map;
+  }, [threads, smartFolders, rules]);
 
   const previewSmartFolderMatches = useMemo(() => {
     const validConditions = sfConditions.filter(
@@ -1567,10 +1578,11 @@ export function MailView({
               </div>
             </div>
             <div className="space-y-0.5">
-              {smartFolders.map((sf) => {
+              {smartFolders.map((sf, sfIdx) => {
                 const isActive = activeMailMode === 'threads' && activeSmartFolderId === sf.id;
                 const count = smartFolderCounts[sf.id] ?? 0;
                 const isAutoEnabled = Boolean(sf.autoClassify?.enabled);
+                const sfTheme = getSmartFolderColorTheme(sf, sfIdx);
                 return (
                   <button
                     key={sf.id}
@@ -1588,13 +1600,16 @@ export function MailView({
                     }`}
                   >
                     <span className="flex items-center gap-2 truncate min-w-0">
-                      <Filter className="w-3.5 h-3.5 shrink-0 text-blue-600 dark:text-blue-400" />
+                      <span
+                        aria-hidden="true"
+                        className={`w-2 h-2 rounded-full shrink-0 ${sfTheme.dotClass}`}
+                      />
                       <span className="truncate">{sf.name}</span>
                     </span>
                     <span className="flex items-center gap-1.5 shrink-0">
                       {isAutoEnabled && (
                         <span
-                          className="inline-flex items-center gap-0.5 px-1 py-0.5 rounded text-[9px] font-semibold uppercase tracking-wide bg-blue-100/80 text-blue-700 dark:bg-blue-950 dark:text-blue-300"
+                          className={`inline-flex items-center gap-0.5 px-1 py-0.5 rounded border text-[9px] font-semibold uppercase tracking-wide ${sfTheme.chipClass}`}
                           title={describeAutoClassifyActions(sf)}
                         >
                           Auto
@@ -3020,6 +3035,12 @@ export function MailView({
                   : mailSettings.density === 'cozy'
                     ? 'py-2'
                     : 'py-3';
+              const classificationIndicators = threadClassificationMap[thread.id] ?? [];
+              const primaryIndicator = classificationIndicators[0];
+              const latestDocClassification =
+                [...thread.messages]
+                  .reverse()
+                  .find((m) => Boolean(m.documentClassification))?.documentClassification;
 
               return (
                 <div
@@ -3030,7 +3051,11 @@ export function MailView({
                   }}
                   onMouseEnter={(e) => scheduleOpenQuickView(thread.id, e.currentTarget)}
                   onMouseLeave={scheduleCloseQuickView}
-                  className={`group flex items-start gap-2.5 px-3.5 ${rowPaddingClass} cursor-pointer transition-colors ${
+                  className={`group flex items-start gap-2.5 pl-3 pr-3.5 ${rowPaddingClass} cursor-pointer transition-colors border-l-[3px] ${
+                    primaryIndicator
+                      ? primaryIndicator.theme.leftBarClass
+                      : 'border-l-transparent'
+                  } ${
                     isSelected
                       ? 'bg-blue-50/70 dark:bg-blue-950/40'
                       : 'hover:bg-slate-50 dark:hover:bg-slate-900/60'
@@ -3151,6 +3176,58 @@ export function MailView({
                           ? renderHighlightedText(previewText, searchQuery, match?.matchedTerm)
                           : previewText}
                       </p>
+                    )}
+
+                    {(classificationIndicators.length > 0 || latestDocClassification) && (
+                      <div className="flex flex-wrap items-center gap-1.5 mt-1.5">
+                        {latestDocClassification && (
+                          <span
+                            title={`Mail Classification (DLP): ${latestDocClassification}`}
+                            className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded border text-[10px] font-semibold leading-none ${getClassificationBadgeClasses(
+                              latestDocClassification
+                            )}`}
+                          >
+                            <ShieldCheck className="w-2.5 h-2.5 shrink-0" />
+                            <span>{latestDocClassification}</span>
+                          </span>
+                        )}
+                        {classificationIndicators.slice(0, 3).map((ind) => (
+                          <button
+                            key={ind.id}
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              if (ind.smartFolderId) {
+                                setActiveMailMode('threads');
+                                onSelectLabel(null);
+                                onSelectSmartFolder(ind.smartFolderId);
+                              }
+                            }}
+                            title={ind.tooltip}
+                            className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded border text-[10px] font-medium leading-none transition-opacity hover:opacity-85 ${
+                              ind.smartFolderId ? 'cursor-pointer' : 'cursor-default'
+                            } ${ind.theme.chipClass}`}
+                          >
+                            <span
+                              aria-hidden="true"
+                              className={`w-1.5 h-1.5 rounded-full shrink-0 ${ind.theme.dotClass}`}
+                            />
+                            {ind.isAutoClassify && <Zap className="w-2.5 h-2.5 shrink-0" />}
+                            <span className="max-w-[140px] truncate">{ind.label}</span>
+                          </button>
+                        ))}
+                        {classificationIndicators.length > 3 && (
+                          <span
+                            title={classificationIndicators
+                              .slice(3)
+                              .map((i) => i.tooltip)
+                              .join('\n')}
+                            className="text-[10px] font-mono text-slate-500 dark:text-slate-400"
+                          >
+                            +{classificationIndicators.length - 3} more
+                          </span>
+                        )}
+                      </div>
                     )}
 
                     {(match ||

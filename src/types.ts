@@ -531,6 +531,39 @@ export interface DnsRecord {
   status: 'verified' | 'pending' | 'warning';
 }
 
+export type DomainFeatureKey =
+  | 'dlp_classification'
+  | 'smart_folders_auto_classify'
+  | 'compliance_journaling'
+  | 'sso_oidc_auth'
+  | 'mobile_mdm_activesync'
+  | 'mailbox_export_pdf'
+  | 'retention_auto_purge'
+  | 'custom_smtp_relay'
+  | 'resource_booking';
+
+export type SaasLicensePlan = 'Enterprise Sovereign' | 'Enterprise Business' | 'Growth';
+
+export type SaasLicenseStatus = 'Active' | 'Trial' | 'Grace Period' | 'Suspended';
+
+export type SaasBillingCycle = 'Annual' | 'Monthly';
+
+export interface SaasLicenseConfig {
+  licenseKey: string;
+  plan: SaasLicensePlan;
+  status: SaasLicenseStatus;
+  billingCycle: SaasBillingCycle;
+  seatsLicensed: number;
+  maxDomains: number;
+  storagePoolTb: number;
+  pricePerSeatUsd: number;
+  renewalDate: string;
+  enforceSeatCap: boolean;
+  primaryTenantAdminEmail?: string;
+  updatedAt?: string;
+  updatedBy?: string;
+}
+
 export interface CustomDomain {
   id: string;
   domain: string;
@@ -540,6 +573,8 @@ export interface CustomDomain {
   dkimRotationDays: number;
   addedAt: string;
   records: DnsRecord[];
+  enabledFeatures?: DomainFeatureKey[];
+  assignedTenantAdminEmail?: string;
 }
 
 export type MailboxProtocolOption = 'Webmail' | 'IMAP' | 'ActiveSync' | 'SMTP Auth' | 'POP3';
@@ -832,7 +867,7 @@ export interface Tenant {
   id: string;
   name: string;
   slug: string;
-  plan: 'Enterprise Sovereign' | 'Enterprise Business' | 'Growth';
+  plan: SaasLicensePlan;
   region: string;
   seatsAllocated: number;
   seatsUsed: number;
@@ -840,6 +875,7 @@ export interface Tenant {
   storageQuotaTb: number;
   deliverabilityRate: number;
   monthlySpendUsd: number;
+  saasLicense?: SaasLicenseConfig;
   domains: CustomDomain[];
   users: ManagedUser[];
   resources: ResourceMailbox[];

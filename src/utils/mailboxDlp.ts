@@ -19,7 +19,7 @@ export const DLP_ENFORCEMENT_MODES: DlpEnforcementMode[] = [
   'Block External',
 ];
 
-export const MAX_ATTACHMENT_PRESET_MB = [5, 10, 15, 25, 35, 50] as const;
+export const MAX_ATTACHMENT_PRESET_MB = [2, 5, 10, 15, 20, 25, 35, 50, 75, 100] as const;
 
 export const DEFAULT_MAILBOX_DLP_POLICY: MailboxDlpPolicy = {
   maxAttachmentSizeMb: 25,
