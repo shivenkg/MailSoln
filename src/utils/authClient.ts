@@ -205,6 +205,40 @@ export async function updateDirectoryUserRbac(payload: {
   }
 }
 
+export async function switchMailboxAsSuperAdmin(payload: {
+  email: string;
+  name?: string;
+  role?: 'Super Admin' | 'Tenant Admin' | 'Security Auditor' | 'Member';
+  department?: string;
+  title?: string;
+  tenantId?: string;
+  tenantName?: string;
+  avatar?: string;
+  quotaUsedGb?: number;
+  quotaLimitGb?: number;
+}): Promise<AuthSessionResult> {
+  const token = getAuthToken();
+  if (!token) {
+    throw new Error('Authentication required. Please sign in as Super Admin first.');
+  }
+  const response = await fetch('/api/auth/admin/switch-mailbox', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify(payload),
+  });
+  if (!response.ok) {
+    throw new Error(
+      await parseErrorMessage(response, 'Unable to switch mailbox session.')
+    );
+  }
+  const result = (await response.json()) as AuthSessionResult;
+  setAuthToken(result.token);
+  return result;
+}
+
 export async function logoutFromMailbox(): Promise<void> {
   const token = getAuthToken();
   setAuthToken(null);

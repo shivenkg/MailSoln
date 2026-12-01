@@ -6,10 +6,12 @@ import {
   Calendar as CalendarIcon,
   Check,
   CheckSquare,
+  ChevronDown,
   Clock,
   Compass,
   Download,
   FileCode2,
+  LogIn,
   LogOut,
   Mail,
   Maximize2,
@@ -20,6 +22,7 @@ import {
   Palette,
   PenSquare,
   RotateCcw,
+  Search,
   Shield,
   SlidersHorizontal,
   Smartphone,
@@ -117,6 +120,7 @@ import {
   logoutFromMailbox,
   provisionDirectoryUser,
   resetUserDefaultPassword,
+  switchMailboxAsSuperAdmin,
   updateDirectoryUserRbac,
   type AuthSessionResult,
 } from './utils/authClient';
@@ -131,6 +135,7 @@ import {
   registerMailboxServiceWorker,
 } from './utils/offlineMailboxSync';
 import { Avatar } from './components/Avatar';
+import { buildMailboxAvatar, inferGenderFromName } from './utils/userAvatar';
 import { MailboxAuthScreen } from './components/MailboxAuthScreen';
 import { OnboardingTour } from './components/OnboardingTour';
 import { MailView } from './components/MailView';
@@ -158,14 +163,44 @@ interface PendingUndoSend {
 
 const SECTION_META: Record<
   WorkspaceSection,
-  { label: string; breadcrumb: string; icon: typeof Mail }
+  { label: string; breadcrumb: string; description: string; icon: typeof Mail }
 > = {
-  mail: { label: 'Mail', breadcrumb: 'Webmail', icon: Mail },
-  calendar: { label: 'Calendar', breadcrumb: 'Calendar & Rooms', icon: CalendarIcon },
-  contacts: { label: 'Contacts', breadcrumb: 'Directory & GAL', icon: Users },
-  tasks: { label: 'Tasks', breadcrumb: 'Tasks', icon: CheckSquare },
-  admin: { label: 'Admin', breadcrumb: 'Enterprise Admin Console', icon: Shield },
-  blueprint: { label: 'Blueprint', breadcrumb: 'Architecture & PRD', icon: BookOpen },
+  mail: {
+    label: 'Mail',
+    breadcrumb: 'Webmail',
+    description: 'Inbox, Threads & AI Summary',
+    icon: Mail,
+  },
+  calendar: {
+    label: 'Calendar',
+    breadcrumb: 'Calendar & Rooms',
+    description: 'Schedules & Room Booking',
+    icon: CalendarIcon,
+  },
+  contacts: {
+    label: 'Contacts',
+    breadcrumb: 'Directory & GAL',
+    description: 'Global Address Directory',
+    icon: Users,
+  },
+  tasks: {
+    label: 'Tasks',
+    breadcrumb: 'Tasks',
+    description: 'Action Items & Sub-tasks',
+    icon: CheckSquare,
+  },
+  admin: {
+    label: 'Admin',
+    breadcrumb: 'Enterprise Admin Console',
+    description: 'SaaS Engine, RBAC & DLP',
+    icon: Shield,
+  },
+  blueprint: {
+    label: 'Blueprint',
+    breadcrumb: 'Architecture & PRD',
+    description: 'System Architecture Spec',
+    icon: BookOpen,
+  },
 };
 
 function formatNowTime(): string {
@@ -229,6 +264,11 @@ function loadSavedMailSettings(): UserMailSettings {
 
 export default function App() {
   const [authenticatedUser, setAuthenticatedUser] = useState<AuthenticatedMailboxUser | null>(null);
+  const [superAdminOriginUser, setSuperAdminOriginUser] =
+    useState<AuthenticatedMailboxUser | null>(null);
+  const [showQuickMailboxSwitcher, setShowQuickMailboxSwitcher] = useState(false);
+  const [mailboxSwitcherSearch, setMailboxSwitcherSearch] = useState('');
+  const [switchingMailboxEmail, setSwitchingMailboxEmail] = useState<string | null>(null);
   const [authStatus, setAuthStatus] = useState<AuthStatusResponse | null>(null);
   const [loadingAuthStatus, setLoadingAuthStatus] = useState(true);
   const [authStatusError, setAuthStatusError] = useState<string | null>(null);
@@ -243,6 +283,14 @@ export default function App() {
     sessionStartedAt: '',
   };
 
+  const isCurrentUserSuperAdmin = activeUser.role === 'Super Admin';
+  const canUseFloatingNavRail =
+    activeUser.role === 'Super Admin' || activeUser.role === 'Tenant Admin';
+  const isSuperAdminSession =
+    isCurrentUserSuperAdmin ||
+    Boolean(superAdminOriginUser) ||
+    Boolean(activeUser.impersonatedBy);
+
   const [section, setSection] = useState<WorkspaceSection>('mail');
   const [themeMode, setThemeMode] = useState<ThemeMode>(loadSavedThemeMode);
   const [mailSettings, setMailSettings] = useState<UserMailSettings>(loadSavedMailSettings);
@@ -252,6 +300,7 @@ export default function App() {
   const [workspaceMinimized, setWorkspaceMinimized] = useState(false);
 
   const openFloatingNavRail = () => {
+    if (!canUseFloatingNavRail) return;
     if (navRailCloseTimerRef.current !== null) {
       window.clearTimeout(navRailCloseTimerRef.current);
       navRailCloseTimerRef.current = null;
@@ -274,12 +323,37 @@ export default function App() {
       if (navRailCloseTimerRef.current !== null) {
         window.clearTimeout(navRailCloseTimerRef.current);
       }
+      if (profileMenuCloseTimerRef.current !== null) {
+        window.clearTimeout(profileMenuCloseTimerRef.current);
+      }
     };
   }, []);
 
-  const isFloatingNavVisible = isNavRailHovered || showOnboardingTour;
+  const isFloatingNavVisible =
+    canUseFloatingNavRail && (isNavRailHovered || showOnboardingTour);
   const { getMinimizedWorkspaceFrame } = useAdaptiveWindowSize();
   const [showProfileMenu, setShowProfileMenu] = useState(false);
+  const profileMenuCloseTimerRef = useRef<number | null>(null);
+
+  const openProfileMenu = () => {
+    if (profileMenuCloseTimerRef.current !== null) {
+      window.clearTimeout(profileMenuCloseTimerRef.current);
+      profileMenuCloseTimerRef.current = null;
+    }
+    setShowQuickMailboxSwitcher(false);
+    setShowProfileMenu(true);
+  };
+
+  const scheduleCloseProfileMenu = () => {
+    if (profileMenuCloseTimerRef.current !== null) {
+      window.clearTimeout(profileMenuCloseTimerRef.current);
+    }
+    profileMenuCloseTimerRef.current = window.setTimeout(() => {
+      setShowProfileMenu(false);
+      profileMenuCloseTimerRef.current = null;
+    }, 220);
+  };
+
   const [profileModalTab, setProfileModalTab] = useState<
     'profile' | 'mail' | 'signatures' | 'autoArchive' | 'devices' | 'export' | null
   >(null);
@@ -2530,8 +2604,11 @@ export default function App() {
     setTenants((prev) =>
       prev.map((ten) => {
         if (ten.id !== tenantId) return ten;
+        const resolvedGender = inferGenderFromName(user.name, user.gender);
         const created: ManagedUser = {
           ...user,
+          gender: resolvedGender,
+          avatar: buildMailboxAvatar(user.name, resolvedGender),
           id: `usr-${Date.now()}`,
           lastLogin: user.welcomeInviteSent
             ? 'Never (Invite Sent)'
@@ -2634,24 +2711,47 @@ export default function App() {
       return;
     }
 
+    const resolvedGender = inferGenderFromName(updatedUser.name, updatedUser.gender);
+    const syncedUser: ManagedUser = {
+      ...updatedUser,
+      gender: resolvedGender,
+      avatar: buildMailboxAvatar(updatedUser.name, resolvedGender),
+    };
+
     setTenants((prev) =>
       prev.map((ten) => {
         if (ten.id !== tenantId) return ten;
         return {
           ...ten,
-          users: ten.users.map((u) => (u.id === updatedUser.id ? updatedUser : u)),
+          users: ten.users.map((u) => (u.id === syncedUser.id ? syncedUser : u)),
           auditLogs: appendAudit(
             ten,
             'MAILBOX_FEATURES_UPDATED',
-            `mailbox:${updatedUser.email} · quota:${updatedUser.quotaLimitGb}GB · tier:${
-              updatedUser.storageTier ?? 'Standard SSD'
-            } · protocols:${(updatedUser.protocols ?? []).join('/')} · by:${activeUser.role}`
+            `mailbox:${syncedUser.email} · gender:${resolvedGender} · quota:${syncedUser.quotaLimitGb}GB · tier:${
+              syncedUser.storageTier ?? 'Standard SSD'
+            } · protocols:${(syncedUser.protocols ?? []).join('/')} · by:${activeUser.role}`
           ),
         };
       })
     );
 
-    notify(`Saved mailbox feature updates for ${updatedUser.email}.`);
+    if (
+      authenticatedUser &&
+      authenticatedUser.email.toLowerCase() === syncedUser.email.toLowerCase()
+    ) {
+      setAuthenticatedUser((prev) =>
+        prev
+          ? {
+              ...prev,
+              name: syncedUser.name,
+              gender: syncedUser.gender,
+              avatar: syncedUser.avatar,
+            }
+          : prev
+      );
+    }
+
+    notify(`Saved mailbox feature & avatar updates for ${syncedUser.email} (${resolvedGender}).`);
   };
 
   const handleUpdateUserRbac = (
@@ -3555,7 +3655,30 @@ export default function App() {
   };
 
   const handleAuthenticated = (session: AuthSessionResult) => {
-    setAuthenticatedUser(session.user);
+    const matchedDirectoryUser = tenants
+      .flatMap((t) => t.users)
+      .find((u) => u.email.toLowerCase() === session.user.email.toLowerCase());
+    const resolvedGender = inferGenderFromName(
+      session.user.name,
+      matchedDirectoryUser?.gender ?? session.user.gender
+    );
+    const enrichedUser: AuthenticatedMailboxUser = {
+      ...session.user,
+      gender: resolvedGender,
+      avatar: buildMailboxAvatar(session.user.name, resolvedGender),
+    };
+    setAuthenticatedUser(enrichedUser);
+    if (enrichedUser.role === 'Super Admin') {
+      setSuperAdminOriginUser(enrichedUser);
+    } else {
+      if (!enrichedUser.impersonatedBy) {
+        setSuperAdminOriginUser(null);
+      }
+      if (enrichedUser.role !== 'Tenant Admin') {
+        setIsNavRailHovered(false);
+        setSection('mail');
+      }
+    }
     setSignedOutNotice(null);
     setAuthStatus((prev) => (prev ? { ...prev, requiresInitialSetup: false } : prev));
     const matchedTenant = tenants.find((t) => t.id === session.user.tenantId);
@@ -3596,6 +3719,139 @@ export default function App() {
     notify(`Signed in to AlphaNova Mail as ${session.user.name} (${session.user.email}).`);
   };
 
+  const handleSuperAdminSwitchMailbox = async (
+    targetUser: ManagedUser,
+    targetTenant?: Tenant
+  ) => {
+    if (!isSuperAdminSession) {
+      notify('Only Super Admin users are authorized for one-click mailbox switchover.');
+      return;
+    }
+
+    const resolvedTenant =
+      targetTenant ??
+      tenants.find((t) =>
+        t.users.some((u) => u.email.toLowerCase() === targetUser.email.toLowerCase())
+      ) ??
+      tenants.find((t) => t.id === activeTenantId) ??
+      tenants[0];
+
+    if (activeUser.role === 'Super Admin' && !superAdminOriginUser) {
+      setSuperAdminOriginUser(activeUser);
+    }
+
+    const targetGender = inferGenderFromName(targetUser.name, targetUser.gender);
+    const targetAvatar = buildMailboxAvatar(targetUser.name, targetGender);
+
+    setSwitchingMailboxEmail(targetUser.email);
+    try {
+      const switchedSession = await switchMailboxAsSuperAdmin({
+        email: targetUser.email,
+        name: targetUser.name,
+        role: targetUser.role,
+        department: targetUser.department,
+        tenantId: resolvedTenant?.id ?? activeUser.tenantId,
+        tenantName: resolvedTenant?.name ?? activeUser.tenantName,
+        avatar: targetAvatar,
+      });
+      setAuthenticatedUser({
+        ...switchedSession.user,
+        gender: targetGender,
+        avatar: targetAvatar,
+      });
+      if (resolvedTenant) {
+        setActiveTenantId(resolvedTenant.id);
+      }
+    } catch {
+      // Fallback seamless session switchover if user was locally created
+      const originEmail =
+        superAdminOriginUser?.email ?? activeUser.impersonatedBy ?? activeUser.email;
+      const fallbackUser: AuthenticatedMailboxUser = {
+        name: targetUser.name,
+        email: targetUser.email,
+        gender: targetGender,
+        role: targetUser.role,
+        title: `${targetUser.role} · ${targetUser.department}`,
+        department: targetUser.department,
+        tenantId: resolvedTenant?.id ?? activeUser.tenantId,
+        tenantName: resolvedTenant?.name ?? activeUser.tenantName,
+        avatar: targetAvatar,
+        quotaUsedGb: targetUser.quotaUsedGb,
+        quotaLimitGb: targetUser.quotaLimitGb,
+        authMethod: 'Super Admin Switchover',
+        sessionStartedAt: new Date().toISOString(),
+        impersonatedBy:
+          targetUser.email.toLowerCase() === originEmail.toLowerCase()
+            ? undefined
+            : originEmail,
+      };
+      setAuthenticatedUser(fallbackUser);
+      if (resolvedTenant) {
+        setActiveTenantId(resolvedTenant.id);
+      }
+    } finally {
+      setSwitchingMailboxEmail(null);
+      setShowQuickMailboxSwitcher(false);
+      setShowProfileMenu(false);
+      if (targetUser.role !== 'Super Admin' && targetUser.role !== 'Tenant Admin') {
+        setIsNavRailHovered(false);
+        setSection('mail');
+      }
+    }
+
+    const auditTenantId = resolvedTenant?.id ?? activeTenantId;
+    const actorEmail =
+      superAdminOriginUser?.email ?? activeUser.impersonatedBy ?? activeUser.email;
+    setTenants((prev) =>
+      prev.map((t) =>
+        t.id === auditTenantId
+          ? {
+              ...t,
+              auditLogs: [
+                {
+                  id: `aud-switchover-${Date.now()}`,
+                  timestamp: formatUtcTimestamp(),
+                  actor: actorEmail,
+                  action: 'SUPERADMIN_MAILBOX_SWITCHOVER',
+                  target: `1-Click Switchover to ${targetUser.name} (${targetUser.email}) · Role: ${targetUser.role}`,
+                  ipAddress: '198.51.100.40',
+                  outcome: 'Success' as const,
+                },
+                ...t.auditLogs,
+              ],
+            }
+          : t
+      )
+    );
+
+    notify(
+      `Super Admin 1-Click Switchover active: Now logged in to ${targetUser.name} (${targetUser.email}) mailbox.`
+    );
+  };
+
+  const handleReturnToSuperAdminMailbox = async () => {
+    const originEmail =
+      superAdminOriginUser?.email ?? activeUser.impersonatedBy ?? CURRENT_USER.email;
+    for (const tenantItem of tenants) {
+      const found = tenantItem.users.find(
+        (u) => u.email.toLowerCase() === originEmail.toLowerCase()
+      );
+      if (found) {
+        await handleSuperAdminSwitchMailbox(found, tenantItem);
+        return;
+      }
+    }
+    if (superAdminOriginUser) {
+      setAuthenticatedUser({
+        ...superAdminOriginUser,
+        impersonatedBy: undefined,
+      });
+      setActiveTenantId(superAdminOriginUser.tenantId);
+      setShowQuickMailboxSwitcher(false);
+      notify(`Returned to Super Admin mailbox (${superAdminOriginUser.email}).`);
+    }
+  };
+
   const handleFinishOnboardingTour = (skipped: boolean) => {
     if (authenticatedUser?.email) {
       markOnboardingCompleted(authenticatedUser.email);
@@ -3624,11 +3880,13 @@ export default function App() {
       setThreads((prev) => prev.filter((t) => t.folder !== 'trash'));
     }
     setShowProfileMenu(false);
+    setShowQuickMailboxSwitcher(false);
     setProfileModalTab(null);
     setComposeDraft(null);
     setPendingUndo(null);
     setShowOnboardingTour(false);
     setAuthenticatedUser(null);
+    setSuperAdminOriginUser(null);
 
     if (departingUser) {
       const targetTenantId =
@@ -3737,27 +3995,45 @@ export default function App() {
           <button
             type="button"
             onClick={() => setIsSideMenuOpen((prev) => !prev)}
-            onMouseEnter={openFloatingNavRail}
-            onMouseLeave={scheduleCloseFloatingNavRail}
-            onFocus={openFloatingNavRail}
+            onMouseEnter={canUseFloatingNavRail ? openFloatingNavRail : undefined}
+            onMouseLeave={canUseFloatingNavRail ? scheduleCloseFloatingNavRail : undefined}
+            onFocus={canUseFloatingNavRail ? openFloatingNavRail : undefined}
             aria-expanded={isSideMenuOpen}
             aria-label={isSideMenuOpen ? 'Hide mailbox folders sidebar' : 'Show mailbox folders sidebar'}
-            title="Hover for navigation bar · Click to toggle folder sidebar"
-            className="inline-flex items-center justify-center p-1.5 rounded-md border border-slate-200 dark:border-slate-800 text-slate-600 hover:text-slate-950 hover:bg-slate-100 dark:text-slate-300 dark:hover:text-white dark:hover:bg-slate-900 transition-colors shrink-0 cursor-pointer"
+            title={
+              canUseFloatingNavRail
+                ? 'Hover for navigation bar · Click to toggle folder sidebar'
+                : 'Click to toggle folder sidebar'
+            }
+            className="group/menubtn inline-flex items-center justify-center gap-1.5 p-1.5 rounded-md border border-slate-200 dark:border-slate-800 text-slate-600 hover:text-slate-950 hover:bg-slate-100 dark:text-slate-300 dark:hover:text-white dark:hover:bg-slate-900 transition-all shrink-0 cursor-pointer"
           >
-            <Menu className="w-4 h-4" />
+            <Menu className="w-4 h-4 shrink-0" />
+            <span className="hidden group-hover/menubtn:inline text-[11px] font-medium whitespace-nowrap pr-0.5">
+              {canUseFloatingNavRail
+                ? 'Navigation & Folders'
+                : isSideMenuOpen
+                  ? 'Hide Folders'
+                  : 'Show Folders'}
+            </span>
           </button>
           <button
             type="button"
             onClick={() => setSection('mail')}
-            className="font-display text-base font-bold tracking-tight text-slate-950 dark:text-white whitespace-nowrap shrink-0 cursor-pointer"
+            title="AlphaNova Enterprise Webmail — Return to Mail Inbox"
+            className="group/brand inline-flex items-center gap-1.5 font-display text-base font-bold tracking-tight text-slate-950 dark:text-white whitespace-nowrap shrink-0 cursor-pointer"
           >
-            AlphaNova
+            <span>AlphaNova</span>
+            <span className="hidden group-hover/brand:inline text-[10px] font-sans font-medium px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300">
+              Enterprise Mail
+            </span>
           </button>
           <span className="text-slate-300 dark:text-slate-700 select-none" aria-hidden="true">
             /
           </span>
-          <span className="text-xs font-medium text-slate-500 dark:text-slate-400 truncate hidden sm:inline">
+          <span
+            className="text-xs font-medium text-slate-500 dark:text-slate-400 truncate hidden sm:inline"
+            title={`Active Tenant: ${activeTenantName}`}
+          >
             {activeTenantName}
           </span>
           <span
@@ -3766,7 +4042,10 @@ export default function App() {
           >
             /
           </span>
-          <span className="text-xs font-semibold text-slate-800 dark:text-slate-200 truncate">
+          <span
+            className="text-xs font-semibold text-slate-800 dark:text-slate-200 truncate"
+            title={`Current View: ${isArchiveNavActive ? 'Webmail / Archive' : SECTION_META[section].breadcrumb} — ${SECTION_META[section].description}`}
+          >
             {isArchiveNavActive ? 'Webmail / Archive' : SECTION_META[section].breadcrumb}
           </span>
         </div>
@@ -3799,7 +4078,7 @@ export default function App() {
             <button
               type="button"
               onClick={() => setWorkspaceMinimized((prev) => !prev)}
-              className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              className={`group/winbtn inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border text-xs font-medium transition-all whitespace-nowrap shrink-0 cursor-pointer ${
                 workspaceMinimized
                   ? 'border-blue-300 bg-blue-50/80 text-blue-800 hover:bg-blue-100/80 dark:border-blue-800 dark:bg-blue-950/60 dark:text-blue-200'
                   : 'border-slate-200 dark:border-slate-800 text-slate-600 hover:text-slate-950 hover:bg-slate-100 dark:text-slate-300 dark:hover:text-white dark:hover:bg-slate-900'
@@ -3816,15 +4095,15 @@ export default function App() {
               ) : (
                 <Minimize2 className="w-3.5 h-3.5" />
               )}
-              <span className="hidden lg:inline">
-                {workspaceMinimized ? 'Restore' : 'Minimize'}
+              <span className="hidden group-hover/winbtn:inline">
+                {workspaceMinimized ? 'Restore Window' : 'Minimize Window'}
               </span>
             </button>
 
             <button
               type="button"
               onClick={handleCycleThemeMode}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border border-slate-200 dark:border-slate-800 text-xs font-medium text-slate-600 hover:text-slate-950 hover:bg-slate-100 dark:text-slate-300 dark:hover:text-white dark:hover:bg-slate-900 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              className="group/themebtn inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border border-slate-200 dark:border-slate-800 text-xs font-medium text-slate-600 hover:text-slate-950 hover:bg-slate-100 dark:text-slate-300 dark:hover:text-white dark:hover:bg-slate-900 transition-all whitespace-nowrap shrink-0 cursor-pointer"
               title={`Theme: ${themeMode.charAt(0).toUpperCase() + themeMode.slice(1)} (click to cycle Light / Dark / System)`}
               aria-label={`Switch theme mode, currently ${themeMode}`}
             >
@@ -3835,7 +4114,9 @@ export default function App() {
               ) : (
                 <Monitor className="w-3.5 h-3.5" />
               )}
-              <span className="hidden sm:inline capitalize">{themeMode}</span>
+              <span className="hidden group-hover/themebtn:inline capitalize">
+                {themeMode}
+              </span>
             </button>
           </div>
 
@@ -3843,42 +4124,359 @@ export default function App() {
             type="button"
             data-tour="compose-btn"
             onClick={() => handleOpenCompose()}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-md bg-blue-700 hover:bg-blue-800 text-white text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            title="Compose a new encrypted email message"
+            className="group/composebtn inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md bg-blue-700 hover:bg-blue-800 text-white text-xs font-semibold transition-all whitespace-nowrap shrink-0 cursor-pointer"
           >
             <PenSquare className="w-3.5 h-3.5" />
-            Compose
+            <span className="hidden group-hover/composebtn:inline">Compose</span>
           </button>
 
-          <div className="relative" data-tour="account-menu">
+          {/* Super Admin 1-Click Mailbox Switchover Dropdown (Super Admin Only) */}
+          {isSuperAdminSession && (
+            <div className="relative">
+              <div className="flex items-center gap-1">
+                {activeUser.impersonatedBy ||
+                (superAdminOriginUser &&
+                  superAdminOriginUser.email.toLowerCase() !== activeUser.email.toLowerCase()) ? (
+                  <button
+                    type="button"
+                    onClick={() => void handleReturnToSuperAdminMailbox()}
+                    className="group/retbtn inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-950/60 text-[11px] font-semibold text-amber-800 dark:text-amber-300 hover:bg-amber-100 dark:hover:bg-amber-900/70 transition-all cursor-pointer"
+                    title="Return in 1 click to your primary Super Admin mailbox"
+                  >
+                    <Undo2 className="w-3.5 h-3.5" />
+                    <span className="hidden group-hover/retbtn:inline">
+                      Return to Super Admin
+                    </span>
+                  </button>
+                ) : null}
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowQuickMailboxSwitcher((prev) => !prev);
+                    setShowProfileMenu(false);
+                  }}
+                  className={`group/swbtn inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border text-xs font-semibold transition-all whitespace-nowrap cursor-pointer ${
+                    showQuickMailboxSwitcher
+                      ? 'border-amber-400 bg-amber-50 text-amber-900 dark:border-amber-700 dark:bg-amber-950/70 dark:text-amber-200'
+                      : 'border-amber-200/90 dark:border-amber-800/80 bg-amber-50/60 dark:bg-amber-950/30 text-amber-800 dark:text-amber-300 hover:bg-amber-100/80 dark:hover:bg-amber-950/60'
+                  }`}
+                  title="Super Admin 1-Click Mailbox Switchover — Log in to any user mailbox across tenants"
+                >
+                  <LogIn className="w-3.5 h-3.5" />
+                  <span className="hidden group-hover/swbtn:inline">Switch Mailbox</span>
+                  <ChevronDown className="hidden group-hover/swbtn:inline w-3 h-3 opacity-75" />
+                </button>
+              </div>
+
+              {showQuickMailboxSwitcher && (
+                <div className="absolute right-0 mt-2 w-96 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-2xl z-50 overflow-hidden">
+                  <div className="px-3.5 py-2.5 border-b border-slate-200 dark:border-slate-800 bg-amber-50/70 dark:bg-amber-950/30 flex items-center justify-between gap-2">
+                    <div>
+                      <div className="text-xs font-semibold text-slate-900 dark:text-white flex items-center gap-1.5">
+                        <Shield className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
+                        Super Admin 1-Click Mailbox Switchover
+                      </div>
+                      <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                        Instant passwordless login to any directory user mailbox
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setShowQuickMailboxSwitcher(false)}
+                      className="p-1 rounded text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
+                      aria-label="Close mailbox switcher"
+                      title="Close mailbox switcher"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+
+                  <div className="p-2.5 border-b border-slate-100 dark:border-slate-800">
+                    <div className="relative">
+                      <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                      <input
+                        type="search"
+                        value={mailboxSwitcherSearch}
+                        onChange={(e) => setMailboxSwitcherSearch(e.target.value)}
+                        placeholder="Search user name, email, role, or tenant..."
+                        className="w-full pl-8 pr-2.5 py-1.5 rounded-md border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-xs text-slate-900 dark:text-white focus:outline-none focus:border-amber-500"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="max-h-80 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800/80">
+                    {tenants.map((tenantItem) => {
+                      const q = mailboxSwitcherSearch.trim().toLowerCase();
+                      const filteredUsers = tenantItem.users.filter((u) => {
+                        if (!q) return true;
+                        return (
+                          u.name.toLowerCase().includes(q) ||
+                          u.email.toLowerCase().includes(q) ||
+                          u.role.toLowerCase().includes(q) ||
+                          u.department.toLowerCase().includes(q) ||
+                          tenantItem.name.toLowerCase().includes(q)
+                        );
+                      });
+                      if (filteredUsers.length === 0) return null;
+
+                      return (
+                        <div key={tenantItem.id} className="py-1.5">
+                          <div className="px-3.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500 flex items-center justify-between">
+                            <span>{tenantItem.name}</span>
+                            <span className="font-mono">
+                              {tenantItem.domains[0]?.domain ?? tenantItem.region}
+                            </span>
+                          </div>
+                          {filteredUsers.map((u) => {
+                            const isCurrentMailbox =
+                              u.email.toLowerCase() === activeUser.email.toLowerCase();
+                            const isBusy = switchingMailboxEmail === u.email;
+                            return (
+                              <div
+                                key={u.id}
+                                className={`px-3.5 py-2 flex items-center justify-between gap-2.5 transition-colors ${
+                                  isCurrentMailbox
+                                    ? 'bg-blue-50/70 dark:bg-blue-950/30'
+                                    : 'hover:bg-slate-50 dark:hover:bg-slate-800/60'
+                                }`}
+                              >
+                                <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                                  <Avatar
+                                    name={u.name}
+                                    src={u.avatar}
+                                    gender={u.gender}
+                                    titleText={u.title ?? `${u.role} · ${u.department}`}
+                                    size="xs"
+                                  />
+                                  <div className="min-w-0 flex-1">
+                                    <div className="flex items-center gap-1.5">
+                                      <span className="text-xs font-semibold text-slate-900 dark:text-white truncate">
+                                        {u.name}
+                                      </span>
+                                      <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300">
+                                        {u.role}
+                                      </span>
+                                    </div>
+                                    <div className="text-[11px] font-mono text-slate-500 dark:text-slate-400 truncate">
+                                      {u.email}
+                                    </div>
+                                  </div>
+                                </div>
+
+                                {isCurrentMailbox ? (
+                                  <span className="inline-flex items-center gap-1 px-2 py-1 rounded text-[11px] font-semibold text-emerald-700 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-950/40 shrink-0">
+                                    <Check className="w-3 h-3" />
+                                    Active
+                                  </span>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    disabled={Boolean(switchingMailboxEmail)}
+                                    onClick={() =>
+                                      void handleSuperAdminSwitchMailbox(u, tenantItem)
+                                    }
+                                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-amber-600 hover:bg-amber-700 disabled:opacity-50 text-white text-[11px] font-semibold transition-colors shrink-0 cursor-pointer"
+                                    title={`1-Click Login to ${u.email}`}
+                                  >
+                                    <LogIn className="w-3 h-3" />
+                                    {isBusy ? 'Switching...' : '1-Click Login'}
+                                  </button>
+                                )}
+                              </div>
+                            );
+                          })}
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Avatar Account Button — Icon only by default; hovering reveals name & title text and opens all options */}
+          <div
+            className="relative"
+            data-tour="account-menu"
+            onMouseEnter={openProfileMenu}
+            onMouseLeave={scheduleCloseProfileMenu}
+          >
             <button
               type="button"
               onClick={() => setShowProfileMenu((prev) => !prev)}
-              className="flex items-center gap-2 p-1 pr-2 rounded-md hover:bg-slate-100 dark:hover:bg-slate-900 transition-colors cursor-pointer"
-              aria-label="Account settings and theme"
+              onFocus={openProfileMenu}
+              title={`${activeUser.name} · ${activeUser.title || activeUser.role} (${activeUser.email}) — Hover or click for all options`}
+              className="group/avatarbtn flex items-center gap-2 p-1 hover:pr-2.5 rounded-lg border border-transparent hover:border-slate-200 dark:hover:border-slate-800 hover:bg-slate-100/90 dark:hover:bg-slate-900 transition-all cursor-pointer"
+              aria-label="Account settings, workspace modules, and theme options"
+              aria-expanded={showProfileMenu}
             >
-              <Avatar name={activeUser.name} src={activeUser.avatar} size="sm" />
-              <span className="hidden md:inline text-xs font-medium text-slate-700 dark:text-slate-200 whitespace-nowrap">
-                {activeUser.name}
-              </span>
+              <Avatar
+                name={activeUser.name}
+                src={activeUser.avatar}
+                gender={activeUser.gender}
+                titleText={activeUser.title || `${activeUser.role} · ${activeUser.department}`}
+                size="sm"
+              />
+              <div className="hidden group-hover/avatarbtn:flex flex-col items-start text-left leading-tight">
+                <span className="text-xs font-semibold text-slate-800 dark:text-slate-100 whitespace-nowrap">
+                  {activeUser.name}
+                </span>
+                <span className="text-[10px] font-medium text-blue-700 dark:text-blue-400 whitespace-nowrap">
+                  {activeUser.title || `${activeUser.role} · ${activeUser.department}`}
+                </span>
+              </div>
+              <ChevronDown
+                className={`hidden group-hover/avatarbtn:block w-3.5 h-3.5 text-slate-400 transition-transform duration-200 ${
+                  showProfileMenu ? 'rotate-180 text-blue-600 dark:text-blue-400' : ''
+                }`}
+              />
             </button>
 
             {showProfileMenu && (
-              <div className="absolute right-0 mt-2 w-64 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-lg py-2 z-40">
-                <div className="px-4 py-2.5 border-b border-slate-100 dark:border-slate-800">
-                  <div className="text-sm font-semibold text-slate-950 dark:text-white">
-                    {activeUser.name}
-                  </div>
-                  <div className="text-xs font-mono text-slate-500 dark:text-slate-400 truncate mt-0.5">
-                    {activeUser.email}
-                  </div>
-                  <div className="text-[11px] text-emerald-700 dark:text-emerald-400 mt-1">
-                    Signed In · {activeUser.role}
+              <div
+                onMouseEnter={openProfileMenu}
+                onMouseLeave={scheduleCloseProfileMenu}
+                className="absolute right-0 mt-1.5 w-76 max-h-[calc(100vh-4.5rem)] overflow-y-auto rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-2xl py-2 z-50"
+              >
+                {/* User Identity & Title Header */}
+                <div className="px-4 py-2.5 border-b border-slate-100 dark:border-slate-800 flex items-start gap-3">
+                  <Avatar
+                    name={activeUser.name}
+                    src={activeUser.avatar}
+                    gender={activeUser.gender}
+                    titleText={activeUser.title || `${activeUser.role} · ${activeUser.department}`}
+                    size="md"
+                  />
+                  <div className="min-w-0 flex-1">
+                    <div className="text-sm font-semibold text-slate-950 dark:text-white truncate">
+                      {activeUser.name}
+                    </div>
+                    <div className="text-[11px] font-medium text-blue-700 dark:text-blue-400 truncate mt-0.5">
+                      {activeUser.title || `${activeUser.role} · ${activeUser.department}`}
+                    </div>
+                    <div className="text-xs font-mono text-slate-500 dark:text-slate-400 truncate mt-0.5">
+                      {activeUser.email}
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1.5 mt-1.5">
+                      <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-semibold bg-emerald-50 text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300 border border-emerald-200/80 dark:border-emerald-800/70">
+                        Signed In · {activeUser.role}
+                      </span>
+                      <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-medium bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300">
+                        {inferGenderFromName(activeUser.name, activeUser.gender)}
+                      </span>
+                    </div>
                   </div>
                 </div>
 
+                {/* All Workspace Modules / Navigation Options */}
+                <div className="px-3 py-2 border-b border-slate-100 dark:border-slate-800">
+                  <div className="px-1 pb-1.5 text-[10px] font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500">
+                    Workspace Options
+                  </div>
+                  <div className="grid grid-cols-2 gap-1">
+                    {(Object.keys(SECTION_META) as WorkspaceSection[])
+                      .filter((key) => {
+                        if ((key === 'admin' || key === 'blueprint') && !canUseFloatingNavRail) {
+                          return false;
+                        }
+                        return true;
+                      })
+                      .map((key) => {
+                        const meta = SECTION_META[key];
+                        const Icon = meta.icon;
+                        const active =
+                          key === 'mail'
+                            ? section === 'mail' && !isArchiveNavActive
+                            : section === key;
+                        return (
+                          <button
+                            key={key}
+                            type="button"
+                            title={`${meta.label} — ${meta.description}`}
+                            onClick={() => {
+                              handleOpenSectionFromRail(key);
+                              setShowProfileMenu(false);
+                            }}
+                            className={`flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
+                              active
+                                ? 'bg-blue-50 text-blue-700 dark:bg-blue-950/70 dark:text-blue-300 font-semibold'
+                                : 'text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
+                            }`}
+                          >
+                            <Icon className="w-3.5 h-3.5 shrink-0" />
+                            <span className="truncate">{meta.label}</span>
+                          </button>
+                        );
+                      })}
+                    <button
+                      type="button"
+                      title="Archive — Archived Threads Vault"
+                      onClick={() => {
+                        handleOpenArchiveFromRail();
+                        setShowProfileMenu(false);
+                      }}
+                      className={`flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
+                        isArchiveNavActive
+                          ? 'bg-blue-50 text-blue-700 dark:bg-blue-950/70 dark:text-blue-300 font-semibold'
+                          : 'text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
+                      }`}
+                    >
+                      <Archive className="w-3.5 h-3.5 shrink-0" />
+                      <span className="truncate">Archive</span>
+                    </button>
+                  </div>
+                </div>
+
+                {/* Super Admin 1-Click Mailbox Switchover Option inside Avatar Menu */}
+                {isSuperAdminSession && (
+                  <div className="px-3 py-2 border-b border-slate-100 dark:border-slate-800 bg-amber-50/40 dark:bg-amber-950/20">
+                    <div className="px-1 pb-1 text-[10px] font-semibold uppercase tracking-wider text-amber-700 dark:text-amber-400">
+                      Super Admin Privileges
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowProfileMenu(false);
+                        setShowQuickMailboxSwitcher(true);
+                      }}
+                      title="Open Super Admin 1-Click Mailbox Switchover list"
+                      className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-xs font-semibold text-amber-900 dark:text-amber-200 bg-amber-100/80 dark:bg-amber-950/60 hover:bg-amber-200/70 dark:hover:bg-amber-900/70 transition-colors cursor-pointer"
+                    >
+                      <span className="flex items-center gap-2">
+                        <LogIn className="w-3.5 h-3.5 text-amber-700 dark:text-amber-400" />
+                        1-Click Switch Mailbox
+                      </span>
+                      <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-white/80 dark:bg-slate-900/80">
+                        All Users
+                      </span>
+                    </button>
+                    {(activeUser.impersonatedBy ||
+                      (superAdminOriginUser &&
+                        superAdminOriginUser.email.toLowerCase() !==
+                          activeUser.email.toLowerCase())) && (
+                      <button
+                        type="button"
+                        onClick={() => void handleReturnToSuperAdminMailbox()}
+                        title="Return to primary Super Admin mailbox"
+                        className="mt-1 w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-xs font-semibold text-amber-800 dark:text-amber-300 hover:bg-amber-100/60 dark:hover:bg-amber-950/50 transition-colors cursor-pointer"
+                      >
+                        <Undo2 className="w-3.5 h-3.5" />
+                        Return to Super Admin Mailbox
+                      </button>
+                    )}
+                  </div>
+                )}
+
+                {/* Mailbox & Account Settings Options */}
                 <div className="py-1">
+                  <div className="px-4 py-1 text-[10px] font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500">
+                    Mailbox &amp; Account Options
+                  </div>
                   <button
                     type="button"
+                    title="Profile Settings — Manage display profile, password & security"
                     onClick={() => {
                       setShowProfileMenu(false);
                       setProfileModalTab('profile');
@@ -3890,6 +4488,7 @@ export default function App() {
                   </button>
                   <button
                     type="button"
+                    title="Mail & Display Settings — Reading pane, density, colour theme & notifications"
                     onClick={() => {
                       setShowProfileMenu(false);
                       setProfileModalTab('mail');
@@ -3906,6 +4505,7 @@ export default function App() {
                   </button>
                   <button
                     type="button"
+                    title="HTML Email Signatures — Create and manage rich HTML signatures"
                     onClick={() => {
                       setShowProfileMenu(false);
                       setProfileModalTab('signatures');
@@ -3922,6 +4522,7 @@ export default function App() {
                   </button>
                   <button
                     type="button"
+                    title="Auto-Archive Rules — Configure automatic thread archiving policies"
                     onClick={() => {
                       setShowProfileMenu(false);
                       setProfileModalTab('autoArchive');
@@ -3938,6 +4539,7 @@ export default function App() {
                   </button>
                   <button
                     type="button"
+                    title="Mobile Devices — ActiveSync, IMAP & CalDAV mobile device management"
                     onClick={() => {
                       setShowProfileMenu(false);
                       setProfileModalTab('devices');
@@ -3954,6 +4556,7 @@ export default function App() {
                   </button>
                   <button
                     type="button"
+                    title="Export Mailbox — Download EML / MBOX / JSON compliance archive"
                     onClick={() => {
                       setShowProfileMenu(false);
                       setProfileModalTab('export');
@@ -3972,7 +4575,7 @@ export default function App() {
                   </button>
                   <div className="px-4 py-2 border-t border-slate-100 dark:border-slate-800 mt-1">
                     <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1.5">
-                      Theme
+                      Theme Mode
                     </div>
                     <div className="grid grid-cols-3 gap-1 p-0.5 rounded bg-slate-100 dark:bg-slate-800">
                       {(
@@ -3988,6 +4591,7 @@ export default function App() {
                           <button
                             key={opt.id}
                             type="button"
+                            title={`Switch to ${opt.label} theme mode`}
                             onClick={() => setThemeMode(opt.id)}
                             className={`inline-flex items-center justify-center gap-1 py-1 rounded text-[11px] font-medium transition-colors cursor-pointer ${
                               active
@@ -4004,6 +4608,7 @@ export default function App() {
                   </div>
                   <button
                     type="button"
+                    title="Replay the interactive workspace onboarding tour"
                     onClick={handleReplayOnboardingTour}
                     className="w-full flex items-center gap-2 px-4 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
                   >
@@ -4012,6 +4617,7 @@ export default function App() {
                   </button>
                   <button
                     type="button"
+                    title="Reset workspace threads, settings and demo state to defaults"
                     onClick={handleResetDemo}
                     className="w-full flex items-center gap-2 px-4 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
                   >
@@ -4021,6 +4627,7 @@ export default function App() {
                   <div className="my-1 border-t border-slate-100 dark:border-slate-800" />
                   <button
                     type="button"
+                    title={`Sign out of ${activeUser.email}`}
                     onClick={() => void handleLogout()}
                     className="w-full flex items-center gap-2 px-4 py-2 text-xs font-semibold text-rose-700 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 cursor-pointer"
                   >
@@ -4034,40 +4641,45 @@ export default function App() {
         </div>
       </header>
 
-      {/* Main Workspace Frame: Hover-Reveal Floating App Rail + Active Module */}
+      {/* Main Workspace Frame: Hover-Reveal Floating App Rail (Super Admin & Tenant Admin Only) + Active Module */}
       <div className="relative flex-1 flex min-h-0 overflow-hidden">
-        {/* Left-Edge Hover Sensor for Floating Navigation Bar */}
-        <div
-          onMouseEnter={openFloatingNavRail}
-          onMouseLeave={scheduleCloseFloatingNavRail}
-          aria-hidden="true"
-          className="hidden sm:flex items-center absolute inset-y-0 left-0 w-3.5 z-40 group cursor-pointer"
-        >
-          <span
-            className={`w-1 h-12 rounded-r-full bg-slate-300/80 dark:bg-slate-700/80 group-hover:bg-blue-600 dark:group-hover:bg-blue-400 transition-all duration-200 ${
-              isFloatingNavVisible ? 'opacity-0' : 'opacity-80 group-hover:opacity-100'
-            }`}
-          />
-        </div>
+        {canUseFloatingNavRail && (
+          <>
+            {/* Left-Edge Hover Sensor for Floating Navigation Bar (Super Admin & Tenant Admin Only) */}
+            <div
+              onMouseEnter={openFloatingNavRail}
+              onMouseLeave={scheduleCloseFloatingNavRail}
+              title="Hover to open Floating Workspace Sidemenu"
+              aria-hidden="true"
+              className="hidden sm:flex items-center absolute inset-y-0 left-0 w-4 z-40 group cursor-pointer"
+            >
+              <span
+                className={`w-1.5 h-16 rounded-r-full bg-gradient-to-b from-blue-500 via-indigo-500 to-blue-600 shadow-md transition-all duration-300 ease-out group-hover:h-24 group-hover:w-2 ${
+                  isFloatingNavVisible
+                    ? 'opacity-0 -translate-x-2'
+                    : 'opacity-75 group-hover:opacity-100'
+                }`}
+              />
+            </div>
 
-        {/* Desktop Hover-Reveal Floating Left Navigation Rail */}
-        <nav
-          data-tour="nav-rail"
-          aria-label="Workspace modules"
-          onMouseEnter={openFloatingNavRail}
-          onMouseLeave={scheduleCloseFloatingNavRail}
-          onFocus={openFloatingNavRail}
-          onBlur={(e) => {
-            if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
-              scheduleCloseFloatingNavRail();
-            }
-          }}
-          className={`hidden sm:flex w-[72px] flex-col items-center py-2.5 gap-1.5 absolute top-3 bottom-3 left-2.5 z-40 rounded-xl border border-slate-200/90 dark:border-slate-700/90 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md shadow-xl overflow-y-auto transition-all duration-200 ease-out ${
-            isFloatingNavVisible
-              ? 'translate-x-0 opacity-100 pointer-events-auto'
-              : '-translate-x-[calc(100%+16px)] opacity-0 pointer-events-none'
-          }`}
-        >
+            {/* Desktop Hover-Reveal Floating Left Navigation Rail — Icons only by default; hovering over an item reveals its text */}
+            <nav
+              data-tour="nav-rail"
+              aria-label="Workspace modules"
+              onMouseEnter={openFloatingNavRail}
+              onMouseLeave={scheduleCloseFloatingNavRail}
+              onFocus={openFloatingNavRail}
+              onBlur={(e) => {
+                if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+                  scheduleCloseFloatingNavRail();
+                }
+              }}
+              className={`group/rail hidden sm:flex w-14 has-[button:hover]:w-60 flex-col items-stretch py-3 px-2 gap-1.5 absolute top-3 bottom-3 left-2.5 z-40 rounded-2xl border border-slate-200/90 dark:border-slate-700/90 bg-white/95 dark:bg-slate-900/95 backdrop-blur-xl shadow-2xl overflow-y-auto overflow-x-hidden transition-all duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+                isFloatingNavVisible
+                  ? 'translate-x-0 scale-100 opacity-100 pointer-events-auto'
+                  : '-translate-x-[calc(100%+20px)] scale-95 opacity-0 pointer-events-none'
+              }`}
+            >
           {(Object.keys(SECTION_META) as WorkspaceSection[]).map((key) => {
             const meta = SECTION_META[key];
             const Icon = meta.icon;
@@ -4080,22 +4692,43 @@ export default function App() {
                 : key === 'tasks'
                   ? openTaskCount
                   : 0;
+            const descriptionText =
+              key === 'admin' && !isCurrentUserSuperAdmin
+                ? 'Domains, RBAC, DLP & Themes'
+                : meta.description;
 
             return (
               <div key={key} className="contents">
                 <button
                   type="button"
+                  title={`${meta.label} — ${descriptionText}`}
                   onClick={() => handleOpenSectionFromRail(key)}
-                  className={`relative w-13 py-2 flex flex-col items-center justify-center gap-1 rounded-md transition-colors cursor-pointer shrink-0 ${
+                  className={`group/item relative w-full py-2.5 px-2.5 flex items-center gap-3 rounded-xl transition-all duration-200 ease-out cursor-pointer shrink-0 hover:translate-x-0.5 hover:scale-[1.02] active:scale-[0.99] ${
                     active
-                      ? 'bg-blue-50 text-blue-700 dark:bg-blue-950/70 dark:text-blue-300'
-                      : 'text-slate-600 hover:text-slate-950 hover:bg-slate-200/60 dark:text-slate-400 dark:hover:text-slate-100 dark:hover:bg-slate-800'
+                      ? 'bg-blue-50/90 text-blue-700 dark:bg-blue-950/80 dark:text-blue-300 shadow-xs'
+                      : 'text-slate-600 hover:text-slate-950 hover:bg-slate-100/90 dark:text-slate-400 dark:hover:text-slate-100 dark:hover:bg-slate-800/80'
                   }`}
                 >
-                  <Icon className="w-4 h-4" />
-                  <span className="text-[10px] font-medium whitespace-nowrap">{meta.label}</span>
+                  <span
+                    className={`absolute left-0 top-2 bottom-2 w-1 rounded-r-full transition-all duration-300 ${
+                      active
+                        ? 'bg-blue-600 dark:bg-blue-400 opacity-100 scale-y-100'
+                        : 'bg-slate-400 opacity-0 scale-y-50 group-hover/item:opacity-50 group-hover/item:scale-y-75'
+                    }`}
+                  />
+                  <div className="w-5 h-5 flex items-center justify-center shrink-0 transition-transform duration-200 group-hover/item:scale-110">
+                    <Icon className="w-4 h-4" />
+                  </div>
+                  <div className="hidden group-hover/item:flex flex-col items-start min-w-0 flex-1 overflow-hidden text-left transition-opacity duration-200">
+                    <span className="text-xs font-semibold leading-tight truncate">
+                      {meta.label}
+                    </span>
+                    <span className="text-[10px] text-slate-400 dark:text-slate-500 truncate">
+                      {descriptionText}
+                    </span>
+                  </div>
                   {badge > 0 && (
-                    <span className="absolute top-1 right-1.5 text-[10px] font-mono font-semibold tabular-nums text-blue-700 dark:text-blue-300">
+                    <span className="absolute top-1 right-1 group-hover/item:static group-hover/item:ml-auto px-1.5 py-0.5 rounded-md bg-blue-100/80 dark:bg-blue-900/60 text-[10px] font-mono font-semibold tabular-nums text-blue-700 dark:text-blue-300">
                       {badge}
                     </span>
                   )}
@@ -4103,17 +4736,34 @@ export default function App() {
                 {key === 'mail' && (
                   <button
                     type="button"
+                    title="Archive — Archived Threads Vault"
                     onClick={handleOpenArchiveFromRail}
-                    className={`relative w-13 py-2 flex flex-col items-center justify-center gap-1 rounded-md transition-colors cursor-pointer shrink-0 ${
+                    className={`group/item relative w-full py-2.5 px-2.5 flex items-center gap-3 rounded-xl transition-all duration-200 ease-out cursor-pointer shrink-0 hover:translate-x-0.5 hover:scale-[1.02] active:scale-[0.99] ${
                       isArchiveNavActive
-                        ? 'bg-blue-50 text-blue-700 dark:bg-blue-950/70 dark:text-blue-300'
-                        : 'text-slate-600 hover:text-slate-950 hover:bg-slate-200/60 dark:text-slate-400 dark:hover:text-slate-100 dark:hover:bg-slate-800'
+                        ? 'bg-blue-50/90 text-blue-700 dark:bg-blue-950/80 dark:text-blue-300 shadow-xs'
+                        : 'text-slate-600 hover:text-slate-950 hover:bg-slate-100/90 dark:text-slate-400 dark:hover:text-slate-100 dark:hover:bg-slate-800/80'
                     }`}
                   >
-                    <Archive className="w-4 h-4" />
-                    <span className="text-[10px] font-medium whitespace-nowrap">Archive</span>
+                    <span
+                      className={`absolute left-0 top-2 bottom-2 w-1 rounded-r-full transition-all duration-300 ${
+                        isArchiveNavActive
+                          ? 'bg-blue-600 dark:bg-blue-400 opacity-100 scale-y-100'
+                          : 'bg-slate-400 opacity-0 scale-y-50 group-hover/item:opacity-50 group-hover/item:scale-y-75'
+                      }`}
+                    />
+                    <div className="w-5 h-5 flex items-center justify-center shrink-0 transition-transform duration-200 group-hover/item:scale-110">
+                      <Archive className="w-4 h-4" />
+                    </div>
+                    <div className="hidden group-hover/item:flex flex-col items-start min-w-0 flex-1 overflow-hidden text-left transition-opacity duration-200">
+                      <span className="text-xs font-semibold leading-tight truncate">
+                        Archive
+                      </span>
+                      <span className="text-[10px] text-slate-400 dark:text-slate-500 truncate">
+                        Archived Threads Vault
+                      </span>
+                    </div>
                     {archivedCount > 0 && (
-                      <span className="absolute top-1 right-1.5 text-[10px] font-mono font-semibold tabular-nums text-slate-500 dark:text-slate-400">
+                      <span className="absolute top-1 right-1 group-hover/item:static group-hover/item:ml-auto px-1.5 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 text-[10px] font-mono font-semibold tabular-nums text-slate-600 dark:text-slate-300">
                         {archivedCount}
                       </span>
                     )}
@@ -4128,12 +4778,19 @@ export default function App() {
             onClick={() => void handleLogout()}
             title={`Sign out of ${activeUser.email}`}
             aria-label="Sign out of mailbox"
-            className="mt-auto w-13 py-2 flex flex-col items-center justify-center gap-1 rounded-md text-slate-500 hover:text-rose-700 hover:bg-rose-50 dark:text-slate-400 dark:hover:text-rose-400 dark:hover:bg-rose-950/40 transition-colors cursor-pointer shrink-0"
+            className="group/item mt-auto w-full py-2.5 px-2.5 flex items-center gap-3 rounded-xl text-slate-500 hover:text-rose-700 hover:bg-rose-50 dark:text-slate-400 dark:hover:text-rose-400 dark:hover:bg-rose-950/40 transition-all duration-200 ease-out hover:translate-x-0.5 cursor-pointer shrink-0"
           >
-            <LogOut className="w-4 h-4" />
-            <span className="text-[10px] font-medium whitespace-nowrap">Sign Out</span>
+            <div className="w-5 h-5 flex items-center justify-center shrink-0 transition-transform duration-200 group-hover/item:scale-110">
+              <LogOut className="w-4 h-4" />
+            </div>
+            <div className="hidden group-hover/item:flex flex-col items-start min-w-0 flex-1 overflow-hidden text-left">
+              <span className="text-xs font-semibold leading-tight truncate">Sign Out</span>
+              <span className="text-[10px] opacity-75 truncate">{activeUser.email}</span>
+            </div>
           </button>
         </nav>
+          </>
+        )}
 
         {/* Active Module Viewport */}
         <div data-tour="mail-workspace" className="flex-1 flex flex-col min-w-0 min-h-0 overflow-hidden">
@@ -4457,17 +5114,21 @@ export default function App() {
           {section === 'admin' && (
             <AdminConsoleView
               tenants={tenants}
-              activeTenantId={activeUser.role === 'Super Admin' ? activeTenantId : activeUser.tenantId}
+              activeTenantId={isSuperAdminSession ? activeTenantId : activeUser.tenantId}
               currentUserRole={activeUser.role}
               currentUserEmail={activeUser.email}
               currentUserTenantId={activeUser.tenantId}
+              isSuperAdminSession={isSuperAdminSession}
               calendarEvents={calendarEvents}
               onSelectTenant={(nextTenantId) => {
-                if (activeUser.role !== 'Super Admin') {
+                if (!isSuperAdminSession) {
                   notify('Only Super Admins can switch across tenant contexts.');
                   return;
                 }
                 setActiveTenantId(nextTenantId);
+              }}
+              onSuperAdminSwitchMailbox={(targetUser, targetTenant) => {
+                void handleSuperAdminSwitchMailbox(targetUser, targetTenant);
               }}
               onAddDomain={handleAddDomain}
               onVerifyDomainDns={handleVerifyDomainDns}
@@ -4531,28 +5192,30 @@ export default function App() {
             <div key={key} className="contents">
               <button
                 type="button"
+                title={meta.label}
                 onClick={() => handleOpenSectionFromRail(key)}
-                className={`flex flex-col items-center justify-center gap-0.5 px-1.5 py-1 rounded ${
+                className={`group/mobitem flex flex-col items-center justify-center gap-0.5 px-2 py-1.5 rounded ${
                   active
                     ? 'text-blue-700 dark:text-blue-400 font-semibold'
                     : 'text-slate-500 dark:text-slate-400'
                 }`}
               >
                 <Icon className="w-4 h-4" />
-                <span className="text-[10px]">{meta.label}</span>
+                <span className="hidden group-hover/mobitem:inline text-[10px]">{meta.label}</span>
               </button>
               {key === 'mail' && (
                 <button
                   type="button"
+                  title="Archive"
                   onClick={handleOpenArchiveFromRail}
-                  className={`flex flex-col items-center justify-center gap-0.5 px-1.5 py-1 rounded ${
+                  className={`group/mobitem flex flex-col items-center justify-center gap-0.5 px-2 py-1.5 rounded ${
                     isArchiveNavActive
                       ? 'text-blue-700 dark:text-blue-400 font-semibold'
                       : 'text-slate-500 dark:text-slate-400'
                   }`}
                 >
                   <Archive className="w-4 h-4" />
-                  <span className="text-[10px]">Archive</span>
+                  <span className="hidden group-hover/mobitem:inline text-[10px]">Archive</span>
                 </button>
               )}
             </div>
@@ -4688,6 +5351,7 @@ export default function App() {
         <OnboardingTour
           userName={activeUser.name}
           userEmail={activeUser.email}
+          showNavRailStep={canUseFloatingNavRail}
           onComplete={() => handleFinishOnboardingTour(false)}
           onSkip={() => handleFinishOnboardingTour(true)}
         />

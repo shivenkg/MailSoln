@@ -97,11 +97,11 @@ export function SyncStatusIndicator({
         aria-expanded={open}
         aria-label={`Mailbox sync status: ${statusConfig.label}`}
         title={`Sync status: ${statusConfig.label} · ${cacheStats.threadCount} threads cached offline`}
-        className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${statusConfig.buttonClass}`}
+        className={`group/syncbtn inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border text-xs font-medium transition-all whitespace-nowrap shrink-0 cursor-pointer ${statusConfig.buttonClass}`}
       >
         <span aria-hidden="true" className={`w-1.5 h-1.5 rounded-full shrink-0 ${statusConfig.dotClass}`} />
         {statusConfig.icon}
-        <span>{statusConfig.label}</span>
+        <span className="hidden group-hover/syncbtn:inline">{statusConfig.label}</span>
       </button>
 
       {open && (

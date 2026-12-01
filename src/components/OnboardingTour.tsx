@@ -85,6 +85,7 @@ interface HighlightRect {
 interface OnboardingTourProps {
   userName: string;
   userEmail: string;
+  showNavRailStep?: boolean;
   onComplete: () => void;
   onSkip: () => void;
 }
@@ -92,9 +93,13 @@ interface OnboardingTourProps {
 export function OnboardingTour({
   userName,
   userEmail,
+  showNavRailStep = true,
   onComplete,
   onSkip,
 }: OnboardingTourProps) {
+  const activeSteps = showNavRailStep
+    ? TOUR_STEPS
+    : TOUR_STEPS.filter((step) => step.id !== 'nav-rail');
   const [stepIndex, setStepIndex] = useState(0);
   const [targetRect, setTargetRect] = useState<HighlightRect | null>(null);
   const [viewport, setViewport] = useState(() => ({
@@ -102,9 +107,10 @@ export function OnboardingTour({
     height: typeof window !== 'undefined' ? window.innerHeight : 800,
   }));
 
-  const currentStep = TOUR_STEPS[stepIndex];
-  const isFirst = stepIndex === 0;
-  const isLast = stepIndex === TOUR_STEPS.length - 1;
+  const safeIndex = Math.min(stepIndex, activeSteps.length - 1);
+  const currentStep = activeSteps[safeIndex];
+  const isFirst = safeIndex === 0;
+  const isLast = safeIndex === activeSteps.length - 1;
   const StepIcon = currentStep.icon;
 
   const measureTarget = useCallback(() => {
@@ -162,7 +168,7 @@ export function OnboardingTour({
         if (isLast) {
           onComplete();
         } else {
-          setStepIndex((i) => Math.min(TOUR_STEPS.length - 1, i + 1));
+          setStepIndex((i) => Math.min(activeSteps.length - 1, i + 1));
         }
       } else if (e.key === 'ArrowLeft') {
         e.preventDefault();
@@ -172,7 +178,7 @@ export function OnboardingTour({
 
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isLast, onComplete, onSkip]);
+  }, [activeSteps.length, isLast, onComplete, onSkip]);
 
   // Compute safe popover card coordinates inside viewport bounds
   const cardWidth = Math.min(368, viewport.width - 32);
@@ -279,7 +285,7 @@ export function OnboardingTour({
                 Welcome, {firstName}
               </div>
               <div className="text-[10px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
-                Step {stepIndex + 1} of {TOUR_STEPS.length} · {userEmail}
+                Step {safeIndex + 1} of {activeSteps.length} · {userEmail}
               </div>
             </div>
           </div>
@@ -316,16 +322,16 @@ export function OnboardingTour({
 
           {/* Step Dots */}
           <div className="flex items-center gap-1.5 pt-0.5" aria-label="Tour progress">
-            {TOUR_STEPS.map((s, idx) => (
+            {activeSteps.map((s, idx) => (
               <button
                 key={s.id}
                 type="button"
                 onClick={() => setStepIndex(idx)}
                 aria-label={`Go to step ${idx + 1}: ${s.title}`}
                 className={`h-1.5 rounded-full transition-all cursor-pointer ${
-                  idx === stepIndex
+                  idx === safeIndex
                     ? 'w-6 bg-blue-700 dark:bg-blue-400'
-                    : idx < stepIndex
+                    : idx < safeIndex
                       ? 'w-2.5 bg-blue-300 dark:bg-blue-700'
                       : 'w-2 bg-slate-200 dark:bg-slate-700 hover:bg-slate-300 dark:hover:bg-slate-600'
                 }`}
@@ -362,7 +368,7 @@ export function OnboardingTour({
                 if (isLast) {
                   onComplete();
                 } else {
-                  setStepIndex((i) => Math.min(TOUR_STEPS.length - 1, i + 1));
+                  setStepIndex((i) => Math.min(activeSteps.length - 1, i + 1));
                 }
               }}
               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-blue-700 hover:bg-blue-800 text-white text-xs font-semibold transition-colors cursor-pointer"

@@ -12,6 +12,7 @@ import {
   Globe,
   KeyRound,
   Lock,
+  LogIn,
   MailCheck,
   MinusCircle,
   Paperclip,
@@ -59,9 +60,15 @@ import {
   Tenant,
   TenantThemeConfig,
   ThemeMode,
+  UserGender,
   UserRbacPolicy,
 } from '../types';
 import { Avatar } from './Avatar';
+import {
+  USER_GENDER_OPTIONS,
+  buildMailboxAvatar,
+  inferGenderFromName,
+} from '../utils/userAvatar';
 import { AuthProvidersSection, NewAuthProviderInput } from './AuthProvidersSection';
 import { MailboxAnalyticsSection } from './MailboxAnalyticsSection';
 import { SaasEngineSection } from './SaasEngineSection';
@@ -176,6 +183,8 @@ interface AdminConsoleViewProps {
   onChangeThemeMode: (mode: ThemeMode) => void;
   onApplyColorTheme: (target: 'light' | 'dark' | 'both', themeId: AccentColorId) => void;
   onSaveTenantThemeConfig: (tenantId: string, config: TenantThemeConfig) => void;
+  isSuperAdminSession?: boolean;
+  onSuperAdminSwitchMailbox?: (user: ManagedUser, tenant: Tenant) => void;
   onNotify: (message: string) => void;
 }
 
@@ -242,6 +251,8 @@ export function AdminConsoleView({
   onChangeThemeMode,
   onApplyColorTheme,
   onSaveTenantThemeConfig,
+  isSuperAdminSession = false,
+  onSuperAdminSwitchMailbox,
   onNotify,
 }: AdminConsoleViewProps) {
   const [activeTab, setActiveTab] = useState<AdminTab>('overview');
@@ -263,6 +274,8 @@ export function AdminConsoleView({
   const [newUserTitle, setNewUserTitle] = useState('');
   const [newUserLocalPart, setNewUserLocalPart] = useState('');
   const [newUserDomain, setNewUserDomain] = useState('');
+  const [newUserGender, setNewUserGender] = useState<UserGender>('Female');
+  const [newUserGenderTouched, setNewUserGenderTouched] = useState(false);
   const [newUserAliases, setNewUserAliases] = useState('');
   const [newUserRole, setNewUserRole] = useState<ManagedUser['role']>('Member');
   const [newUserDept, setNewUserDept] = useState('Engineering');
@@ -302,6 +315,7 @@ export function AdminConsoleView({
   // Edit Existing Mailbox (Full Features + DLP) Modal State
   const [editingMailboxUser, setEditingMailboxUser] = useState<ManagedUser | null>(null);
   const [editMbName, setEditMbName] = useState('');
+  const [editMbGender, setEditMbGender] = useState<UserGender>('Female');
   const [editMbTitle, setEditMbTitle] = useState('');
   const [editMbAliases, setEditMbAliases] = useState('');
   const [editMbDept, setEditMbDept] = useState('');
@@ -373,6 +387,8 @@ export function AdminConsoleView({
   const [inlineLocation, setInlineLocation] = useState<string>('');
 
   const isSuperAdmin = currentUserRole === 'Super Admin';
+  const isTenantAdmin = currentUserRole === 'Tenant Admin';
+  const isAdminRole = isSuperAdmin || isTenantAdmin;
   const effectiveTenantId =
     !isSuperAdmin && currentUserTenantId ? currentUserTenantId : activeTenantId;
 
@@ -408,24 +424,27 @@ export function AdminConsoleView({
 
   const restrictedDomainsCount = Math.max(0, tenant.domains.length - accessibleDomains.length);
   const canViewDomainsDns =
-    isSuperAdmin || (actorRbac.dnsAccessLevel !== 'none' && accessibleDomains.length > 0);
+    isAdminRole || (actorRbac.dnsAccessLevel !== 'none' && accessibleDomains.length > 0);
   const canVerifyDomains =
-    isSuperAdmin ||
+    isAdminRole ||
     actorRbac.dnsAccessLevel === 'verify' ||
     actorRbac.dnsAccessLevel === 'manage';
   const canAddDomain =
-    isSuperAdmin ||
-    (currentUserRole === 'Tenant Admin' &&
-      actorRbac.dnsAccessLevel === 'manage' &&
+    isAdminRole ||
+    (actorRbac.dnsAccessLevel === 'manage' &&
       actorRbac.permissions.includes('manage_domains_dns'));
   const canProvisionMailbox =
-    isSuperAdmin ||
-    (currentUserRole === 'Tenant Admin' &&
-      accessibleDomains.length > 0 &&
+    isAdminRole ||
+    (accessibleDomains.length > 0 &&
       actorRbac.permissions.includes('provision_mailboxes'));
   const canManageRbac =
-    isSuperAdmin ||
-    (currentUserRole === 'Tenant Admin' && actorRbac.permissions.includes('manage_rbac'));
+    isAdminRole || actorRbac.permissions.includes('manage_rbac');
+
+  useEffect(() => {
+    if (!isSuperAdmin && activeTab === 'saas') {
+      setActiveTab('overview');
+    }
+  }, [isSuperAdmin, activeTab]);
 
   // Email Journaling Form State (synced to active tenant)
   const [jEnabled, setJEnabled] = useState(tenant.journaling.enabled);
@@ -763,6 +782,7 @@ export function AdminConsoleView({
     const effective = getEffectiveMailboxDlpPolicy(user);
     setEditingMailboxUser(user);
     setEditMbName(user.name);
+    setEditMbGender(inferGenderFromName(user.name, user.gender));
     setEditMbTitle(user.title ?? '');
     setEditMbAliases(user.aliases.join(', '));
     setEditMbDept(user.department);
@@ -839,9 +859,12 @@ export function AdminConsoleView({
       updatedAt: new Date().toISOString(),
     };
 
+    const nextName = editMbName.trim() || editingMailboxUser.name;
     onUpdateUser(tenant.id, {
       ...editingMailboxUser,
-      name: editMbName.trim() || editingMailboxUser.name,
+      name: nextName,
+      gender: editMbGender,
+      avatar: buildMailboxAvatar(nextName, editMbGender),
       title: editMbTitle.trim() || undefined,
       aliases: parsedAliases,
       department: editMbDept.trim() || editingMailboxUser.department,
@@ -997,8 +1020,15 @@ export function AdminConsoleView({
       updatedAt: new Date().toISOString(),
     };
 
+    const trimmedName = newUserName.trim();
+    const resolvedGender = newUserGenderTouched
+      ? newUserGender
+      : inferGenderFromName(trimmedName, newUserGender);
+
     onProvisionUser(tenant.id, {
-      name: newUserName.trim(),
+      name: trimmedName,
+      gender: resolvedGender,
+      avatar: buildMailboxAvatar(trimmedName, resolvedGender),
       title: newUserTitle.trim() || undefined,
       email: `${local}@${selectedDomain}`,
       aliases: parsedAliases,
@@ -1019,6 +1049,8 @@ export function AdminConsoleView({
       forcePasswordReset: newUserForceReset,
     });
     setNewUserName('');
+    setNewUserGender('Female');
+    setNewUserGenderTouched(false);
     setNewUserTitle('');
     setNewUserLocalPart('');
     setNewUserDomain('');
@@ -1111,7 +1143,7 @@ export function AdminConsoleView({
           {(
             [
               { id: 'overview', label: 'Overview' },
-              { id: 'saas', label: 'SaaS Engine' },
+              ...(isSuperAdmin ? [{ id: 'saas' as AdminTab, label: 'SaaS Engine' }] : []),
               { id: 'themes', label: 'Color Themes' },
               { id: 'analytics', label: 'Mailbox Analytics' },
               { id: 'domains', label: `Domains & DNS (${accessibleDomains.length})` },
@@ -1146,8 +1178,8 @@ export function AdminConsoleView({
       {/* Main Scrollable Admin Content */}
       <div className="flex-1 overflow-y-auto">
         <div className="max-w-7xl mx-auto px-6 py-6 space-y-8">
-          {/* TAB: SAAS ENGINE (LICENSING, DOMAIN FEATURES & TENANT ADMIN) */}
-          {activeTab === 'saas' && (
+          {/* TAB: SAAS ENGINE (SUPER ADMIN ONLY — HIDDEN FOR TENANT ADMIN) */}
+          {isSuperAdmin && activeTab === 'saas' && (
             <SaasEngineSection
               tenant={tenant}
               accessibleDomains={accessibleDomains}
@@ -1159,6 +1191,8 @@ export function AdminConsoleView({
               onRevokeTenantAdmin={onRevokeTenantAdmin}
               onOpenUserRbacConsole={openEditRbacModal}
               onOpenUserMailboxConsole={openEditMailboxModal}
+              isSuperAdminSession={isSuperAdminSession}
+              onSuperAdminSwitchMailbox={onSuperAdminSwitchMailbox}
               onNotify={onNotify}
             />
           )}
@@ -1600,14 +1634,193 @@ export function AdminConsoleView({
                         >
                           <td className="py-3 pl-5 pr-3">
                             <div className="flex items-center gap-3">
-                              <Avatar name={user.name} src={user.avatar} size="sm" />
+                              {/* Hovering over the user Avatar shows the user's title text and all mailbox options */}
+                              <div className="group/useravatar relative shrink-0">
+                                <div className="rounded-full p-0.5 ring-2 ring-transparent group-hover/useravatar:ring-blue-500/70 transition-all cursor-pointer">
+                                  <Avatar
+                                    name={user.name}
+                                    src={user.avatar}
+                                    gender={user.gender}
+                                    titleText={user.title || `${user.role} · ${user.department}`}
+                                    size="sm"
+                                  />
+                                </div>
+
+                                {/* Hover Popover Menu showing Title Text & All Options for this Mailbox */}
+                                <div className="invisible opacity-0 translate-y-1 group-hover/useravatar:visible group-hover/useravatar:opacity-100 group-hover/useravatar:translate-y-0 transition-all duration-150 absolute left-0 top-full pt-1.5 z-50 w-72 pointer-events-none group-hover/useravatar:pointer-events-auto">
+                                  <div className="rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-2xl p-2.5 text-left">
+                                    <div className="flex items-start gap-2.5 pb-2 border-b border-slate-100 dark:border-slate-800">
+                                      <Avatar
+                                        name={user.name}
+                                        src={user.avatar}
+                                        gender={user.gender}
+                                        titleText={user.title || `${user.role} · ${user.department}`}
+                                        size="md"
+                                      />
+                                      <div className="min-w-0 flex-1">
+                                        <div className="text-xs font-semibold text-slate-950 dark:text-white truncate">
+                                          {user.name}
+                                        </div>
+                                        <div className="text-[11px] font-medium text-blue-700 dark:text-blue-400 truncate">
+                                          {user.title || `${user.role} · ${user.department}`}
+                                        </div>
+                                        <div className="text-[10px] font-mono text-slate-500 dark:text-slate-400 truncate mt-0.5">
+                                          {user.email}
+                                        </div>
+                                      </div>
+                                    </div>
+
+                                    {canEditThisMailbox && (
+                                      <div className="py-2 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between gap-2">
+                                        <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500">
+                                          Gender &amp; Avatar
+                                        </span>
+                                        <select
+                                          aria-label={`Change gender for ${user.name}`}
+                                          value={inferGenderFromName(user.name, user.gender)}
+                                          onChange={(e) => {
+                                            const nextGender = e.target.value as UserGender;
+                                            onUpdateUser(tenant.id, {
+                                              ...user,
+                                              gender: nextGender,
+                                              avatar: buildMailboxAvatar(user.name, nextGender),
+                                            });
+                                          }}
+                                          className="px-2 py-1 rounded border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-[11px] font-medium text-slate-700 dark:text-slate-200 cursor-pointer"
+                                        >
+                                          {USER_GENDER_OPTIONS.map((g) => (
+                                            <option key={g} value={g}>
+                                              {g}
+                                            </option>
+                                          ))}
+                                        </select>
+                                      </div>
+                                    )}
+
+                                    <div className="pt-1.5 space-y-1">
+                                      <div className="px-1 text-[10px] font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500">
+                                        All Mailbox Options
+                                      </div>
+                                      {(isSuperAdmin || isSuperAdminSession) &&
+                                        onSuperAdminSwitchMailbox && (
+                                          <button
+                                            type="button"
+                                            onClick={() => onSuperAdminSwitchMailbox(user, tenant)}
+                                            className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-xs font-semibold text-amber-800 dark:text-amber-300 bg-amber-50/80 dark:bg-amber-950/50 hover:bg-amber-100 dark:hover:bg-amber-900/70 transition-colors cursor-pointer"
+                                          >
+                                            <LogIn className="w-3.5 h-3.5 shrink-0" />
+                                            <span>1-Click Login to Mailbox</span>
+                                          </button>
+                                        )}
+                                      {canEditThisMailbox && (
+                                        <button
+                                          type="button"
+                                          onClick={() => openEditMailboxModal(user)}
+                                          className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+                                        >
+                                          <SlidersHorizontal className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400 shrink-0" />
+                                          <span>Edit Mailbox Features &amp; DLP</span>
+                                        </button>
+                                      )}
+                                      {canEditThisRbac && (
+                                        <button
+                                          type="button"
+                                          onClick={() => openEditRbacModal(user)}
+                                          className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+                                        >
+                                          <ShieldCheck className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400 shrink-0" />
+                                          <span>Governance RBAC &amp; Domain Scope</span>
+                                        </button>
+                                      )}
+                                      <button
+                                        type="button"
+                                        onClick={() => onResetUserDefaultPassword(tenant.id, user.email)}
+                                        className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+                                      >
+                                        <KeyRound className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400 shrink-0" />
+                                        <span>Reset to Default Password</span>
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          onUpdateUserStatus(
+                                            tenant.id,
+                                            user.id,
+                                            user.status === 'Legal Hold' ? 'Active' : 'Legal Hold'
+                                          )
+                                        }
+                                        className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+                                      >
+                                        <Scale className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
+                                        <span>
+                                          {user.status === 'Legal Hold'
+                                            ? 'Release Legal Hold'
+                                            : 'Place on Legal Hold'}
+                                        </span>
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          onUpdateUserStatus(
+                                            tenant.id,
+                                            user.id,
+                                            user.status === 'Suspended' ? 'Active' : 'Suspended'
+                                          )
+                                        }
+                                        className={`w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
+                                          user.status === 'Suspended'
+                                            ? 'text-emerald-700 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/40'
+                                            : 'text-rose-700 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40'
+                                        }`}
+                                      >
+                                        {user.status === 'Suspended' ? (
+                                          <UserCheck className="w-3.5 h-3.5 shrink-0" />
+                                        ) : (
+                                          <Ban className="w-3.5 h-3.5 shrink-0" />
+                                        )}
+                                        <span>
+                                          {user.status === 'Suspended'
+                                            ? 'Reactivate Mailbox'
+                                            : 'Suspend Mailbox'}
+                                        </span>
+                                      </button>
+                                    </div>
+                                  </div>
+                                </div>
+                              </div>
+
                               <div>
-                                <div className="font-medium text-slate-900 dark:text-slate-100">
-                                  {user.name}
+                                <div className="flex flex-wrap items-center gap-1.5 font-medium text-slate-900 dark:text-slate-100">
+                                  <span>{user.name}</span>
                                   {user.title && (
                                     <span className="font-normal text-slate-500 dark:text-slate-400">
-                                      {' '}
                                       · {user.title}
+                                    </span>
+                                  )}
+                                  {canEditThisMailbox ? (
+                                    <select
+                                      aria-label={`Change gender for ${user.name}`}
+                                      title="Select mailbox gender (automatically updates mailbox avatar)"
+                                      value={inferGenderFromName(user.name, user.gender)}
+                                      onChange={(e) => {
+                                        const nextGender = e.target.value as UserGender;
+                                        onUpdateUser(tenant.id, {
+                                          ...user,
+                                          gender: nextGender,
+                                          avatar: buildMailboxAvatar(user.name, nextGender),
+                                        });
+                                      }}
+                                      className="px-1.5 py-0.5 rounded border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-[10px] font-medium text-slate-600 dark:text-slate-300 cursor-pointer"
+                                    >
+                                      {USER_GENDER_OPTIONS.map((g) => (
+                                        <option key={g} value={g}>
+                                          {g}
+                                        </option>
+                                      ))}
+                                    </select>
+                                  ) : (
+                                    <span className="px-1.5 py-0.5 rounded border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-[10px] font-medium text-slate-500 dark:text-slate-400">
+                                      {inferGenderFromName(user.name, user.gender)}
                                     </span>
                                   )}
                                 </div>
@@ -1714,36 +1927,59 @@ export function AdminConsoleView({
                           </td>
                           <td className="py-3 pl-3 pr-5 text-right whitespace-nowrap">
                             <div className="inline-flex items-center justify-end gap-1">
+                              {(isSuperAdmin || isSuperAdminSession) && onSuperAdminSwitchMailbox && (
+                                <button
+                                  type="button"
+                                  onClick={() => onSuperAdminSwitchMailbox(user, tenant)}
+                                  className="group/govbtn inline-flex items-center gap-1 p-1.5 rounded-md text-amber-700 hover:bg-amber-50 hover:text-amber-900 dark:text-amber-400 dark:hover:bg-amber-950/60 dark:hover:text-amber-300 transition-all cursor-pointer"
+                                  title={`1-Click Super Admin Switchover: Log in directly to ${user.name} (${user.email}) mailbox`}
+                                  aria-label={`One-click login to ${user.name} mailbox`}
+                                >
+                                  <LogIn className="w-4 h-4 shrink-0" />
+                                  <span className="hidden group-hover/govbtn:inline text-[11px] font-semibold">
+                                    1-Click Login
+                                  </span>
+                                </button>
+                              )}
                               {canEditThisMailbox && (
                                 <button
                                   type="button"
                                   onClick={() => openEditMailboxModal(user)}
-                                  className="p-1.5 rounded-md text-blue-700 hover:bg-blue-50 hover:text-blue-900 dark:text-blue-400 dark:hover:bg-blue-950/60 dark:hover:text-blue-300 transition-colors cursor-pointer"
+                                  className="group/govbtn inline-flex items-center gap-1 p-1.5 rounded-md text-blue-700 hover:bg-blue-50 hover:text-blue-900 dark:text-blue-400 dark:hover:bg-blue-950/60 dark:hover:text-blue-300 transition-all cursor-pointer"
                                   title="Open Edit Mailbox Console (identity, quota, protocols, attachment cap & DLP norms)"
                                   aria-label={`Open Edit Mailbox console for ${user.name}`}
                                 >
-                                  <SlidersHorizontal className="w-4 h-4" />
+                                  <SlidersHorizontal className="w-4 h-4 shrink-0" />
+                                  <span className="hidden group-hover/govbtn:inline text-[11px] font-semibold">
+                                    Edit Mailbox
+                                  </span>
                                 </button>
                               )}
                               {canEditThisRbac && (
                                 <button
                                   type="button"
                                   onClick={() => openEditRbacModal(user)}
-                                  className="p-1.5 rounded-md text-indigo-700 hover:bg-indigo-50 hover:text-indigo-900 dark:text-indigo-400 dark:hover:bg-indigo-950/60 dark:hover:text-indigo-300 transition-colors cursor-pointer"
+                                  className="group/govbtn inline-flex items-center gap-1 p-1.5 rounded-md text-indigo-700 hover:bg-indigo-50 hover:text-indigo-900 dark:text-indigo-400 dark:hover:bg-indigo-950/60 dark:hover:text-indigo-300 transition-all cursor-pointer"
                                   title="Open Governance RBAC, Mailbox State & Domain/DNS Isolation Console"
                                   aria-label={`Open Governance RBAC console for ${user.name}`}
                                 >
-                                  <ShieldCheck className="w-4 h-4" />
+                                  <ShieldCheck className="w-4 h-4 shrink-0" />
+                                  <span className="hidden group-hover/govbtn:inline text-[11px] font-semibold">
+                                    RBAC &amp; Scope
+                                  </span>
                                 </button>
                               )}
                               <button
                                 type="button"
                                 onClick={() => onResetUserDefaultPassword(tenant.id, user.email)}
-                                className="p-1.5 rounded-md text-sky-700 hover:bg-sky-50 hover:text-sky-900 dark:text-sky-400 dark:hover:bg-sky-950/60 dark:hover:text-sky-300 transition-colors cursor-pointer"
+                                className="group/govbtn inline-flex items-center gap-1 p-1.5 rounded-md text-sky-700 hover:bg-sky-50 hover:text-sky-900 dark:text-sky-400 dark:hover:bg-sky-950/60 dark:hover:text-sky-300 transition-all cursor-pointer"
                                 title="Reset password to workspace default"
                                 aria-label={`Reset password for ${user.name}`}
                               >
-                                <KeyRound className="w-4 h-4" />
+                                <KeyRound className="w-4 h-4 shrink-0" />
+                                <span className="hidden group-hover/govbtn:inline text-[11px] font-semibold">
+                                  Reset Password
+                                </span>
                               </button>
                               <button
                                 type="button"
@@ -1754,7 +1990,7 @@ export function AdminConsoleView({
                                     user.status === 'Legal Hold' ? 'Active' : 'Legal Hold'
                                   )
                                 }
-                                className={`p-1.5 rounded-md transition-colors cursor-pointer ${
+                                className={`group/govbtn inline-flex items-center gap-1 p-1.5 rounded-md transition-all cursor-pointer ${
                                   user.status === 'Legal Hold'
                                     ? 'bg-amber-50 text-amber-700 hover:bg-amber-100 dark:bg-amber-950/60 dark:text-amber-400 dark:hover:bg-amber-900/60'
                                     : 'text-slate-500 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800 dark:hover:text-slate-100'
@@ -1770,7 +2006,10 @@ export function AdminConsoleView({
                                     : `Place ${user.name} on Legal Hold`
                                 }
                               >
-                                <Scale className="w-4 h-4" />
+                                <Scale className="w-4 h-4 shrink-0" />
+                                <span className="hidden group-hover/govbtn:inline text-[11px] font-semibold">
+                                  {user.status === 'Legal Hold' ? 'Release Hold' : 'Legal Hold'}
+                                </span>
                               </button>
                               <button
                                 type="button"
@@ -1781,7 +2020,7 @@ export function AdminConsoleView({
                                     user.status === 'Suspended' ? 'Active' : 'Suspended'
                                   )
                                 }
-                                className={`p-1.5 rounded-md transition-colors cursor-pointer ${
+                                className={`group/govbtn inline-flex items-center gap-1 p-1.5 rounded-md transition-all cursor-pointer ${
                                   user.status === 'Suspended'
                                     ? 'bg-emerald-50 text-emerald-700 hover:bg-emerald-100 dark:bg-emerald-950/60 dark:text-emerald-400 dark:hover:bg-emerald-900/60'
                                     : 'text-red-600 hover:bg-red-50 hover:text-red-800 dark:text-red-400 dark:hover:bg-red-950/50 dark:hover:text-red-300'
@@ -1798,10 +2037,13 @@ export function AdminConsoleView({
                                 }
                               >
                                 {user.status === 'Suspended' ? (
-                                  <UserCheck className="w-4 h-4" />
+                                  <UserCheck className="w-4 h-4 shrink-0" />
                                 ) : (
-                                  <Ban className="w-4 h-4" />
+                                  <Ban className="w-4 h-4 shrink-0" />
                                 )}
+                                <span className="hidden group-hover/govbtn:inline text-[11px] font-semibold">
+                                  {user.status === 'Suspended' ? 'Reactivate' : 'Suspend'}
+                                </span>
                               </button>
                             </div>
                           </td>
@@ -3161,12 +3403,36 @@ export function AdminConsoleView({
             </div>
 
             <div className="flex-1 overflow-y-auto p-5 space-y-5 text-sm">
-              {/* Section 1: Identity & Primary Address */}
+              {/* Section 1: Identity, Gender & Primary Address */}
               <div className="space-y-3">
-                <div className="text-xs font-semibold text-slate-700 dark:text-slate-300">
-                  Identity &amp; Addressing
+                <div className="flex items-center justify-between gap-3">
+                  <div className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+                    Identity, Gender &amp; Addressing
+                  </div>
+                  <div className="inline-flex items-center gap-2 px-2.5 py-1 rounded-md border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950">
+                    <Avatar
+                      name={newUserName.trim() || 'Devon Patel'}
+                      gender={
+                        newUserGenderTouched
+                          ? newUserGender
+                          : inferGenderFromName(newUserName.trim() || 'Devon Patel')
+                      }
+                      size="sm"
+                    />
+                    <div className="text-[11px] leading-tight">
+                      <div className="font-semibold text-slate-800 dark:text-slate-200">
+                        Live Avatar Preview
+                      </div>
+                      <div className="text-[10px] text-slate-500 dark:text-slate-400">
+                        {newUserName.trim() || 'Devon Patel'} ·{' '}
+                        {newUserGenderTouched
+                          ? newUserGender
+                          : inferGenderFromName(newUserName.trim() || 'Devon Patel')}
+                      </div>
+                    </div>
+                  </div>
                 </div>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                   <div>
                     <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
                       Display Name
@@ -3175,10 +3441,40 @@ export function AdminConsoleView({
                       type="text"
                       required
                       value={newUserName}
-                      onChange={(e) => setNewUserName(e.target.value)}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setNewUserName(val);
+                        if (!newUserGenderTouched && val.trim()) {
+                          setNewUserGender(inferGenderFromName(val));
+                        }
+                      }}
                       placeholder="Devon Patel"
                       className="w-full px-3 py-2 text-xs rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
                     />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                      Gender
+                    </label>
+                    <select
+                      aria-label="Select user gender"
+                      value={
+                        newUserGenderTouched
+                          ? newUserGender
+                          : inferGenderFromName(newUserName.trim() || 'Devon Patel', newUserGender)
+                      }
+                      onChange={(e) => {
+                        setNewUserGender(e.target.value as UserGender);
+                        setNewUserGenderTouched(true);
+                      }}
+                      className="w-full px-2.5 py-2 text-xs rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
+                    >
+                      {USER_GENDER_OPTIONS.map((g) => (
+                        <option key={g} value={g}>
+                          {g}
+                        </option>
+                      ))}
+                    </select>
                   </div>
                   <div>
                     <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
@@ -3646,12 +3942,29 @@ export function AdminConsoleView({
             </div>
 
             <div className="flex-1 overflow-y-auto p-5 space-y-5 text-xs">
-              {/* Identity & Aliases */}
+              {/* Identity, Gender & Aliases */}
               <div className="space-y-3">
-                <div className="font-semibold text-slate-700 dark:text-slate-300">
-                  Identity, Aliases &amp; Directory
+                <div className="flex items-center justify-between gap-3">
+                  <div className="font-semibold text-slate-700 dark:text-slate-300">
+                    Identity, Gender, Aliases &amp; Directory
+                  </div>
+                  <div className="inline-flex items-center gap-2 px-2.5 py-1 rounded-md border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950">
+                    <Avatar
+                      name={editMbName.trim() || editingMailboxUser.name}
+                      gender={editMbGender}
+                      size="sm"
+                    />
+                    <div className="text-[11px] leading-tight">
+                      <div className="font-semibold text-slate-800 dark:text-slate-200">
+                        Mailbox Avatar
+                      </div>
+                      <div className="text-[10px] text-slate-500 dark:text-slate-400">
+                        {editMbName.trim() || editingMailboxUser.name} · {editMbGender}
+                      </div>
+                    </div>
+                  </div>
                 </div>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                   <div>
                     <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
                       Display Name
@@ -3663,6 +3976,23 @@ export function AdminConsoleView({
                       onChange={(e) => setEditMbName(e.target.value)}
                       className="w-full px-3 py-2 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
                     />
+                  </div>
+                  <div>
+                    <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
+                      Gender
+                    </label>
+                    <select
+                      aria-label="Edit user gender"
+                      value={editMbGender}
+                      onChange={(e) => setEditMbGender(e.target.value as UserGender)}
+                      className="w-full px-2.5 py-2 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
+                    >
+                      {USER_GENDER_OPTIONS.map((g) => (
+                        <option key={g} value={g}>
+                          {g}
+                        </option>
+                      ))}
+                    </select>
                   </div>
                   <div>
                     <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">

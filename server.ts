@@ -115,8 +115,9 @@ interface SessionTokenPayload {
   avatar?: string;
   quotaUsedGb: number;
   quotaLimitGb: number;
-  authMethod: 'Password' | 'Workspace Setup' | 'Registered Account';
+  authMethod: 'Password' | 'Workspace Setup' | 'Registered Account' | 'Super Admin Switchover';
   sessionStartedAt: string;
+  impersonatedBy?: string;
   iat: number;
   exp: number;
   jti: string;
@@ -463,7 +464,8 @@ function isRateLimited(req: Request): boolean {
 
 function buildSessionResponse(
   account: DirectoryMailboxAccount,
-  authMethod: SessionTokenPayload['authMethod']
+  authMethod: SessionTokenPayload['authMethod'],
+  impersonatedBy?: string
 ) {
   const now = Date.now();
   const sessionStartedAt = new Date(now).toISOString();
@@ -480,6 +482,7 @@ function buildSessionResponse(
     quotaLimitGb: account.quotaLimitGb,
     authMethod,
     sessionStartedAt,
+    impersonatedBy,
     iat: now,
     exp: now + SESSION_TTL_MS,
     jti: crypto.randomUUID(),
@@ -502,6 +505,7 @@ function buildSessionResponse(
       quotaLimitGb: payload.quotaLimitGb,
       authMethod: payload.authMethod,
       sessionStartedAt: payload.sessionStartedAt,
+      impersonatedBy: payload.impersonatedBy,
     },
   };
 }
@@ -609,7 +613,7 @@ async function startServer() {
 
   const app = express();
   app.disable('x-powered-by');
-  app.use(express.json({ limit: '32kb' }));
+  app.use(express.json({ limit: '5mb' }));
 
   // --- Mailbox Authentication Routes ---
   app.get('/api/auth/status', (_req: Request, res: Response) => {
@@ -1256,6 +1260,89 @@ async function startServer() {
           permissions: target.permissions,
         },
       });
+    }
+  );
+
+  // Super Admin-only route for one-click switchover into any user mailbox without password re-entry
+  app.post(
+    '/api/auth/admin/switch-mailbox',
+    requireAuth,
+    (req: AuthenticatedRequest, res: Response) => {
+      res.setHeader('Cache-Control', 'no-store');
+      const actor = req.authSession!;
+      const isSuperAdminAuthority =
+        actor.role === 'Super Admin' || Boolean(actor.impersonatedBy);
+
+      if (!isSuperAdminAuthority) {
+        res.status(403).json({
+          error: 'Access denied: Only a Super Admin user can switch over to another mailbox.',
+        });
+        return;
+      }
+
+      const body = (req.body ?? {}) as {
+        email?: unknown;
+        name?: unknown;
+        role?: unknown;
+        department?: unknown;
+        title?: unknown;
+        tenantId?: unknown;
+        tenantName?: unknown;
+        avatar?: unknown;
+        quotaUsedGb?: unknown;
+        quotaLimitGb?: unknown;
+      };
+
+      const email = sanitizeSingleLine(body.email, 254).toLowerCase();
+      if (!isValidEmailFormat(email)) {
+        res.status(400).json({ error: 'Provide a valid target mailbox email address.' });
+        return;
+      }
+
+      let target: DirectoryMailboxAccount | undefined =
+        registeredAccounts.get(email) ?? findDirectoryAccountByEmail(email);
+
+      // If the mailbox exists in the frontend tenant directory (e.g. newly provisioned) sync it
+      if (!target) {
+        const fallbackName = sanitizeSingleLine(body.name, 80);
+        if (!fallbackName) {
+          res.status(404).json({ error: 'Target mailbox account was not found in directory.' });
+          return;
+        }
+        const requestedRole = sanitizeSingleLine(body.role, 32) as MailboxUserRole;
+        const role: MailboxUserRole = ALLOWED_ROLES.has(requestedRole) ? requestedRole : 'Member';
+        const created: DirectoryMailboxAccount = {
+          name: fallbackName,
+          email,
+          title: sanitizeSingleLine(body.title, 80) || `${role} Mailbox`,
+          department: sanitizeSingleLine(body.department, 60) || 'Operations',
+          tenantId: sanitizeSingleLine(body.tenantId, 48) || actor.tenantId,
+          tenantName: sanitizeSingleLine(body.tenantName, 80) || actor.tenantName,
+          role,
+          avatar: sanitizeSingleLine(body.avatar, 300) || undefined,
+          quotaUsedGb:
+            typeof body.quotaUsedGb === 'number' && Number.isFinite(body.quotaUsedGb)
+              ? Math.max(0, body.quotaUsedGb)
+              : 1.2,
+          quotaLimitGb:
+            typeof body.quotaLimitGb === 'number' && Number.isFinite(body.quotaLimitGb)
+              ? Math.max(1, body.quotaLimitGb)
+              : 50,
+        };
+        DIRECTORY_ACCOUNTS.push(created);
+        target = created;
+      }
+
+      const originSuperAdminEmail = (actor.impersonatedBy || actor.sub).toLowerCase();
+      const isReturningToOrigin = target.email.toLowerCase() === originSuperAdminEmail;
+
+      const sessionResponse = buildSessionResponse(
+        target,
+        'Super Admin Switchover',
+        isReturningToOrigin ? undefined : originSuperAdminEmail
+      );
+
+      res.json(sessionResponse);
     }
   );
 

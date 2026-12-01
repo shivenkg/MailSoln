@@ -5,11 +5,14 @@ import {
   CheckCircle2,
   Copy,
   Crown,
+  Filter,
   Globe,
   KeyRound,
   Layers,
   Lock,
+  LogIn,
   RefreshCw,
+  Search,
   Shield,
   ShieldCheck,
   SlidersHorizontal,
@@ -30,7 +33,10 @@ import {
   Tenant,
 } from '../types';
 import {
+  CORE_DOMAIN_FEATURES,
   DOMAIN_FEATURE_CATALOG,
+  DOMAIN_FEATURE_CATEGORIES,
+  DomainFeatureCategory,
   SAAS_PLAN_PRESETS,
   calculateEstimatedMonthlySpend,
   generateSaasLicenseKey,
@@ -68,6 +74,8 @@ interface SaasEngineSectionProps {
   onRevokeTenantAdmin: (tenantId: string, userId: string) => void;
   onOpenUserRbacConsole: (user: ManagedUser) => void;
   onOpenUserMailboxConsole: (user: ManagedUser) => void;
+  isSuperAdminSession?: boolean;
+  onSuperAdminSwitchMailbox?: (user: ManagedUser, tenant: Tenant) => void;
   onNotify: (message: string) => void;
 }
 
@@ -95,9 +103,11 @@ export function SaasEngineSection({
   onRevokeTenantAdmin,
   onOpenUserRbacConsole,
   onOpenUserMailboxConsole,
+  isSuperAdminSession = false,
+  onSuperAdminSwitchMailbox,
   onNotify,
 }: SaasEngineSectionProps) {
-  const isSuperAdmin = currentUserRole === 'Super Admin';
+  const isSuperAdmin = currentUserRole === 'Super Admin' || isSuperAdminSession;
   const canConfigureFeaturesAndAdmins =
     currentUserRole === 'Super Admin' || currentUserRole === 'Tenant Admin';
 
@@ -123,6 +133,10 @@ export function SaasEngineSection({
     accessibleDomains[0]?.id ?? tenant.domains[0]?.id ?? ''
   );
   const [draftDomainFeatures, setDraftDomainFeatures] = useState<DomainFeatureKey[]>([]);
+  const [activeFeatureCategory, setActiveFeatureCategory] = useState<
+    'All' | DomainFeatureCategory
+  >('All');
+  const [featureSearchQuery, setFeatureSearchQuery] = useState<string>('');
 
   // Define Tenant Admin form state
   const [selectedAdminUserId, setSelectedAdminUserId] = useState<string>('');
@@ -271,9 +285,50 @@ export function SaasEngineSection({
     );
   };
 
+  const toggleCategoryFeatures = (category: DomainFeatureCategory, enableAllInCat: boolean) => {
+    if (!canConfigureFeaturesAndAdmins) return;
+    const catKeys = DOMAIN_FEATURE_CATALOG.filter((f) => f.category === category).map(
+      (f) => f.key
+    );
+    setDraftDomainFeatures((prev) => {
+      if (enableAllInCat) {
+        const merged = new Set([...prev, ...catKeys]);
+        return Array.from(merged);
+      }
+      const removeSet = new Set(catKeys);
+      return prev.filter((k) => !removeSet.has(k));
+    });
+  };
+
+  const filteredCatalogFeatures = useMemo(() => {
+    const q = featureSearchQuery.trim().toLowerCase();
+    return DOMAIN_FEATURE_CATALOG.filter((f) => {
+      if (activeFeatureCategory !== 'All' && f.category !== activeFeatureCategory) {
+        return false;
+      }
+      if (!q) return true;
+      return (
+        f.label.toLowerCase().includes(q) ||
+        f.moduleTag.toLowerCase().includes(q) ||
+        f.category.toLowerCase().includes(q) ||
+        f.description.toLowerCase().includes(q)
+      );
+    });
+  }, [activeFeatureCategory, featureSearchQuery]);
+
   const handleSaveDomainFeatures = () => {
     if (!activeDomain || !canConfigureFeaturesAndAdmins) return;
     onUpdateDomainFeatures(tenant.id, activeDomain.id, draftDomainFeatures);
+  };
+
+  const handleApplyFeaturesToAllDomains = () => {
+    if (!canConfigureFeaturesAndAdmins) return;
+    for (const dom of accessibleDomains) {
+      onUpdateDomainFeatures(tenant.id, dom.id, draftDomainFeatures);
+    }
+    onNotify(
+      `Applied ${draftDomainFeatures.length} solution feature entitlements across all ${accessibleDomains.length} accessible domain(s).`
+    );
   };
 
   const handleSelectAdminCandidate = (userId: string) => {
@@ -635,17 +690,17 @@ export function SaasEngineSection({
         </div>
       </form>
 
-      {/* SECTION 2: DOMAIN-WISE FEATURE SELECTION */}
+      {/* SECTION 2: DOMAIN-WISE FEATURE SELECTION (ALL 26 SOLUTION FEATURES & OPTIONS) */}
       <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 overflow-hidden">
         <div className="flex flex-wrap items-center justify-between gap-3 px-5 py-3.5 border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/50">
           <div className="flex items-center gap-2">
             <Layers className="w-4 h-4 text-indigo-700 dark:text-indigo-400 shrink-0" />
             <div>
               <h2 className="text-sm font-semibold text-slate-950 dark:text-white">
-                Domain-Wise Feature Entitlements
+                Domain-Wise Solution Feature &amp; Option Entitlements ({DOMAIN_FEATURE_CATALOG.length} Modules)
               </h2>
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                Enable or restrict platform modules independently for each verified domain in{' '}
+                Enable or restrict every platform feature, AI capability, workspace module, security control, and protocol independently per domain in{' '}
                 {tenant.name}.
               </p>
             </div>
@@ -660,28 +715,30 @@ export function SaasEngineSection({
                 }
                 className="px-2.5 py-1 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 cursor-pointer"
               >
-                Apply {plan} Defaults
+                Apply {plan} Defaults ({SAAS_PLAN_PRESETS[plan].defaultFeatures.length})
               </button>
               <button
                 type="button"
                 onClick={() =>
                   setDraftDomainFeatures(DOMAIN_FEATURE_CATALOG.map((f) => f.key))
                 }
-                className="px-2.5 py-1 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 cursor-pointer"
+                className="px-2.5 py-1 rounded border border-blue-200 dark:border-blue-800 bg-blue-50/80 dark:bg-blue-950/50 hover:bg-blue-100 dark:hover:bg-blue-900/60 text-blue-800 dark:text-blue-200 font-medium cursor-pointer"
               >
-                Enable All
+                Enable All ({DOMAIN_FEATURE_CATALOG.length})
               </button>
               <button
                 type="button"
-                onClick={() =>
-                  setDraftDomainFeatures([
-                    'smart_folders_auto_classify',
-                    'mailbox_export_pdf',
-                  ])
-                }
+                onClick={() => setDraftDomainFeatures([...CORE_DOMAIN_FEATURES])}
                 className="px-2.5 py-1 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 cursor-pointer"
               >
-                Core Only
+                Core Suite Only ({CORE_DOMAIN_FEATURES.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setDraftDomainFeatures([])}
+                className="px-2.5 py-1 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-400 cursor-pointer"
+              >
+                Clear All
               </button>
             </div>
           )}
@@ -733,8 +790,93 @@ export function SaasEngineSection({
 
             {activeDomain && (
               <>
+                {/* Category Filter Tabs + Search Filter Bar */}
+                <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 pt-2 border-t border-slate-100 dark:border-slate-800/80">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setActiveFeatureCategory('All')}
+                      className={`px-2.5 py-1.5 rounded-md border text-xs font-medium transition-colors cursor-pointer ${
+                        activeFeatureCategory === 'All'
+                          ? 'border-blue-600 bg-blue-700 text-white dark:border-blue-500'
+                          : 'border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                      }`}
+                    >
+                      All Solution Features ({draftDomainFeatures.length}/{DOMAIN_FEATURE_CATALOG.length})
+                    </button>
+                    {DOMAIN_FEATURE_CATEGORIES.map((cat) => {
+                      const catItems = DOMAIN_FEATURE_CATALOG.filter((f) => f.category === cat);
+                      const catEnabledCount = catItems.filter((f) =>
+                        draftDomainFeatures.includes(f.key)
+                      ).length;
+                      const isActiveCat = activeFeatureCategory === cat;
+                      return (
+                        <button
+                          key={cat}
+                          type="button"
+                          onClick={() => setActiveFeatureCategory(cat)}
+                          className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border text-xs font-medium transition-colors cursor-pointer ${
+                            isActiveCat
+                              ? 'border-blue-600 bg-blue-700 text-white dark:border-blue-500'
+                              : 'border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                          }`}
+                        >
+                          <span>{cat}</span>
+                          <span
+                            className={`px-1.5 py-0.2 rounded text-[10px] font-mono ${
+                              isActiveCat
+                                ? 'bg-blue-800 text-blue-100'
+                                : 'bg-slate-200/80 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
+                            }`}
+                          >
+                            {catEnabledCount}/{catItems.length}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+
+                  <div className="relative min-w-[230px]">
+                    <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <input
+                      type="text"
+                      value={featureSearchQuery}
+                      onChange={(e) => setFeatureSearchQuery(e.target.value)}
+                      placeholder="Filter 26 features & options..."
+                      className="w-full pl-8 pr-3 py-1.5 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs text-slate-900 dark:text-slate-100 placeholder:text-slate-400"
+                    />
+                  </div>
+                </div>
+
+                {/* Category Subheader Bulk Action Bar when a specific category is selected */}
+                {activeFeatureCategory !== 'All' && canConfigureFeaturesAndAdmins && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2 rounded-md border border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-900/50 text-xs">
+                    <span className="inline-flex items-center gap-1.5 font-medium text-slate-700 dark:text-slate-200">
+                      <Filter className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
+                      Category: <strong>{activeFeatureCategory}</strong>
+                    </span>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => toggleCategoryFeatures(activeFeatureCategory, true)}
+                        className="px-2.5 py-1 rounded bg-blue-700 hover:bg-blue-800 text-white text-[11px] font-semibold cursor-pointer"
+                      >
+                        Enable All in {activeFeatureCategory}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => toggleCategoryFeatures(activeFeatureCategory, false)}
+                        className="px-2.5 py-1 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-300 text-[11px] font-medium cursor-pointer"
+                      >
+                        Disable Category
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                {/* Feature Cards Grid */}
                 <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3 text-xs">
-                  {DOMAIN_FEATURE_CATALOG.map((feature) => {
+                  {filteredCatalogFeatures.map((feature) => {
                     const enabled = draftDomainFeatures.includes(feature.key);
                     return (
                       <label
@@ -757,15 +899,26 @@ export function SaasEngineSection({
                           className="mt-0.5 rounded border-slate-300 dark:border-slate-700 text-blue-700 focus:ring-blue-600"
                         />
                         <div className="min-w-0 flex-1">
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="font-semibold text-slate-900 dark:text-slate-100">
+                          <div className="flex items-start justify-between gap-2">
+                            <span className="font-semibold text-slate-900 dark:text-slate-100 leading-snug">
                               {feature.label}
                             </span>
+                            <span className="shrink-0 px-1.5 py-0.5 rounded border border-slate-200 dark:border-slate-700 bg-slate-100/80 dark:bg-slate-800 text-[10px] font-mono text-slate-600 dark:text-slate-300">
+                              {feature.moduleTag}
+                            </span>
                           </div>
-                          <div className="flex items-center gap-1.5 mt-0.5 text-[10px] font-mono text-slate-500 dark:text-slate-400">
+                          <div className="flex flex-wrap items-center gap-1.5 mt-1 text-[10px] font-mono text-slate-500 dark:text-slate-400">
                             <span>{feature.category}</span>
                             <span>·</span>
                             <span>{feature.recommendedPlan}</span>
+                            {feature.isCore && (
+                              <>
+                                <span>·</span>
+                                <span className="text-emerald-700 dark:text-emerald-400 font-semibold">
+                                  Core
+                                </span>
+                              </>
+                            )}
                           </div>
                           <p className="text-[11px] text-slate-600 dark:text-slate-400 mt-1 leading-snug">
                             {feature.description}
@@ -779,31 +932,44 @@ export function SaasEngineSection({
                 <div className="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-slate-100 dark:border-slate-800 text-xs">
                   <span className="font-mono text-slate-500 dark:text-slate-400">
                     Domain: <strong className="text-slate-800 dark:text-slate-200">{activeDomain.domain}</strong> ·{' '}
-                    {draftDomainFeatures.length} of {DOMAIN_FEATURE_CATALOG.length} features selected
+                    {draftDomainFeatures.length} of {DOMAIN_FEATURE_CATALOG.length} solution features &amp; options enabled
                   </span>
                   {canConfigureFeaturesAndAdmins && (
-                    <button
-                      type="button"
-                      onClick={handleSaveDomainFeatures}
-                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-md bg-indigo-700 hover:bg-indigo-800 text-white text-xs font-semibold cursor-pointer"
-                    >
-                      <Check className="w-3.5 h-3.5" />
-                      Save Features for {activeDomain.domain}
-                    </button>
+                    <div className="flex flex-wrap items-center gap-2">
+                      {accessibleDomains.length > 1 && (
+                        <button
+                          type="button"
+                          onClick={handleApplyFeaturesToAllDomains}
+                          className="inline-flex items-center gap-1.5 px-3 py-2 rounded-md border border-indigo-200 dark:border-indigo-800 bg-indigo-50/70 dark:bg-indigo-950/40 hover:bg-indigo-100 dark:hover:bg-indigo-900/50 text-indigo-800 dark:text-indigo-200 text-xs font-semibold cursor-pointer"
+                        >
+                          <Layers className="w-3.5 h-3.5" />
+                          Sync Entitlements to All {accessibleDomains.length} Domains
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={handleSaveDomainFeatures}
+                        className="inline-flex items-center gap-1.5 px-4 py-2 rounded-md bg-indigo-700 hover:bg-indigo-800 text-white text-xs font-semibold cursor-pointer"
+                      >
+                        <Check className="w-3.5 h-3.5" />
+                        Save Features for {activeDomain.domain}
+                      </button>
+                    </div>
                   )}
                 </div>
               </>
             )}
 
             {/* Cross-Domain Summary Table */}
-            {accessibleDomains.length > 1 && (
+            {accessibleDomains.length > 0 && (
               <div className="rounded-md border border-slate-200 dark:border-slate-800 overflow-x-auto">
                 <table className="w-full text-left border-collapse text-[11px]">
                   <thead className="bg-slate-50 dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 text-slate-500 dark:text-slate-400">
                     <tr>
                       <th className="py-2 px-3 font-medium">Domain Zone</th>
                       <th className="py-2 px-3 font-medium">Assigned Tenant Admin</th>
-                      <th className="py-2 px-3 font-medium">Enabled Modules</th>
+                      <th className="py-2 px-3 font-medium">Entitlement Coverage</th>
+                      <th className="py-2 px-3 font-medium">Enabled Solution Modules &amp; Options</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
@@ -819,13 +985,19 @@ export function SaasEngineSection({
                               effectiveLicense.primaryTenantAdminEmail ??
                               'Unassigned'}
                           </td>
+                          <td className="py-2 px-3 font-mono whitespace-nowrap">
+                            <span className="px-1.5 py-0.5 rounded bg-blue-50 dark:bg-blue-950/60 text-blue-800 dark:text-blue-300 font-semibold">
+                              {feats.length} / {DOMAIN_FEATURE_CATALOG.length} enabled
+                            </span>
+                          </td>
                           <td className="py-2 px-3 text-slate-600 dark:text-slate-400">
                             {feats.length === DOMAIN_FEATURE_CATALOG.length
-                              ? 'All 9 SaaS Modules Enabled'
+                              ? `All ${DOMAIN_FEATURE_CATALOG.length} Solution Features & Options Enabled`
                               : feats
                                   .map(
                                     (k) =>
-                                      DOMAIN_FEATURE_CATALOG.find((f) => f.key === k)?.label ?? k
+                                      DOMAIN_FEATURE_CATALOG.find((f) => f.key === k)?.moduleTag ??
+                                      k
                                   )
                                   .join(' · ')}
                           </td>
@@ -927,6 +1099,17 @@ export function SaasEngineSection({
                     </div>
 
                     <div className="flex items-center gap-1 shrink-0">
+                      {isSuperAdmin && onSuperAdminSwitchMailbox && (
+                        <button
+                          type="button"
+                          onClick={() => onSuperAdminSwitchMailbox(admin, tenant)}
+                          title={`Super Admin 1-Click Switchover: Login directly to ${admin.name}'s mailbox (${admin.email})`}
+                          aria-label={`One-click login to ${admin.name} mailbox`}
+                          className="p-1.5 rounded text-emerald-700 hover:bg-emerald-50 dark:text-emerald-400 dark:hover:bg-emerald-950/60 cursor-pointer"
+                        >
+                          <LogIn className="w-3.5 h-3.5" />
+                        </button>
+                      )}
                       <button
                         type="button"
                         onClick={() => onOpenUserMailboxConsole(admin)}

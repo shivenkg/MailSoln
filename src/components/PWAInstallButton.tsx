@@ -15,11 +15,11 @@ export function PWAInstallButton() {
       <button
         type="button"
         onClick={() => void install()}
-        className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border border-blue-200 dark:border-blue-800 bg-blue-50/70 dark:bg-blue-950/50 text-blue-800 dark:text-blue-200 hover:bg-blue-100/80 dark:hover:bg-blue-900/60 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+        className="group/pwabtn inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border border-blue-200 dark:border-blue-800 bg-blue-50/70 dark:bg-blue-950/50 text-blue-800 dark:text-blue-200 hover:bg-blue-100/80 dark:hover:bg-blue-900/60 text-xs font-medium transition-all whitespace-nowrap shrink-0 cursor-pointer"
         title="Install AlphaNova Mail as a standalone desktop/mobile app with offline access"
       >
         <Download className="w-3.5 h-3.5 shrink-0" />
-        <span className="hidden xl:inline">Install App</span>
+        <span className="hidden group-hover/pwabtn:inline">Install App</span>
       </button>
     );
   }
@@ -30,11 +30,11 @@ export function PWAInstallButton() {
         <button
           type="button"
           onClick={() => setShowIOSGuide(true)}
-          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-900 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          className="group/pwabtn inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-900 text-xs font-medium transition-all whitespace-nowrap shrink-0 cursor-pointer"
           title="Install AlphaNova Mail on iPhone or iPad"
         >
           <Download className="w-3.5 h-3.5 shrink-0" />
-          <span className="hidden xl:inline">Install App</span>
+          <span className="hidden group-hover/pwabtn:inline">Install App</span>
         </button>
 
         {showIOSGuide && (

@@ -6,88 +6,295 @@ import {
   Tenant,
 } from '../types';
 
+export type DomainFeatureCategory =
+  | 'Core Mail & AI'
+  | 'Collaboration & Workspace'
+  | 'Security & DLP'
+  | 'Compliance & Archiving'
+  | 'Governance & Administration'
+  | 'Infrastructure & Protocols';
+
+export const DOMAIN_FEATURE_CATEGORIES: DomainFeatureCategory[] = [
+  'Core Mail & AI',
+  'Collaboration & Workspace',
+  'Security & DLP',
+  'Compliance & Archiving',
+  'Governance & Administration',
+  'Infrastructure & Protocols',
+];
+
 export interface DomainFeatureDefinition {
   key: DomainFeatureKey;
   label: string;
-  category: 'Security & DLP' | 'Compliance' | 'Productivity' | 'Infrastructure';
+  category: DomainFeatureCategory;
+  moduleTag: string;
   description: string;
   recommendedPlan: SaasLicensePlan;
+  isCore?: boolean;
 }
 
 export const DOMAIN_FEATURE_CATALOG: DomainFeatureDefinition[] = [
+  // 1. Core Mail & AI
   {
-    key: 'dlp_classification',
-    label: 'Basic DLP & Mail Classification',
-    category: 'Security & DLP',
+    key: 'webmail_core_compose',
+    label: 'Core Webmail, Rich HTML Compose & Templates',
+    category: 'Core Mail & AI',
+    moduleTag: 'Webmail',
     description:
-      'Enforce per-mailbox attachment caps, classification labels (Public–Restricted), and external DLP checks.',
+      'Multi-pane reading view, rich HTML/plain compose, reusable email templates, pinning, flags, high importance, and thread muting.',
+    recommendedPlan: 'Growth',
+    isCore: true,
+  },
+  {
+    key: 'ai_thread_summarize',
+    label: 'Gemini AI Thread Summarization',
+    category: 'Core Mail & AI',
+    moduleTag: 'AI Summarize',
+    description:
+      'Server-side Gemini API analysis of thread message paragraphs to generate a 2-sentence executive summary snippet at the top of threads.',
+    recommendedPlan: 'Enterprise Business',
+  },
+  {
+    key: 'ai_quick_category',
+    label: 'Gemini AI Quick Category & Folder Triage',
+    category: 'Core Mail & AI',
+    moduleTag: 'AI Triage',
+    description:
+      'Automated AI inspection of sender domain and subject lines to recommend or create top-level mailbox folders.',
     recommendedPlan: 'Enterprise Business',
   },
   {
     key: 'smart_folders_auto_classify',
-    label: 'Smart Folders & Auto-Classify',
-    category: 'Productivity',
+    label: 'Smart Folders & Color-Coded Rule Engine',
+    category: 'Core Mail & AI',
+    moduleTag: 'Smart Folders',
     description:
-      'Virtual rule-driven folders with color-coded classification badges and automatic triage rules.',
+      'Dynamic query-driven Smart Folders, automated mail rules, and distinct color-coded classification indicators in the message list.',
     recommendedPlan: 'Growth',
+    isCore: true,
   },
   {
-    key: 'compliance_journaling',
-    label: 'Compliance Journaling & Legal Hold',
-    category: 'Compliance',
+    key: 'scheduled_send_undo',
+    label: 'Scheduled Send, Undo Send & Message Recall',
+    category: 'Core Mail & AI',
+    moduleTag: 'Delivery Control',
     description:
-      'Immutable RFC 5322 envelope journaling to WORM storage and mailbox legal hold preservation.',
-    recommendedPlan: 'Enterprise Sovereign',
+      'Queue outbound messages for future delivery, configurable 5–20s Undo Send window, and internal message recall with audit trail.',
+    recommendedPlan: 'Growth',
+    isCore: true,
   },
   {
-    key: 'sso_oidc_auth',
-    label: 'Enterprise SSO (OIDC / OAuth2)',
-    category: 'Security & DLP',
+    key: 'read_receipts_mdn',
+    label: 'Read Receipts & Delivery Tracking (RFC 3798 MDN)',
+    category: 'Core Mail & AI',
+    moduleTag: 'Read Receipts',
     description:
-      'Federated sign-in via Microsoft Entra ID, Okta, Keycloak, or custom OIDC with JIT provisioning.',
+      'Per-recipient read receipt tracking via RFC 3798 MDN, IMAP SEEN sync, and recipient response policies (Ask / Always / Never).',
     recommendedPlan: 'Enterprise Business',
   },
   {
-    key: 'mobile_mdm_activesync',
-    label: 'Mobile MDM & ActiveSync',
-    category: 'Infrastructure',
+    key: 'html_signatures_autoreply',
+    label: 'HTML Email Signatures & Out-of-Office Auto-Reply',
+    category: 'Core Mail & AI',
+    moduleTag: 'Signatures & OOO',
     description:
-      'ActiveSync/EAS mobile sync, device inventory enforcement, and remote corporate wipe.',
+      'Sanitized multi-profile HTML signatures and scheduled internal/external Out-of-Office automatic replies with calendar blocking.',
+    recommendedPlan: 'Growth',
+    isCore: true,
+  },
+  {
+    key: 'offline_pwa_cache',
+    label: 'Offline Service Worker Thread Cache & PWA',
+    category: 'Core Mail & AI',
+    moduleTag: 'Offline PWA',
+    description:
+      'Service worker caching of mailbox threads for offline reading, live header sync status indicator, and standalone PWA installation.',
+    recommendedPlan: 'Growth',
+    isCore: true,
+  },
+
+  // 2. Collaboration & Workspace
+  {
+    key: 'calendar_scheduling',
+    label: 'Enterprise Calendar, Invites & ICS Sync',
+    category: 'Collaboration & Workspace',
+    moduleTag: 'Calendar',
+    description:
+      'Day/Week/Month/Agenda views, multi-calendar overlays, attendee RSVP management, recurring meetings, and ICS import/export.',
+    recommendedPlan: 'Growth',
+    isCore: true,
+  },
+  {
+    key: 'resource_booking',
+    label: 'Rooms, Boardrooms & Equipment Booking',
+    category: 'Collaboration & Workspace',
+    moduleTag: 'Resources',
+    description:
+      'Shared conference room, boardroom, vehicle, and equipment mailboxes with capacity limits and automated conflict detection.',
+    recommendedPlan: 'Growth',
+  },
+  {
+    key: 'contacts_directory_gal',
+    label: 'Contacts, Global Address List (GAL) & VIP Triage',
+    category: 'Collaboration & Workspace',
+    moduleTag: 'Contacts',
+    description:
+      'Synchronized corporate directory, personal address book, VIP sender prioritization, and vCard/CSV contact management.',
+    recommendedPlan: 'Growth',
+    isCore: true,
+  },
+  {
+    key: 'tasks_subtasks_reminders',
+    label: 'Tasks, Sub-Tasks, Reminders & Mail-to-Task',
+    category: 'Collaboration & Workspace',
+    moduleTag: 'Tasks',
+    description:
+      'Actionable task boards with nested sub-tasks, custom categories, scheduled desktop/in-app reminders, and 1-click email-to-task conversion.',
+    recommendedPlan: 'Growth',
+    isCore: true,
+  },
+
+  // 3. Security & DLP
+  {
+    key: 'dlp_classification',
+    label: 'Basic DLP, Mail Classification & Attachment Caps',
+    category: 'Security & DLP',
+    moduleTag: 'DLP Policy',
+    description:
+      'User-selectable mail classification (Public, Internal, Confidential, Restricted), external share controls, and per-mailbox attachment size limits.',
+    recommendedPlan: 'Enterprise Business',
+  },
+  {
+    key: 'quarantine_spam_protection',
+    label: 'Spam/Phishing Quarantine & Safe/Blocked Senders',
+    category: 'Security & DLP',
+    moduleTag: 'Threat Defense',
+    description:
+      'AI-assisted phishing & malware quarantine holding queue, admin release/purge workflows, and user safe/blocked sender lists.',
+    recommendedPlan: 'Enterprise Business',
+  },
+  {
+    key: 'email_auth_spf_dkim_dmarc',
+    label: 'SPF, DKIM, DMARC & Inbound Auth Inspector',
+    category: 'Security & DLP',
+    moduleTag: 'Email Auth',
+    description:
+      'Per-message cryptographic header verification (SPF, DKIM selector, DMARC policy, TLS cipher) and automated DKIM key rotation.',
+    recommendedPlan: 'Growth',
+    isCore: true,
+  },
+  {
+    key: 'sso_oidc_auth',
+    label: 'Enterprise SSO (OIDC / OAuth2 Federation)',
+    category: 'Security & DLP',
+    moduleTag: 'Auth Providers',
+    description:
+      'Federated identity integration with Microsoft Entra ID, Okta, Google Workspace, Keycloak, and custom OIDC with JIT provisioning.',
+    recommendedPlan: 'Enterprise Business',
+  },
+
+  // 4. Compliance & Archiving
+  {
+    key: 'compliance_journaling',
+    label: 'Compliance Journaling (WORM) & Legal Hold',
+    category: 'Compliance & Archiving',
+    moduleTag: 'Journaling',
+    description:
+      'Immutable RFC 5322 envelope journaling streams to external WORM vaults and instant litigation/legal hold preservation.',
+    recommendedPlan: 'Enterprise Sovereign',
+  },
+  {
+    key: 'retention_auto_purge',
+    label: 'Retention Policies & Auto-Archive Sweeps',
+    category: 'Compliance & Archiving',
+    moduleTag: 'Retention',
+    description:
+      'Granular folder retention schedules, cold S3 Glacier archival, legal-hold exemption checks, and user auto-archive rules.',
     recommendedPlan: 'Enterprise Business',
   },
   {
     key: 'mailbox_export_pdf',
-    label: 'Mailbox Export (EML / MBOX / PDF)',
-    category: 'Compliance',
+    label: 'Mailbox Export (EML / MBOX / JSON) & PDF Print',
+    category: 'Compliance & Archiving',
+    moduleTag: 'Export & PDF',
     description:
-      'Self-service and admin mailbox exports with bookmark/attachment controls and PDF printouts.',
+      'Full or scoped mailbox archive downloads (EML, MBOX, JSON) and formatted conversation PDF/print exports with optional user watermarks.',
     recommendedPlan: 'Growth',
+    isCore: true,
+  },
+
+  // 5. Governance & Administration
+  {
+    key: 'rbac_domain_isolation',
+    label: 'User-Wise RBAC, Domain Isolation & Tenant Admin',
+    category: 'Governance & Administration',
+    moduleTag: 'Governance RBAC',
+    description:
+      'Granular module permissions, strict per-domain/DNS zone isolation for Tenant Admins, and mailbox state governance controls.',
+    recommendedPlan: 'Enterprise Business',
   },
   {
-    key: 'retention_auto_purge',
-    label: 'Retention & Auto-Archive Policies',
-    category: 'Compliance',
+    key: 'message_trace_audit',
+    label: 'Real-Time Message Trace Pipeline & Security Audit',
+    category: 'Governance & Administration',
+    moduleTag: 'Trace & Audit',
     description:
-      'Scheduled folder retention sweeps, cold S3 archival, and legal-hold-aware auto-purge.',
+      'Hop-by-hop SMTP/MTA delivery telemetry inspector and immutable administrative security audit logging.',
+    recommendedPlan: 'Enterprise Business',
+  },
+  {
+    key: 'mailbox_quota_analytics',
+    label: 'Mailbox Storage Analytics & Quota Alerting',
+    category: 'Governance & Administration',
+    moduleTag: 'Analytics',
+    description:
+      'Interactive Recharts storage & throughput analytics with automated 80% / 90% / 95% quota threshold alerts.',
+    recommendedPlan: 'Enterprise Business',
+  },
+  {
+    key: 'custom_color_themes',
+    label: 'Custom Light & Dark Color Themes & Branding',
+    category: 'Governance & Administration',
+    moduleTag: 'Color Themes',
+    description:
+      '18 calibrated accent and full-surface Light/Dark mode themes with tenant-wide default appearance and user override policies.',
+    recommendedPlan: 'Growth',
+    isCore: true,
+  },
+
+  // 6. Infrastructure & Protocols
+  {
+    key: 'mobile_mdm_activesync',
+    label: 'Mobile MDM, Exchange ActiveSync & Remote Wipe',
+    category: 'Infrastructure & Protocols',
+    moduleTag: 'Mobile MDM',
+    description:
+      'iOS/Android mobile device inventory, OS compliance checks, ActiveSync/EAS policies, and selective or full remote device wipe.',
     recommendedPlan: 'Enterprise Business',
   },
   {
     key: 'custom_smtp_relay',
-    label: 'Dedicated SMTP Relay & MTA-STS',
-    category: 'Infrastructure',
+    label: 'Dedicated SMTP/IMAP/POP3/JMAP Relay & MTA-STS',
+    category: 'Infrastructure & Protocols',
+    moduleTag: 'Protocols & Relay',
     description:
-      'Custom outbound relay pools, automated DKIM key rotation, MTA-STS, and TLS-RPT enforcement.',
+      'Per-mailbox protocol toggles (IMAP, POP3, SMTP, JMAP, ActiveSync), dedicated egress IP pools, MTA-STS, and TLS-RPT.',
     recommendedPlan: 'Enterprise Sovereign',
   },
   {
-    key: 'resource_booking',
-    label: 'Rooms & Equipment Booking',
-    category: 'Productivity',
+    key: 'architecture_blueprint_pdf',
+    label: 'System Architecture Blueprint & Diagram PDF Export',
+    category: 'Infrastructure & Protocols',
+    moduleTag: 'Blueprint',
     description:
-      'Shared resource mailboxes with conflict detection, capacity rules, and calendar integration.',
-    recommendedPlan: 'Growth',
+      'Interactive Mermaid topology diagrams, Kubernetes/Postfix/Dovecot control plane specifications, and high-resolution PDF export.',
+    recommendedPlan: 'Enterprise Sovereign',
   },
 ];
+
+export const CORE_DOMAIN_FEATURES: DomainFeatureKey[] = DOMAIN_FEATURE_CATALOG.filter(
+  (f) => f.isCore
+).map((f) => f.key);
 
 export interface SaasPlanPreset {
   plan: SaasLicensePlan;
@@ -104,28 +311,22 @@ export const SAAS_PLAN_PRESETS: Record<SaasLicensePlan, SaasPlanPreset> = {
     pricePerSeatUsd: 4,
     defaultMaxDomains: 3,
     defaultStoragePoolTb: 10,
-    defaultFeatures: [
-      'smart_folders_auto_classify',
-      'mailbox_export_pdf',
-      'resource_booking',
-    ],
-    summary: 'Core cloud mail, Smart Folders, exports, and resource booking for growing teams.',
+    defaultFeatures: DOMAIN_FEATURE_CATALOG.filter(
+      (f) => f.recommendedPlan === 'Growth'
+    ).map((f) => f.key),
+    summary:
+      'Core webmail, Smart Folders, offline PWA cache, calendar, rooms, contacts, tasks, PDF exports, and color themes.',
   },
   'Enterprise Business': {
     plan: 'Enterprise Business',
     pricePerSeatUsd: 6,
     defaultMaxDomains: 10,
     defaultStoragePoolTb: 50,
-    defaultFeatures: [
-      'dlp_classification',
-      'smart_folders_auto_classify',
-      'sso_oidc_auth',
-      'mobile_mdm_activesync',
-      'mailbox_export_pdf',
-      'retention_auto_purge',
-      'resource_booking',
-    ],
-    summary: 'Adds Basic DLP, federated SSO/OIDC, MDM/ActiveSync, and retention policies.',
+    defaultFeatures: DOMAIN_FEATURE_CATALOG.filter(
+      (f) => f.recommendedPlan === 'Growth' || f.recommendedPlan === 'Enterprise Business'
+    ).map((f) => f.key),
+    summary:
+      'Adds Gemini AI Summarize & Quick Category, Basic DLP, SSO/OIDC, User-Wise RBAC, Quarantine, Retention, Analytics, and Mobile MDM.',
   },
   'Enterprise Sovereign': {
     plan: 'Enterprise Sovereign',
@@ -133,7 +334,8 @@ export const SAAS_PLAN_PRESETS: Record<SaasLicensePlan, SaasPlanPreset> = {
     defaultMaxDomains: 25,
     defaultStoragePoolTb: 100,
     defaultFeatures: DOMAIN_FEATURE_CATALOG.map((f) => f.key),
-    summary: 'Full sovereign suite including WORM journaling, dedicated SMTP relay, and all compliance modules.',
+    summary:
+      'Full 26-module sovereign suite including WORM compliance journaling, dedicated SMTP/JMAP relay, and architecture blueprint export.',
   },
 };
 

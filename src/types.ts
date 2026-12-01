@@ -545,15 +545,32 @@ export interface DnsRecord {
 }
 
 export type DomainFeatureKey =
-  | 'dlp_classification'
+  | 'webmail_core_compose'
+  | 'ai_thread_summarize'
+  | 'ai_quick_category'
   | 'smart_folders_auto_classify'
-  | 'compliance_journaling'
+  | 'scheduled_send_undo'
+  | 'read_receipts_mdn'
+  | 'html_signatures_autoreply'
+  | 'offline_pwa_cache'
+  | 'calendar_scheduling'
+  | 'resource_booking'
+  | 'contacts_directory_gal'
+  | 'tasks_subtasks_reminders'
+  | 'dlp_classification'
+  | 'quarantine_spam_protection'
+  | 'email_auth_spf_dkim_dmarc'
   | 'sso_oidc_auth'
-  | 'mobile_mdm_activesync'
-  | 'mailbox_export_pdf'
+  | 'rbac_domain_isolation'
+  | 'compliance_journaling'
   | 'retention_auto_purge'
+  | 'mailbox_export_pdf'
+  | 'message_trace_audit'
+  | 'mailbox_quota_analytics'
+  | 'custom_color_themes'
+  | 'mobile_mdm_activesync'
   | 'custom_smtp_relay'
-  | 'resource_booking';
+  | 'architecture_blueprint_pdf';
 
 export type SaasLicensePlan = 'Enterprise Sovereign' | 'Enterprise Business' | 'Growth';
 
@@ -641,10 +658,13 @@ export interface MailboxDlpPolicy {
   updatedAt?: string;
 }
 
+export type UserGender = 'Female' | 'Male' | 'Non-Binary' | 'Prefer not to say';
+
 export interface ManagedUser {
   id: string;
   name: string;
   email: string;
+  gender?: UserGender;
   title?: string;
   role: MailboxUserRole;
   department: string;
@@ -938,6 +958,7 @@ export interface ComposeDraft {
 export interface AuthenticatedMailboxUser {
   name: string;
   email: string;
+  gender?: UserGender;
   title: string;
   department: string;
   tenantId: string;
@@ -946,13 +967,15 @@ export interface AuthenticatedMailboxUser {
   avatar?: string;
   quotaUsedGb: number;
   quotaLimitGb: number;
-  authMethod: 'Password' | 'Workspace Setup' | 'Registered Account';
+  authMethod: 'Password' | 'Workspace Setup' | 'Registered Account' | 'Super Admin Switchover';
   sessionStartedAt: string;
+  impersonatedBy?: string;
 }
 
 export interface DirectoryAccountPreview {
   name: string;
   email: string;
+  gender?: UserGender;
   title: string;
   department: string;
   tenantName: string;
