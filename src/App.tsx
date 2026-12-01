@@ -43,12 +43,14 @@ import {
   DeviceWipeScope,
   DnsAccessLevel,
   DomainFeatureKey,
+  DomainWhiteLabelConfig,
   EmailSignature,
   EmailTemplate,
   EmailThread,
   FolderId,
   JournalCopyEntry,
   JournalingConfig,
+  LandingPageCompanyConfig,
   MailboxDlpPolicy,
   MailboxExportFormat,
   MailboxExportJob,
@@ -104,6 +106,16 @@ import {
   calculateEstimatedMonthlySpend,
   getEffectiveSaasLicense,
 } from './utils/saasEngine';
+import {
+  BRAND_LOGO_PRESETS,
+  buildBrandLogoSvg,
+  extractDomainFromEmail,
+  getEffectiveDomainWhiteLabel,
+  loadLandingCompanyConfig,
+  resolveMailboxWhiteLabelByEmail,
+  saveDomainWhiteLabelToStorage,
+  saveLandingCompanyConfig,
+} from './utils/whiteLabelEngine';
 import { getDefaultPermissionsForRole } from './utils/userRbac';
 import {
   cycleMessageReadReceiptStatus,
@@ -137,6 +149,7 @@ import {
 import { Avatar } from './components/Avatar';
 import { buildMailboxAvatar, inferGenderFromName } from './utils/userAvatar';
 import { MailboxAuthScreen } from './components/MailboxAuthScreen';
+import { ProductLandingPage } from './components/ProductLandingPage';
 import { OnboardingTour } from './components/OnboardingTour';
 import { MailView } from './components/MailView';
 import { ComposeModal } from './components/ComposeModal';
@@ -268,6 +281,28 @@ function loadSavedMailSettings(): UserMailSettings {
   }
 }
 
+const PRODUCT_LANDING_STORAGE_KEY = 'alphanova.showProductLandingPage.v1';
+
+function loadSavedShowProductLanding(): boolean {
+  if (typeof window === 'undefined') return true;
+  try {
+    const saved = window.localStorage.getItem(PRODUCT_LANDING_STORAGE_KEY);
+    if (saved === 'false') return false;
+    return true;
+  } catch {
+    return true;
+  }
+}
+
+function saveShowProductLanding(enabled: boolean): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(PRODUCT_LANDING_STORAGE_KEY, enabled ? 'true' : 'false');
+  } catch {
+    // Ignore storage quota or private-mode restrictions
+  }
+}
+
 export default function App() {
   const [authenticatedUser, setAuthenticatedUser] = useState<AuthenticatedMailboxUser | null>(null);
   const [superAdminOriginUser, setSuperAdminOriginUser] =
@@ -280,6 +315,19 @@ export default function App() {
   const [authStatusError, setAuthStatusError] = useState<string | null>(null);
   const [signedOutNotice, setSignedOutNotice] = useState<string | null>(null);
   const [showOnboardingTour, setShowOnboardingTour] = useState(false);
+  const [showProductLandingForCustomers, setShowProductLandingForCustomers] = useState<boolean>(
+    loadSavedShowProductLanding
+  );
+  const [forceDirectLoginView, setForceDirectLoginView] = useState<boolean>(false);
+  const [landingCompanyConfig, setLandingCompanyConfig] = useState<LandingPageCompanyConfig>(
+    loadLandingCompanyConfig
+  );
+  const [showDomainWhiteLabelModal, setShowDomainWhiteLabelModal] = useState<boolean>(false);
+  const [modalWlBrandName, setModalWlBrandName] = useState<string>('');
+  const [modalWlCompanyName, setModalWlCompanyName] = useState<string>('');
+  const [modalWlLogoUrl, setModalWlLogoUrl] = useState<string>('');
+  const [modalWlTagline, setModalWlTagline] = useState<string>('');
+  const [modalWlEnabled, setModalWlEnabled] = useState<boolean>(true);
 
   const activeUser: AuthenticatedMailboxUser = authenticatedUser ?? {
     ...CURRENT_USER,
@@ -425,7 +473,20 @@ export default function App() {
   const [activeReminderTaskIds, setActiveReminderTaskIds] = useState<string[]>([]);
 
   // Multi-Tenant Admin state
-  const [tenants, setTenants] = useState<Tenant[]>(INITIAL_TENANTS);
+  const [tenants, setTenants] = useState<Tenant[]>(() => {
+    const initialShowLanding = loadSavedShowProductLanding();
+    return INITIAL_TENANTS.map((ten) => ({
+      ...ten,
+      domains: ten.domains.map((dom) => ({
+        ...dom,
+        whiteLabel: getEffectiveDomainWhiteLabel(dom, ten.name),
+      })),
+      saasLicense: {
+        ...getEffectiveSaasLicense(ten),
+        showProductLandingPage: initialShowLanding,
+      },
+    }));
+  });
   const [activeTenantId, setActiveTenantId] = useState<string>(INITIAL_TENANTS[0].id);
 
   // Notifications & Undo Send
@@ -2840,6 +2901,9 @@ export default function App() {
       return;
     }
     const monthlySpendUsd = calculateEstimatedMonthlySpend(license);
+    const showLanding = license.showProductLandingPage !== false;
+    setShowProductLandingForCustomers(showLanding);
+    saveShowProductLanding(showLanding);
     setTenants((prev) =>
       prev.map((ten) => {
         if (ten.id !== tenantId) return ten;
@@ -2851,20 +2915,150 @@ export default function App() {
           monthlySpendUsd,
           saasLicense: {
             ...license,
+            showProductLandingPage: showLanding,
             updatedAt: new Date().toISOString(),
             updatedBy: activeUser.email,
           },
           auditLogs: appendAudit(
             ten,
             'SAAS_LICENSE_UPDATED',
-            `plan:${license.plan} · status:${license.status} · seats:${license.seatsLicensed} · maxDomains:${license.maxDomains} · storage:${license.storagePoolTb}TB · key:${license.licenseKey}`
+            `plan:${license.plan} · status:${license.status} · seats:${license.seatsLicensed} · maxDomains:${license.maxDomains} · storage:${license.storagePoolTb}TB · landingPage:${showLanding ? 'ON' : 'OFF'} · key:${license.licenseKey}`
           ),
         };
       })
     );
     notify(
-      `Saved SaaS license (${license.plan} · ${license.status} · ${license.seatsLicensed.toLocaleString()} seats · $${monthlySpendUsd.toLocaleString()}/mo).`
+      `Saved SaaS license (${license.plan} · ${license.seatsLicensed.toLocaleString()} seats · $${monthlySpendUsd.toLocaleString()}/mo · Product Landing Page: ${showLanding ? 'Enabled' : 'Switched Off for Existing Customers'}).`
     );
+  };
+
+  const handleToggleProductLandingForCustomers = (nextEnabled: boolean) => {
+    if (!isSuperAdminSession) {
+      notify('Only Super Admins can switch the Product Landing Page on or off for existing customers.');
+      return;
+    }
+    setShowProductLandingForCustomers(nextEnabled);
+    saveShowProductLanding(nextEnabled);
+    setTenants((prev) =>
+      prev.map((ten) => {
+        const eff = getEffectiveSaasLicense(ten);
+        return {
+          ...ten,
+          saasLicense: {
+            ...eff,
+            showProductLandingPage: nextEnabled,
+            updatedAt: new Date().toISOString(),
+            updatedBy: activeUser.email,
+          },
+          auditLogs:
+            ten.id === activeTenantId
+              ? appendAudit(
+                  ten,
+                  'PRODUCT_LANDING_PAGE_TOGGLED',
+                  `showProductLandingPage:${nextEnabled ? 'ENABLED' : 'SWITCHED_OFF_FOR_EXISTING_CUSTOMERS'} · by:${activeUser.email}`
+                )
+              : ten.auditLogs,
+        };
+      })
+    );
+    notify(
+      nextEnabled
+        ? 'Product Landing & Sales Deck enabled as default entry point.'
+        : 'Product Landing Page switched off for existing customers (direct login screen enabled).'
+    );
+  };
+
+  const handleUpdateLandingCompanyConfig = (nextConfig: LandingPageCompanyConfig) => {
+    if (!isSuperAdminSession) {
+      notify('Only SaaS Super Admins can modify the Product Landing Page company footer & logo.');
+      return;
+    }
+    setLandingCompanyConfig(nextConfig);
+    saveLandingCompanyConfig(nextConfig);
+    setTenants((prev) =>
+      prev.map((ten) =>
+        ten.id === activeTenantId
+          ? {
+              ...ten,
+              auditLogs: appendAudit(
+                ten,
+                'LANDING_COMPANY_FOOTER_UPDATED',
+                `company:${nextConfig.companyName} · product:${nextConfig.productName} · by:${activeUser.email}`
+              ),
+            }
+          : ten
+      )
+    );
+    notify(
+      `Saved Product Landing Page footer details & logo for ${nextConfig.companyName}.`
+    );
+  };
+
+  const handleUpdateDomainWhiteLabel = (
+    tenantId: string,
+    domainName: string,
+    whiteLabel: DomainWhiteLabelConfig
+  ) => {
+    const cleanDomain = domainName.trim().toLowerCase();
+    saveDomainWhiteLabelToStorage(cleanDomain, whiteLabel);
+    setTenants((prev) =>
+      prev.map((ten) => {
+        const hasDomain = ten.domains.some((d) => d.domain.toLowerCase() === cleanDomain);
+        if (ten.id !== tenantId && !hasDomain) return ten;
+        return {
+          ...ten,
+          domains: ten.domains.map((dom) =>
+            dom.domain.toLowerCase() === cleanDomain ? { ...dom, whiteLabel } : dom
+          ),
+          auditLogs: appendAudit(
+            ten,
+            'DOMAIN_WHITE_LABEL_UPDATED',
+            `domain:@${cleanDomain} · brand:${whiteLabel.brandName} · company:${whiteLabel.companyName} · enabled:${whiteLabel.enabled} · by:${activeUser.email}`
+          ),
+        };
+      })
+    );
+    notify(
+      `Updated white-label branding for @${cleanDomain}: "${whiteLabel.brandName}" (${
+        whiteLabel.enabled ? 'Enabled' : 'Disabled'
+      }).`
+    );
+  };
+
+  const handleSuggestDomainWhiteLabel = (
+    domainName: string,
+    whiteLabel: DomainWhiteLabelConfig
+  ) => {
+    const cleanDomain = domainName.trim().toLowerCase();
+    saveDomainWhiteLabelToStorage(cleanDomain, whiteLabel);
+    setTenants((prev) =>
+      prev.map((ten) => {
+        const hasDomain = ten.domains.some((d) => d.domain.toLowerCase() === cleanDomain);
+        if (!hasDomain) return ten;
+        return {
+          ...ten,
+          domains: ten.domains.map((dom) =>
+            dom.domain.toLowerCase() === cleanDomain ? { ...dom, whiteLabel } : dom
+          ),
+          auditLogs: appendAudit(
+            ten,
+            'CUSTOMER_WHITE_LABEL_SUGGESTION_APPLIED',
+            `domain:@${cleanDomain} · brand:${whiteLabel.brandName} · company:${whiteLabel.companyName}`
+          ),
+        };
+      })
+    );
+  };
+
+  const openCustomerWhiteLabelModal = () => {
+    const resolved = resolveMailboxWhiteLabelByEmail(activeUser.email, tenants);
+    const wl = resolved.whiteLabel;
+    setModalWlBrandName(wl?.brandName || `${activeTenantName} Mail`);
+    setModalWlCompanyName(wl?.companyName || activeTenantName);
+    setModalWlLogoUrl(wl?.logoUrl || BRAND_LOGO_PRESETS[1].logoUrl);
+    setModalWlTagline(wl?.tagline || `Enterprise Workspace for @${resolved.domain}`);
+    setModalWlEnabled(wl ? wl.enabled : true);
+    setShowDomainWhiteLabelModal(true);
   };
 
   const handleUpdateDomainFeatures = (
@@ -3893,6 +4087,7 @@ export default function App() {
     setShowOnboardingTour(false);
     setAuthenticatedUser(null);
     setSuperAdminOriginUser(null);
+    setForceDirectLoginView(false);
 
     if (departingUser) {
       const targetTenantId =
@@ -3953,8 +4148,35 @@ export default function App() {
   };
 
   const minimizedWorkspaceFrame = getMinimizedWorkspaceFrame();
+  const activeMailboxWhiteLabelContext = resolveMailboxWhiteLabelByEmail(
+    activeUser.email,
+    tenants
+  );
+  const activeDomainWhiteLabel =
+    activeMailboxWhiteLabelContext.whiteLabel &&
+    activeMailboxWhiteLabelContext.whiteLabel.enabled
+      ? activeMailboxWhiteLabelContext.whiteLabel
+      : null;
 
   if (!authenticatedUser) {
+    if (showProductLandingForCustomers && !forceDirectLoginView) {
+      return (
+        <ProductLandingPage
+          authStatus={authStatus}
+          loadingStatus={loadingAuthStatus}
+          statusError={authStatusError}
+          signedOutNotice={signedOutNotice}
+          themeMode={themeMode}
+          tenants={tenants}
+          companyConfig={landingCompanyConfig}
+          onCycleThemeMode={handleCycleThemeMode}
+          onRetryStatus={() => void loadAuthStatus()}
+          onAuthenticated={handleAuthenticated}
+          onOpenDirectSignIn={() => setForceDirectLoginView(true)}
+          onSuggestDomainWhiteLabel={handleSuggestDomainWhiteLabel}
+        />
+      );
+    }
     return (
       <MailboxAuthScreen
         authStatus={authStatus}
@@ -3965,6 +4187,10 @@ export default function App() {
         onCycleThemeMode={handleCycleThemeMode}
         onRetryStatus={() => void loadAuthStatus()}
         onAuthenticated={handleAuthenticated}
+        onOpenProductLanding={() => {
+          setShowProductLandingForCustomers(true);
+          setForceDirectLoginView(false);
+        }}
       />
     );
   }
@@ -4025,12 +4251,35 @@ export default function App() {
           <button
             type="button"
             onClick={() => setSection('mail')}
-            title="AlphaNova Enterprise Webmail — Return to Mail Inbox"
-            className="group/brand inline-flex items-center gap-1.5 font-display text-base font-bold tracking-tight text-slate-950 dark:text-white whitespace-nowrap shrink-0 cursor-pointer"
+            title={
+              activeDomainWhiteLabel
+                ? `${activeDomainWhiteLabel.brandName} (${activeDomainWhiteLabel.companyName}) — Domain White-Labeled for @${activeMailboxWhiteLabelContext.domain}`
+                : `${landingCompanyConfig.productName} — Return to Mail Inbox`
+            }
+            className="group/brand inline-flex items-center gap-2 font-display text-base font-bold tracking-tight text-slate-950 dark:text-white whitespace-nowrap shrink-0 cursor-pointer"
           >
-            <span>AlphaNova</span>
-            <span className="hidden group-hover/brand:inline text-[10px] font-sans font-medium px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300">
-              Enterprise Mail
+            {activeDomainWhiteLabel?.logoUrl ? (
+              <img
+                src={activeDomainWhiteLabel.logoUrl}
+                alt={activeDomainWhiteLabel.brandName}
+                className="w-6 h-6 rounded-md object-cover border border-slate-200 dark:border-slate-700 shrink-0"
+              />
+            ) : landingCompanyConfig.logoUrl ? (
+              <img
+                src={landingCompanyConfig.logoUrl}
+                alt={landingCompanyConfig.productName}
+                className="w-6 h-6 rounded-md object-cover border border-slate-200 dark:border-slate-700 shrink-0"
+              />
+            ) : null}
+            <span>
+              {activeDomainWhiteLabel
+                ? activeDomainWhiteLabel.brandName
+                : landingCompanyConfig.productName}
+            </span>
+            <span className="hidden group-hover/brand:inline text-[10px] font-mono font-medium px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300">
+              {activeDomainWhiteLabel
+                ? `@${activeMailboxWhiteLabelContext.domain}`
+                : 'Enterprise Mail'}
             </span>
           </button>
           <span className="text-slate-300 dark:text-slate-700 select-none" aria-hidden="true">
@@ -4038,9 +4287,11 @@ export default function App() {
           </span>
           <span
             className="text-xs font-medium text-slate-500 dark:text-slate-400 truncate hidden sm:inline"
-            title={`Active Tenant: ${activeTenantName}`}
+            title={`Active Organization: ${
+              activeDomainWhiteLabel ? activeDomainWhiteLabel.companyName : activeTenantName
+            }`}
           >
-            {activeTenantName}
+            {activeDomainWhiteLabel ? activeDomainWhiteLabel.companyName : activeTenantName}
           </span>
           <span
             className="text-slate-300 dark:text-slate-700 select-none hidden sm:inline"
@@ -4476,6 +4727,25 @@ export default function App() {
                         Return to Super Admin Mailbox
                       </button>
                     )}
+                    <button
+                      type="button"
+                      onClick={() =>
+                        handleToggleProductLandingForCustomers(!showProductLandingForCustomers)
+                      }
+                      title="Super Admin: Switch Product Landing & Pricing Deck ON or OFF for existing customers"
+                      className="mt-1.5 w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-xs font-semibold text-amber-900 dark:text-amber-200 bg-white/80 dark:bg-slate-900/70 border border-amber-200/80 dark:border-amber-800/60 hover:bg-amber-100/60 dark:hover:bg-amber-900/50 transition-colors cursor-pointer"
+                    >
+                      <span className="truncate">Product Landing (Existing Customers)</span>
+                      <span
+                        className={`text-[10px] font-mono px-1.5 py-0.5 rounded shrink-0 ${
+                          showProductLandingForCustomers
+                            ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950/70 dark:text-emerald-300'
+                            : 'bg-slate-200 text-slate-700 dark:bg-slate-800 dark:text-slate-300'
+                        }`}
+                      >
+                        {showProductLandingForCustomers ? 'ON' : 'OFF'}
+                      </span>
+                    </button>
                   </div>
                 )}
 
@@ -4511,6 +4781,25 @@ export default function App() {
                     </span>
                     <span className="font-mono text-[10px] capitalize text-slate-400">
                       {mailSettings.readingPanePosition}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    title={`White-Label Mailbox for @${
+                      activeMailboxWhiteLabelContext.domain || 'domain'
+                    } — Customize customer logo & mailbox brand name`}
+                    onClick={() => {
+                      setShowProfileMenu(false);
+                      openCustomerWhiteLabelModal();
+                    }}
+                    className="w-full flex items-center justify-between gap-2 px-4 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                  >
+                    <span className="flex items-center gap-2">
+                      <Compass className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
+                      White-Label Mailbox
+                    </span>
+                    <span className="font-mono text-[10px] text-blue-700 dark:text-blue-400 truncate max-w-[110px]">
+                      @{activeMailboxWhiteLabelContext.domain || 'domain'}
                     </span>
                   </button>
                   <button
@@ -5181,6 +5470,9 @@ export default function App() {
               onChangeThemeMode={setThemeMode}
               onApplyColorTheme={handleApplyColorTheme}
               onSaveTenantThemeConfig={handleSaveTenantThemeConfig}
+              landingCompanyConfig={landingCompanyConfig}
+              onUpdateLandingCompanyConfig={handleUpdateLandingCompanyConfig}
+              onUpdateDomainWhiteLabel={handleUpdateDomainWhiteLabel}
               onNotify={notify}
             />
           )}
@@ -5529,6 +5821,197 @@ export default function App() {
               </div>
             );
           })}
+        </div>
+      )}
+
+      {/* Customer Domain White-Labeling Modal (Customer Logo & Mailbox Name per Domain) */}
+      {showDomainWhiteLabelModal && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Customer Domain White-Labeling"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-xs p-4"
+        >
+          <div className="w-full max-w-lg rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-2xl overflow-hidden text-xs">
+            <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3">
+              <div>
+                <div className="text-[11px] font-mono text-blue-700 dark:text-blue-400">
+                  Domain-Based Customer White-Labeling
+                </div>
+                <h3 className="text-base font-bold text-slate-950 dark:text-white mt-0.5">
+                  White-Label Mailbox for @{activeMailboxWhiteLabelContext.domain || 'acme-corp.com'}
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowDomainWhiteLabelModal(false)}
+                className="p-1.5 rounded-md text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
+                aria-label="Close white-label modal"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                const dom =
+                  activeMailboxWhiteLabelContext.domain ||
+                  extractDomainFromEmail(activeUser.email) ||
+                  'acme-corp.com';
+                const trimmedBrand = modalWlBrandName.trim() || `${dom} Mail`;
+                const trimmedCompany = modalWlCompanyName.trim() || activeTenantName;
+                const logoUrl =
+                  modalWlLogoUrl.trim() ||
+                  buildBrandLogoSvg({
+                    initials: trimmedBrand.slice(0, 2).toUpperCase(),
+                    bgStart: '#1d4ed8',
+                    bgEnd: '#0f172a',
+                    shape: 'hex',
+                  });
+
+                handleUpdateDomainWhiteLabel(activeUser.tenantId, dom, {
+                  enabled: modalWlEnabled,
+                  brandName: trimmedBrand,
+                  companyName: trimmedCompany,
+                  logoUrl,
+                  tagline: modalWlTagline.trim() || `Enterprise Workspace for @${dom}`,
+                  supportEmail: `it-support@${dom}`,
+                  customerSuggestionNote: `Configured by ${activeUser.name} (${activeUser.email})`,
+                  updatedAt: new Date().toISOString(),
+                  updatedBy: activeUser.email,
+                });
+                setShowDomainWhiteLabelModal(false);
+              }}
+              className="p-5 space-y-4"
+            >
+              {/* Live Header Preview */}
+              <div className="p-3.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 flex items-center justify-between gap-3">
+                <div className="flex items-center gap-3 min-w-0">
+                  {modalWlLogoUrl ? (
+                    <img
+                      src={modalWlLogoUrl}
+                      alt={modalWlBrandName}
+                      className="w-9 h-9 rounded-lg object-cover border border-slate-200 dark:border-slate-700 shrink-0"
+                    />
+                  ) : (
+                    <div className="w-9 h-9 rounded-lg bg-blue-700 text-white flex items-center justify-center font-bold">
+                      {modalWlBrandName.slice(0, 2).toUpperCase()}
+                    </div>
+                  )}
+                  <div className="min-w-0">
+                    <div className="text-sm font-bold text-slate-950 dark:text-white truncate">
+                      {modalWlBrandName || 'Customer Mail'}
+                    </div>
+                    <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                      {modalWlCompanyName} · @{activeMailboxWhiteLabelContext.domain}
+                    </div>
+                  </div>
+                </div>
+                <label className="inline-flex items-center gap-1.5 font-medium text-slate-700 dark:text-slate-300 cursor-pointer shrink-0">
+                  <input
+                    type="checkbox"
+                    checked={modalWlEnabled}
+                    onChange={(e) => setModalWlEnabled(e.target.checked)}
+                    className="rounded border-slate-300 dark:border-slate-700"
+                  />
+                  <span>Enabled</span>
+                </label>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
+                    Customer Mailbox Brand Name
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={modalWlBrandName}
+                    onChange={(e) => setModalWlBrandName(e.target.value)}
+                    placeholder="e.g. Acme Global Mail"
+                    className="w-full px-2.5 py-2 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
+                  />
+                </div>
+                <div>
+                  <label className="block font-medium text-slate-700 dark:text-slate-300 mb-1">
+                    Customer Company Name
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={modalWlCompanyName}
+                    onChange={(e) => setModalWlCompanyName(e.target.value)}
+                    placeholder="e.g. Acme Global Corporation"
+                    className="w-full px-2.5 py-2 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
+                  />
+                </div>
+              </div>
+
+              <div className="space-y-1.5">
+                <label className="block font-medium text-slate-700 dark:text-slate-300">
+                  Customer Logo (Upload Image File, Paste URL, or Choose Crest)
+                </label>
+                <div className="flex items-center gap-2">
+                  <input
+                    type="text"
+                    value={modalWlLogoUrl}
+                    onChange={(e) => setModalWlLogoUrl(e.target.value)}
+                    placeholder="https://... or data:image/svg+xml..."
+                    className="flex-1 min-w-0 px-2.5 py-2 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono text-slate-900 dark:text-slate-100"
+                  />
+                  <label className="inline-flex items-center gap-1.5 px-3 py-2 rounded border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 font-medium cursor-pointer shrink-0">
+                    <span>Upload Logo</span>
+                    <input
+                      type="file"
+                      accept="image/*"
+                      onChange={(e) => {
+                        const file = e.target.files?.[0];
+                        if (!file) return;
+                        const reader = new FileReader();
+                        reader.onload = () => {
+                          if (typeof reader.result === 'string') {
+                            setModalWlLogoUrl(reader.result);
+                          }
+                        };
+                        reader.readAsDataURL(file);
+                      }}
+                      className="hidden"
+                    />
+                  </label>
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                  {BRAND_LOGO_PRESETS.map((preset) => (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      onClick={() => setModalWlLogoUrl(preset.logoUrl)}
+                      className="inline-flex items-center gap-1 px-2 py-1 rounded border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 hover:border-blue-500 cursor-pointer"
+                    >
+                      <img src={preset.logoUrl} alt="" className="w-3.5 h-3.5 rounded-xs" />
+                      <span>{preset.label.split(' (')[0]}</span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+                <button
+                  type="button"
+                  onClick={() => setShowDomainWhiteLabelModal(false)}
+                  className="px-3.5 py-2 rounded-md border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 font-medium cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  className="px-4 py-2 rounded-md bg-blue-700 hover:bg-blue-800 text-white font-semibold cursor-pointer"
+                >
+                  Apply White-Label Brand
+                </button>
+              </div>
+            </form>
+          </div>
         </div>
       )}
 

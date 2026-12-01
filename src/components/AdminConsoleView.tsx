@@ -41,7 +41,9 @@ import {
   DnsAccessLevel,
   DocumentClassificationLevel,
   DomainFeatureKey,
+  DomainWhiteLabelConfig,
   JournalingConfig,
+  LandingPageCompanyConfig,
   MailboxDlpPolicy,
   MailboxProtocolOption,
   MailboxStorageTier,
@@ -185,6 +187,13 @@ interface AdminConsoleViewProps {
   onSaveTenantThemeConfig: (tenantId: string, config: TenantThemeConfig) => void;
   isSuperAdminSession?: boolean;
   onSuperAdminSwitchMailbox?: (user: ManagedUser, tenant: Tenant) => void;
+  landingCompanyConfig?: LandingPageCompanyConfig;
+  onUpdateLandingCompanyConfig?: (config: LandingPageCompanyConfig) => void;
+  onUpdateDomainWhiteLabel?: (
+    tenantId: string,
+    domainName: string,
+    whiteLabel: DomainWhiteLabelConfig
+  ) => void;
   onNotify: (message: string) => void;
 }
 
@@ -253,6 +262,9 @@ export function AdminConsoleView({
   onSaveTenantThemeConfig,
   isSuperAdminSession = false,
   onSuperAdminSwitchMailbox,
+  landingCompanyConfig,
+  onUpdateLandingCompanyConfig,
+  onUpdateDomainWhiteLabel,
   onNotify,
 }: AdminConsoleViewProps) {
   const [activeTab, setActiveTab] = useState<AdminTab>('overview');
@@ -1193,6 +1205,9 @@ export function AdminConsoleView({
               onOpenUserMailboxConsole={openEditMailboxModal}
               isSuperAdminSession={isSuperAdminSession}
               onSuperAdminSwitchMailbox={onSuperAdminSwitchMailbox}
+              landingCompanyConfig={landingCompanyConfig}
+              onUpdateLandingCompanyConfig={onUpdateLandingCompanyConfig}
+              onUpdateDomainWhiteLabel={onUpdateDomainWhiteLabel}
               onNotify={onNotify}
             />
           )}

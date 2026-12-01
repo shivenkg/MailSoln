@@ -178,12 +178,12 @@ export const FROM_SCRATCH_PREREQUISITES: FromScratchPrerequisite[] = [
   {
     id: 'FS-12',
     phase: '05. Migration & Governance',
-    title: 'Tenant, Mailbox, Alias & Quota Provisioning Inventory (CSV)',
+    title: 'Tenant, Domain 26-Module SaaS Entitlements, Domain White-Labeling, Company Footer, Mailbox, Gender & Quota Inventory (CSV)',
     owner: 'IT Ops / Admin',
     requiredFor: 'Stages 03, 04, 10',
     details:
-      'Approved spreadsheet/CSV listing all initial users, roles (super_admin, tenant_admin, member), shared mailboxes, aliases, legal-hold flags, and per-seat GB quotas before initial provisioning.',
-    prepCommand: 'head -n 5 ./provisioning-inventory.csv # Columns: email,display_name,role,quota_gb,legal_hold',
+      'Approved spreadsheet/CSV listing all initial users, gender (Female, Male, Non-Binary, Prefer not to say for bespoke SVG avatars), roles (super_admin, tenant_admin, member), domain-wise 26-module SaaS entitlements, per-domain customer white-label brand names & logos (white_label_json), SaaS Admin landing page company footer details & existing-customer landing page toggle (show_product_landing), shared mailboxes, aliases, legal-hold flags, and flexible per-seat GB quotas (25–500 GB) before initial provisioning.',
+    prepCommand: 'head -n 5 ./provisioning-inventory.csv # Columns: email,display_name,gender,role,quota_gb,domain_brand_name,legal_hold',
   },
   {
     id: 'FS-13',

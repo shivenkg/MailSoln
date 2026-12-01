@@ -354,7 +354,10 @@ export function generateSaasLicenseKey(slug: string, plan: SaasLicensePlan): str
 
 export function getEffectiveSaasLicense(tenant: Tenant): SaasLicenseConfig {
   if (tenant.saasLicense) {
-    return tenant.saasLicense;
+    return {
+      ...tenant.saasLicense,
+      showProductLandingPage: tenant.saasLicense.showProductLandingPage ?? true,
+    };
   }
 
   const preset = SAAS_PLAN_PRESETS[tenant.plan] ?? SAAS_PLAN_PRESETS['Enterprise Business'];
@@ -381,6 +384,7 @@ export function getEffectiveSaasLicense(tenant: Tenant): SaasLicenseConfig {
     pricePerSeatUsd: preset.pricePerSeatUsd,
     renewalDate: '2027-03-31',
     enforceSeatCap: true,
+    showProductLandingPage: true,
     primaryTenantAdminEmail: existingAdmin?.email,
   };
 }

@@ -44,6 +44,7 @@ interface MailboxAuthScreenProps {
   onCycleThemeMode: () => void;
   onRetryStatus: () => void;
   onAuthenticated: (session: AuthSessionResult) => void;
+  onOpenProductLanding?: () => void;
 }
 
 export function MailboxAuthScreen({
@@ -55,6 +56,7 @@ export function MailboxAuthScreen({
   onCycleThemeMode,
   onRetryStatus,
   onAuthenticated,
+  onOpenProductLanding,
 }: MailboxAuthScreenProps) {
   const requiresInitialSetup = Boolean(authStatus?.requiresInitialSetup);
   const directoryAccounts = authStatus?.directoryAccounts ?? [];
@@ -299,21 +301,33 @@ export function MailboxAuthScreen({
           </span>
         </div>
 
-        <button
-          type="button"
-          onClick={onCycleThemeMode}
-          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border border-slate-200 dark:border-slate-800 text-xs font-medium text-slate-600 hover:text-slate-950 hover:bg-slate-100 dark:text-slate-300 dark:hover:text-white dark:hover:bg-slate-900 transition-colors cursor-pointer"
-          aria-label={`Switch theme mode, currently ${themeMode}`}
-        >
-          {themeMode === 'light' ? (
-            <Sun className="w-3.5 h-3.5" />
-          ) : themeMode === 'dark' ? (
-            <Moon className="w-3.5 h-3.5" />
-          ) : (
-            <Monitor className="w-3.5 h-3.5" />
+        <div className="flex items-center gap-2">
+          {onOpenProductLanding && (
+            <button
+              type="button"
+              onClick={onOpenProductLanding}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border border-blue-200 dark:border-blue-900/70 bg-blue-50/70 dark:bg-blue-950/40 text-xs font-medium text-blue-700 dark:text-blue-300 hover:bg-blue-100/80 dark:hover:bg-blue-900/50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <ArrowLeft className="w-3.5 h-3.5" />
+              <span>Product &amp; Pricing Deck</span>
+            </button>
           )}
-          <span className="capitalize">{themeMode}</span>
-        </button>
+          <button
+            type="button"
+            onClick={onCycleThemeMode}
+            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border border-slate-200 dark:border-slate-800 text-xs font-medium text-slate-600 hover:text-slate-950 hover:bg-slate-100 dark:text-slate-300 dark:hover:text-white dark:hover:bg-slate-900 transition-colors cursor-pointer"
+            aria-label={`Switch theme mode, currently ${themeMode}`}
+          >
+            {themeMode === 'light' ? (
+              <Sun className="w-3.5 h-3.5" />
+            ) : themeMode === 'dark' ? (
+              <Moon className="w-3.5 h-3.5" />
+            ) : (
+              <Monitor className="w-3.5 h-3.5" />
+            )}
+            <span className="capitalize">{themeMode}</span>
+          </button>
+        </div>
       </header>
 
       {/* Main Centered Auth Grid */}

@@ -589,7 +589,38 @@ export interface SaasLicenseConfig {
   pricePerSeatUsd: number;
   renewalDate: string;
   enforceSeatCap: boolean;
+  showProductLandingPage?: boolean;
   primaryTenantAdminEmail?: string;
+  updatedAt?: string;
+  updatedBy?: string;
+}
+
+export interface LandingPageCompanyConfig {
+  companyName: string;
+  productName: string;
+  logoUrl: string;
+  tagline: string;
+  description: string;
+  headquartersAddress: string;
+  regionalOffices: string;
+  salesEmail: string;
+  supportEmail: string;
+  phone: string;
+  websiteUrl: string;
+  registrationText: string;
+  copyrightText: string;
+  updatedAt?: string;
+  updatedBy?: string;
+}
+
+export interface DomainWhiteLabelConfig {
+  enabled: boolean;
+  brandName: string;
+  companyName: string;
+  logoUrl: string;
+  tagline: string;
+  supportEmail?: string;
+  customerSuggestionNote?: string;
   updatedAt?: string;
   updatedBy?: string;
 }
@@ -605,6 +636,7 @@ export interface CustomDomain {
   records: DnsRecord[];
   enabledFeatures?: DomainFeatureKey[];
   assignedTenantAdminEmail?: string;
+  whiteLabel?: DomainWhiteLabelConfig;
 }
 
 export type MailboxProtocolOption = 'Webmail' | 'IMAP' | 'ActiveSync' | 'SMTP Auth' | 'POP3';

@@ -210,6 +210,32 @@ export const USER_JOURNEYS: UserJourney[] = [
     ],
     successOutcome: 'False positive resolved in < 60 seconds with full SOC 2 evidentiary trail.',
   },
+  {
+    id: 'jrn-4',
+    title: '04. SaaS Engine Domain-Wise 26-Module Entitlement & Super Admin 1-Click Mailbox Switchover',
+    actor: 'Platform Super Admin',
+    trigger: 'Super Admin configures per-domain feature entitlements in the SaaS Engine and performs a 1-click troubleshooting login into a user mailbox.',
+    steps: [
+      'Super Admin opens the SaaS Engine (visible exclusively to Super Admin; hidden from Tenant Admins) and selects a specific verified domain (e.g., ops.acme-corp.com) to customize its 26-module entitlement matrix across Webmail, AI & Search, Security & DLP, Compliance, Identity & RBAC, and Collaboration.',
+      'Applies a preset or toggles granular features (e.g., Gemini AI Thread Summarization, Document Classification & DLP Enforcement, WORM Journaling, or CalDAV Room Booking) with real-time license validity and seat-cap enforcement.',
+      'Triggers 1-Click Mailbox Switchover from the top header switcher, avatar hover menu, or Users & Mailboxes directory table to seamlessly authenticate into any user mailbox across tenants without password resets.',
+      'Inspects the target user’s gender-tailored SVG mailbox avatar, verifies domain-scoped feature availability, and clicks Return to Super Admin in 1 click while all switchover events are recorded in the immutable Audit Log.',
+    ],
+    successOutcome: 'Zero-friction multi-tenant support and per-domain commercial feature governance with 100% audit accountability.',
+  },
+  {
+    id: 'jrn-5',
+    title: '05. Product Landing & Sales Deck, SaaS Pricing Simulator, Editable Company Footer & Domain-Based Mailbox White-Labeling',
+    actor: 'Prospective Buyer / Customer Domain User / Platform Super Admin',
+    trigger: 'Unauthenticated visitor opens AlphaNova Mail (starts on Product Landing Page by default), models SaaS pricing, and authenticates into a domain-white-labeled mailbox.',
+    steps: [
+      'Visitor lands on the animated Sales & Marketing Deck Product Landing Page by default, explores interactive product story slides, and uses the live SaaS Pricing & Flexible Capacity Calculator to adjust user seats (10–25,000), per-mailbox storage quota (25 GB / 50 GB / 100 GB / 250 GB / 500 GB with pooled TB total), and Monthly vs. 15%-discounted Annual billing.',
+      'Visitor enters their email address in the embedded Login Console; the platform automatically resolves the @domain against the Domain White-Label Registry (e.g., acme-corp.com, northstarfin.com, kestrelbio.eu) and dynamically renders the customer’s brand name, tagline, accent color, and custom SVG/uploaded logo.',
+      'Customer can click White-Label by @domain on the landing login card or inside the authenticated mailbox Avatar Menu to suggest or apply their organization’s custom brand name and logo (custom upload, image URL, or SVG emblem preset) for their mailbox domain.',
+      'Super Admin manages the Landing Page Footer & Company Profile (company logo, brand name, headquarters, regional offices, sales/support emails, phone, compliance badges, and copyright) from the SaaS Engine, and can toggle off the Product Landing Page for existing customers so returning tenants go straight to the dedicated login console.',
+    ],
+    successOutcome: 'Seamless self-service SaaS conversion, customizable corporate footer governance, and instant per-domain white-labeled mailbox identity.',
+  },
 ];
 
 export const REQUIREMENTS_MATRIX: RequirementGroup[] = [
@@ -224,19 +250,33 @@ export const REQUIREMENTS_MATRIX: RequirementGroup[] = [
   },
   {
     category: 'Functional',
-    domain: 'Webmail & Unified Collaboration',
+    domain: 'Webmail, Adaptive Hover UX & Unified Collaboration',
     requirements: [
-      'Responsive 3-pane desktop/tablet/mobile webmail with conversation threading, rich compose, signatures, scheduled send, and 5-second undo send.',
-      'CalDAV shared calendars & resource room booking, CardDAV Global Address List (GAL), and linked VTODO task management.',
-      'Sub-second OpenSearch full-text search across headers, bodies, and asynchronously extracted attachment text.',
+      'Responsive 3-pane desktop/tablet/mobile webmail with conversation threading, rich compose, signatures, scheduled send, 5-second undo send, message recall, and print/PDF export with optional user bookmarks.',
+      'Adaptive hover UI: enclosed toolbar and header action buttons display only their icon by default and smoothly slide their text label out on the left side of the icon on mouse hover; hovering over user avatars reveals comprehensive profile and governance menus.',
+      'Role-gated floating workspace sidemenu rail (visible exclusively to Super Admin and Tenant Admin users, with full module titles and descriptions always displayed) plus auto-fitting window minimize/restore and dual Light/Dark accent color themes.',
+      'Gender-aware bespoke SVG mailbox avatars dynamically generated from each user’s full name and gender selection (Female, Male, Non-Binary, Prefer not to say) across the directory, thread headers, and account switchers.',
+      'CalDAV shared calendars & resource room booking, CardDAV Global Address List (GAL), linked VTODO task management, and Gemini AI thread summarization & quick folder categorization.',
     ],
   },
   {
     category: 'Functional',
-    domain: 'Multi-Tenant Administration & Compliance',
+    domain: 'SaaS Engine, Multi-Tenant Administration & Compliance',
     requirements: [
-      'Delegated RBAC (Super Admin, Tenant Admin, Security Auditor, Member) with SCIM 2.0 / Entra ID / OIDC / FIDO2 passkeys.',
-      'Real-time Message Trace, Quarantine Release/Purge, DLP outbound scanning, WORM 7-year compliance journaling, and Legal Hold.',
+      'SaaS Commercial & Domain Entitlement Engine (Super Admin exclusive) governing seat caps, license validity windows, and all 26 platform capabilities on a per-domain basis across 6 functional categories.',
+      'Super Admin 1-Click Mailbox Switchover enabling instant passwordless impersonation into any user mailbox across tenants with a 1-click Return to Super Admin action and immutable SUPERADMIN_MAILBOX_SWITCHOVER audit logging.',
+      'Delegated RBAC (Super Admin, Tenant Admin, Security Auditor, Member) with domain-scoped administrative boundaries, DNS access levels, and per-mailbox protocol & DLP document classification overrides.',
+      'Real-time Message Trace, Quarantine Release/Purge, DLP outbound scanning, WORM 7-year compliance journaling, Legal Hold, and automated 80%/90%/100% mailbox quota alerting.',
+    ],
+  },
+  {
+    category: 'Functional',
+    domain: 'Product Landing Deck, Interactive SaaS Pricing & Domain White-Labeling',
+    requirements: [
+      'Animated Sales & Marketing Deck Product Landing Page displayed as the default initial experience for unauthenticated visitors, featuring an embedded mailbox Login / First-Time Password Setup / Recovery console and a Super Admin toggle to switch off the landing page for existing customers.',
+      'Interactive SaaS Pricing & Flexible Capacity Calculator allowing buyers to model SaaS plan tiers (Growth, Enterprise Business, Enterprise Sovereign), seat counts (10–25,000 users), per-mailbox storage quotas (25 GB, 50 GB, 100 GB, 250 GB, or 500 GB with real-time total TB storage pool calculation), and Monthly vs. Annual (15% discount) billing cycles.',
+      'SaaS Admin editable Landing Page Footer & Company Profile allowing Super Admin to customize the corporate footer logo (file upload, URL, or vector preset), legal company name, tagline, headquarters address, regional offices, sales/support contacts, compliance attestations, and copyright notice.',
+      'Domain-Based Customer Mailbox White-Labeling resolving each mailbox’s @domain to apply the customer-suggested logo and brand name across the login screen and authenticated webmail header, complete with customer self-service suggestion modals and Super Admin Domain White-Label Studio governance.',
     ],
   },
   {
@@ -562,32 +602,40 @@ export const ARCHITECTURE_DIAGRAMS: ArchitectureDiagramSpec[] = [
   },
   {
     id: 'diag-auth',
-    title: '05. Authentication, Passkey MFA & OAuth2 XOAUTH2 Flow',
-    subtitle: 'Zero legacy Basic Auth across webmail, admin APIs, Dovecot IMAP, and Postfix SMTP submission',
+    title: '05. Authentication, Passkey MFA, Domain White-Labeling, SaaS Entitlement & 1-Click Switchover Flow',
+    subtitle: 'Product Landing Page governance, @domain customer white-label resolution, zero legacy Basic Auth, and Super Admin 1-Click Mailbox Switchover',
     mermaid: `sequenceDiagram
   autonumber
-  participant Client as Browser / Mail Client
+  participant Client as Browser / Landing Deck & Mail Client
   participant IdP as AlphaNova OIDC / Enterprise IdP
   participant GW as API Gateway / Dovecot Auth
   participant Redis as Redis Session Store
-  participant PG as PostgreSQL RBAC & Audit
+  participant PG as PostgreSQL RBAC, White-Label, SaaS Engine & Audit
 
+  Client->>GW: Load Entry Route (Check show_product_landing & company_footer_json)
+  GW->>PG: Resolve @domain White-Label Brand Name & Logo (white_label_json)
+  GW-->>Client: Render Domain-Branded Login Console + Editable Company Footer
   Client->>IdP: Authorization Code + PKCE Login Request
   IdP->>Client: WebAuthn FIDO2 Passkey / TOTP MFA Challenge
   Client->>IdP: Signed Cryptographic Assertion
   IdP-->>Client: Short-lived JWT Access Token (15m) + Rotating Refresh Token
   Client->>GW: Request with Bearer JWT (Webmail) or XOAUTH2 (IMAP/SMTP)
-  GW->>Redis: Check token revocation list & tenant session status
-  alt Token active & tenant authorized
-    GW->>PG: Verify RBAC scope (Super Admin / Tenant Admin / Member)
-    GW-->>Client: Grant Scoped Access (RLS tenant_id bound)
+  GW->>Redis: Check token revocation list & tenant SaaS license validity
+  alt Token active & tenant license valid
+    GW->>PG: Verify RBAC scope + 26-Module Domain Feature Entitlements + White-Label Header
+    GW-->>Client: Grant Scoped Access (RLS tenant_id + domain features + customer brand logo)
+  else Super Admin 1-Click Mailbox Switchover
+    Client->>GW: POST /api/auth/switch-mailbox (Super Admin Bearer JWT)
+    GW->>PG: Verify Super Admin role & record SUPERADMIN_MAILBOX_SWITCHOVER audit log
+    GW-->>Client: Issue Impersonated Mailbox Session Token + 1-Click Return Context
   else User suspended via Admin or SCIM
     Redis-->>GW: REVOKED
     GW-->>Client: 401 Unauthorized / IMAP BYE (Socket terminated under 2s)
   end`,
     explanation: [
-      'Elimination of Static Passwords: Desktop and mobile clients authenticate to IMAP (993) and SMTP Submission (587) via OAuth2 XOAUTH2/OAUTHBEARER rather than reusable app passwords.',
-      'Defense Against Session Hijacking: Short-lived 15-minute access tokens paired with rotating refresh tokens and Redis-backed instant revocation ensure compromised devices lose both webmail and IMAP access immediately.',
+      'Product Landing Page & Domain White-Label Resolution: Unauthenticated visitors start on the animated Product Landing Page (unless switched off for existing customers by Super Admin), where entering an email address dynamically resolves the customer’s @domain brand name and custom logo from white_label_json.',
+      'Domain-Scoped SaaS Entitlement & 1-Click Switchover: Every session resolves the user’s domain against the 26-module SaaS Engine matrix and renders the customer’s white-labeled mailbox header, while Super Admins can execute audited 1-click switchovers into any user mailbox and return in a single click.',
+      'Elimination of Static Passwords & Instant Revocation: Short-lived 15-minute access tokens paired with OAuth2 XOAUTH2/OAUTHBEARER and Redis-backed instant revocation ensure compromised devices lose both webmail and IMAP access immediately.',
     ],
   },
 ];
@@ -602,23 +650,23 @@ export const MOSCOW_MATRIX: MoscowItem[] = [
   },
   {
     priority: 'Must Have',
-    module: 'Multi-Tenant Control Plane & Webmail',
+    module: 'Multi-Tenant Control Plane, Adaptive Webmail & Avatars',
     capabilities:
-      'Tenant isolation (PostgreSQL RLS), custom domain DNS verification, mailbox provisioning, quotas, modern 3-pane React webmail (compose, thread view, search, folders, attachments, undo send), OIDC + FIDO2 MFA.',
+      'Tenant isolation (PostgreSQL RLS), custom domain DNS verification, mailbox provisioning with gender-aware SVG avatars, adaptive slide-left hover action buttons, role-gated floating sidemenu rail (Super Admin & Tenant Admin), OIDC + FIDO2 MFA.',
     milestone: 'MVP (Months 1–4)',
   },
   {
     priority: 'Should Have',
-    module: 'Collaboration & Enterprise Admin',
+    module: 'SaaS Engine 26-Module Entitlements, Landing Deck, Pricing Simulator & Domain White-Labeling',
     capabilities:
-      'CalDAV/CardDAV shared calendars, resource room booking, GAL contacts, task management, shared mailboxes, message trace, quarantine release, delegated RBAC, immutable audit logs.',
+      'Animated Sales & Marketing Deck Product Landing Page (default entry screen with Super Admin toggle to bypass for existing customers), interactive SaaS Pricing Calculator (seat count, 25–500 GB mailbox size, Monthly/Annual billing), SaaS Admin editable Company Details & Logo Footer, domain-based customer mailbox white-labeling (custom logo & brand name per @domain), 26-module domain entitlement matrix, and Super Admin 1-click mailbox switchover.',
     milestone: 'V1 Commercial (Months 5–8)',
   },
   {
     priority: 'Could Have',
-    module: 'Enterprise Identity & Compliance',
+    module: 'Enterprise Identity, AI Triage & Compliance',
     capabilities:
-      'SCIM 2.0 provisioning (Entra ID / Okta), SAML 2.0 SSO, WORM email journaling, DLP regex/ML scanning, legal hold, eDiscovery PST/EML export, Google Workspace & Exchange IMAP migration engine.',
+      'Gemini AI thread summarization & quick category suggestions, SCIM 2.0 provisioning (Entra ID / Okta), SAML 2.0 SSO, WORM email journaling, DLP document classification enforcement, legal hold, eDiscovery EML/MBOX/JSON/PDF export.',
     milestone: 'V2 Enterprise (Months 9–14)',
   },
   {
@@ -660,25 +708,25 @@ export const COMPETITOR_MATRIX: CompetitorRow[] = [
 export const PRICING_TIERS: PricingTier[] = [
   {
     name: 'Growth Business',
-    audience: 'For early-stage & mid-market teams',
-    priceMonthly: '$5 / user / mo',
-    mailboxQuota: '50 GB / mailbox · 10 custom domains',
+    audience: 'For early-stage & mid-market teams (15% off on Annual billing)',
+    priceMonthly: '$5 / user / mo (Base 25–50 GB)',
+    mailboxQuota: 'Flexible 25 GB – 500 GB / mailbox · 10 custom domains · @domain white-labeling',
     compliance: 'SPF/DKIM/DMARC, MTA-STS, 30-day audit log',
     sla: '99.9% uptime SLO',
   },
   {
     name: 'Enterprise Business',
-    audience: 'For scaling multi-department operations',
-    priceMonthly: '$8 / user / mo',
-    mailboxQuota: '100 GB / mailbox · Unlimited domains & shared mailboxes',
+    audience: 'For scaling multi-department operations (15% off on Annual billing)',
+    priceMonthly: '$8 / user / mo (Base 100 GB)',
+    mailboxQuota: 'Flexible 25 GB – 500 GB / mailbox · Unlimited domains & full @domain white-label branding',
     compliance: 'SAML/OIDC SSO, SCIM 2.0, DLP, 1-year audit & message trace',
     sla: '99.95% uptime SLO',
   },
   {
     name: 'Enterprise Sovereign',
-    audience: 'For regulated finance, healthcare & defense',
-    priceMonthly: '$12 / user / mo',
-    mailboxQuota: 'Unlimited archive · Regional data residency pinning',
+    audience: 'For regulated finance, healthcare & defense (15% off on Annual billing)',
+    priceMonthly: '$12 / user / mo (Base 250–500 GB)',
+    mailboxQuota: 'Up to 500 GB+ / mailbox & unlimited archive · Regional data residency pinning & white-label studio',
     compliance: '7-year WORM journaling, Legal Hold, eDiscovery, BYOK KMS',
     sla: '99.99% multi-region HA SLO',
   },
@@ -700,45 +748,61 @@ export const POSTGRES_MIGRATION_SQL = `-- Migration: 0001_initial_multitenant_em
 CREATE EXTENSION IF NOT EXISTS "pgcrypto";
 CREATE EXTENSION IF NOT EXISTS "citext";
 
--- 1. Tenants & Organizations
+-- 1. Tenants, SaaS Commercial Licenses, Landing Page Governance & Editable Company Footer
 CREATE TABLE tenants (
-    id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    slug            CITEXT NOT NULL UNIQUE,
-    name            TEXT NOT NULL,
-    plan_tier       TEXT NOT NULL CHECK (plan_tier IN ('growth', 'business', 'sovereign')),
-    data_region     TEXT NOT NULL,
-    kms_key_arn     TEXT NOT NULL,
-    status          TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'suspended', 'offboarding')),
-    created_at      TIMESTAMPTZ NOT NULL DEFAULT now()
+    id                          UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    slug                        CITEXT NOT NULL UNIQUE,
+    name                        TEXT NOT NULL,
+    plan_tier                   TEXT NOT NULL CHECK (plan_tier IN ('growth', 'business', 'sovereign')),
+    billing_cycle               TEXT NOT NULL DEFAULT 'annual' CHECK (billing_cycle IN ('monthly', 'annual')),
+    data_region                 TEXT NOT NULL,
+    kms_key_arn                 TEXT NOT NULL,
+    seats_licensed              INT NOT NULL DEFAULT 250,
+    default_mailbox_quota_gb    INT NOT NULL DEFAULT 100 CHECK (default_mailbox_quota_gb IN (25, 50, 100, 250, 500)),
+    enforce_seat_cap            BOOLEAN NOT NULL DEFAULT true,
+    show_product_landing        BOOLEAN NOT NULL DEFAULT true, -- Super Admin toggle to show/bypass Product Landing Page for existing customers
+    license_valid_from          DATE NOT NULL DEFAULT CURRENT_DATE,
+    license_valid_until         DATE NOT NULL DEFAULT (CURRENT_DATE + INTERVAL '1 year'),
+    saas_entitlements           JSONB NOT NULL DEFAULT '{}'::jsonb, -- 26-module tenant baseline entitlements
+    landing_company_footer_json JSONB NOT NULL DEFAULT '{}'::jsonb, -- SaaS Admin editable landing page company profile, logo, offices & compliance footer
+    theme_config_json           JSONB NOT NULL DEFAULT '{}'::jsonb, -- Tenant light/dark accent & mode policy
+    status                      TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'trial', 'grace_period', 'suspended', 'offboarding')),
+    created_at                  TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
--- 2. Custom Domains & DNS Cryptographic Verification
+-- 2. Custom Domains, DNS Cryptographic Verification, Per-Domain 26-Module SaaS Entitlements & Domain White-Labeling
 CREATE TABLE domains (
-    id                  UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    tenant_id           UUID NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
-    fqdn                CITEXT NOT NULL UNIQUE,
-    is_primary          BOOLEAN NOT NULL DEFAULT false,
-    dkim_selector       TEXT NOT NULL,
-    dkim_public_key     TEXT NOT NULL,
-    dkim_kms_secret_ref TEXT NOT NULL,
-    spf_verified        BOOLEAN NOT NULL DEFAULT false,
-    dkim_verified       BOOLEAN NOT NULL DEFAULT false,
-    dmarc_verified      BOOLEAN NOT NULL DEFAULT false,
-    mta_sts_mode        TEXT NOT NULL DEFAULT 'testing' CHECK (mta_sts_mode IN ('none', 'testing', 'enforce')),
-    verified_at         TIMESTAMPTZ,
-    created_at          TIMESTAMPTZ NOT NULL DEFAULT now()
+    id                      UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    tenant_id               UUID NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+    fqdn                    CITEXT NOT NULL UNIQUE,
+    is_primary              BOOLEAN NOT NULL DEFAULT false,
+    dkim_selector           TEXT NOT NULL,
+    dkim_public_key         TEXT NOT NULL,
+    dkim_kms_secret_ref     TEXT NOT NULL,
+    spf_verified            BOOLEAN NOT NULL DEFAULT false,
+    dkim_verified           BOOLEAN NOT NULL DEFAULT false,
+    dmarc_verified          BOOLEAN NOT NULL DEFAULT false,
+    mta_sts_mode            TEXT NOT NULL DEFAULT 'testing' CHECK (mta_sts_mode IN ('none', 'testing', 'enforce')),
+    feature_entitlements    JSONB NOT NULL DEFAULT '{}'::jsonb, -- Domain-wise 26-module SaaS entitlement overrides
+    white_label_json        JSONB NOT NULL DEFAULT '{}'::jsonb, -- Customer-suggested @domain white-label brand name, logo URI/SVG, tagline & accent color
+    verified_at             TIMESTAMPTZ,
+    created_at              TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 CREATE INDEX idx_domains_tenant ON domains(tenant_id);
 
--- 3. Users, Mailboxes, Aliases & Shared Mailboxes
+-- 3. Users, Gender-Aware Avatars, Delegated RBAC, Mailboxes & Shared Mailboxes
 CREATE TABLE users (
     id                  UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     tenant_id           UUID NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
     primary_email       CITEXT NOT NULL UNIQUE,
     display_name        TEXT NOT NULL,
+    gender              TEXT NOT NULL DEFAULT 'Prefer not to say' CHECK (gender IN ('Female', 'Male', 'Non-Binary', 'Prefer not to say')),
+    avatar_uri          TEXT, -- Gender-aware deterministic SVG data URI
     password_hash       TEXT, -- Argon2id (nullable if SSO-only)
     mfa_enforced        BOOLEAN NOT NULL DEFAULT true,
     role                TEXT NOT NULL DEFAULT 'member' CHECK (role IN ('super_admin', 'tenant_admin', 'auditor', 'member')),
+    rbac_scope_json     JSONB NOT NULL DEFAULT '{}'::jsonb, -- Allowed domains, DNS access level & module permissions
+    dlp_policy_json     JSONB NOT NULL DEFAULT '{}'::jsonb, -- Per-mailbox protocol, attachment MB & classification limits
     status              TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'suspended', 'legal_hold')),
     scim_external_id    TEXT,
     created_at          TIMESTAMPTZ NOT NULL DEFAULT now()
@@ -847,15 +911,38 @@ export function buildFullMarkdownExport(): string {
     (m) => `| ${m.priority} | ${m.module} | ${m.capabilities} | ${m.milestone} |`
   ).join('\n');
 
+  const journeySections = USER_JOURNEYS.map(
+    (j) => `#### ${j.title} (${j.actor})\n- **Trigger**: ${j.trigger}\n${j.steps.map((s, idx) => `  ${idx + 1}. ${s}`).join('\n')}\n- **Success Outcome**: ${j.successOutcome}`
+  ).join('\n\n');
+
+  const requirementSections = REQUIREMENTS_MATRIX.map(
+    (r) => `#### [${r.category}] ${r.domain}\n${r.requirements.map((req) => `- ${req}`).join('\n')}`
+  ).join('\n\n');
+
+  const pricingRows = PRICING_TIERS.map(
+    (p) => `| ${p.name} | ${p.priceMonthly} | ${p.mailboxQuota} | ${p.compliance} | ${p.sla} |`
+  ).join('\n');
+
   return `# AlphaNova Mail — Master PRD, System Architecture, PostgreSQL Schema & Production Deployment Manual
 
 ## Phase 1: Product Discovery & Requirements (PRD)
 
 ### Vision & Positioning
-AlphaNova Mail is a cloud-neutral, multi-tenant enterprise email and collaboration platform delivering Microsoft Exchange-grade governance, compliance journaling, and reliability without hyperscaler lock-in.
+AlphaNova Mail is a cloud-neutral, multi-tenant enterprise email and collaboration platform delivering Microsoft Exchange-grade governance, compliance journaling, domain-based customer mailbox white-labeling, and an interactive SaaS sales-and-marketing landing deck without hyperscaler lock-in.
 
 ### Target Segments
 ${TARGET_SEGMENTS.map((s) => `- **${s.segment}** (${s.seatRange}): ${s.primaryPain} — *Model*: ${s.deploymentModel}`).join('\n')}
+
+### Core User Journeys
+${journeySections}
+
+### Functional & Non-Functional Requirements Matrix
+${requirementSections}
+
+### Commercial SaaS Pricing & Flexible Capacity Tiers
+| Tier | Base Monthly / Annual Rate | Flexible Mailbox Quota & White-Labeling | Security & Compliance | Target SLA |
+| --- | --- | --- | --- | --- |
+${pricingRows}
 
 ### MoSCoW Feature Roadmap
 | Priority | Module | Core Capabilities | Milestone |
