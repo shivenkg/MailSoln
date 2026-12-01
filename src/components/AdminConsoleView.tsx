@@ -2761,8 +2761,8 @@ export function AdminConsoleView({
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80 font-mono">
-                      {tenant.auditLogs.map((log) => (
-                        <tr key={log.id} className="hover:bg-slate-50/70 dark:hover:bg-slate-900/40">
+                      {tenant.auditLogs.map((log, idx) => (
+                        <tr key={`${log.id}-${idx}`} className="hover:bg-slate-50/70 dark:hover:bg-slate-900/40">
                           <td className="py-2.5 pl-5 pr-3 tabular-nums text-slate-500 whitespace-nowrap">
                             {log.timestamp}
                           </td>

@@ -1545,12 +1545,14 @@ export function MailView({
             <button
               type="button"
               onClick={() => setShowSettingsModal(true)}
-              className="group/rulesbtn inline-flex items-center gap-1 p-1 rounded text-xs font-medium text-slate-600 hover:text-slate-900 hover:bg-slate-200/60 dark:text-slate-400 dark:hover:text-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+              className="group/rulesbtn inline-flex items-center p-1 rounded text-xs font-medium text-slate-600 hover:text-slate-900 hover:bg-slate-200/60 dark:text-slate-400 dark:hover:text-slate-100 dark:hover:bg-slate-800 transition-all duration-200 cursor-pointer"
               title="Rules & automated inbox filters"
               aria-label="Rules"
             >
-              <SlidersHorizontal className="w-3.5 h-3.5" />
-              <span className="hidden group-hover/rulesbtn:inline">Rules</span>
+              <span className="max-w-0 overflow-hidden opacity-0 translate-x-1.5 group-hover/rulesbtn:max-w-[90px] group-hover/rulesbtn:opacity-100 group-hover/rulesbtn:translate-x-0 group-hover/rulesbtn:mr-1 transition-all duration-200 ease-out whitespace-nowrap">
+                Rules
+              </span>
+              <SlidersHorizontal className="w-3.5 h-3.5 shrink-0" />
             </button>
           </div>
         </div>
@@ -2499,20 +2501,22 @@ export function MailView({
               aria-expanded={showSearchFilterMenu}
               aria-label="Filter search results by date range or sender"
               title="Filter search results by date range or sender"
-              className={`group/filterbtn inline-flex items-center gap-1 px-2 py-1.5 rounded-md border text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              className={`group/filterbtn inline-flex items-center px-2 py-1.5 rounded-md border text-xs font-medium transition-all duration-200 whitespace-nowrap shrink-0 cursor-pointer ${
                 showSearchFilterMenu || activeSearchFilterCount > 0
                   ? 'border-blue-600 bg-blue-50 text-blue-800 dark:bg-blue-950/60 dark:text-blue-200'
                   : 'border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
               }`}
             >
-              <SlidersHorizontal className="w-3.5 h-3.5" />
-              <span className="hidden group-hover/filterbtn:inline">Filter</span>
+              <span className="max-w-0 overflow-hidden opacity-0 translate-x-1.5 group-hover/filterbtn:max-w-[90px] group-hover/filterbtn:opacity-100 group-hover/filterbtn:translate-x-0 group-hover/filterbtn:mr-1.5 transition-all duration-200 ease-out whitespace-nowrap">
+                Filter
+              </span>
+              <SlidersHorizontal className="w-3.5 h-3.5 shrink-0" />
               {activeSearchFilterCount > 0 && (
-                <span className="font-mono tabular-nums text-[11px]">
+                <span className="ml-1 font-mono tabular-nums text-[11px]">
                   ({activeSearchFilterCount})
                 </span>
               )}
-              <ChevronDown className="w-3 h-3" />
+              <ChevronDown className="ml-1 w-3 h-3 shrink-0" />
             </button>
           </div>
 
@@ -3636,33 +3640,39 @@ export function MailView({
                   type="button"
                   onClick={() => onMoveThreads([selectedThread.id], 'archive')}
                   title="Archive conversation"
-                  className="group/archbtn inline-flex items-center gap-1.5 px-2 py-1.5 rounded text-xs font-medium text-slate-700 hover:bg-slate-200/70 dark:text-slate-200 dark:hover:bg-slate-800 transition-colors whitespace-nowrap cursor-pointer"
+                  className="group/archbtn inline-flex items-center px-2 py-1.5 rounded text-xs font-medium text-slate-700 hover:bg-slate-200/70 dark:text-slate-200 dark:hover:bg-slate-800 transition-all duration-200 whitespace-nowrap cursor-pointer"
                 >
-                  <Archive className="w-3.5 h-3.5" />
-                  <span className="hidden group-hover/archbtn:inline">Archive</span>
+                  <span className="max-w-0 overflow-hidden opacity-0 translate-x-1.5 group-hover/archbtn:max-w-[110px] group-hover/archbtn:opacity-100 group-hover/archbtn:translate-x-0 group-hover/archbtn:mr-1.5 transition-all duration-200 ease-out whitespace-nowrap">
+                    Archive
+                  </span>
+                  <Archive className="w-3.5 h-3.5 shrink-0" />
                 </button>
                 <button
                   type="button"
                   onClick={() => onMoveThreads([selectedThread.id], 'spam')}
                   title="Report conversation as Spam"
-                  className="group/spambtn inline-flex items-center gap-1.5 px-2 py-1.5 rounded text-xs font-medium text-slate-700 hover:bg-slate-200/70 dark:text-slate-200 dark:hover:bg-slate-800 transition-colors whitespace-nowrap cursor-pointer"
+                  className="group/spambtn inline-flex items-center px-2 py-1.5 rounded text-xs font-medium text-slate-700 hover:bg-slate-200/70 dark:text-slate-200 dark:hover:bg-slate-800 transition-all duration-200 whitespace-nowrap cursor-pointer"
                 >
-                  <ShieldAlert className="w-3.5 h-3.5" />
-                  <span className="hidden group-hover/spambtn:inline">Spam</span>
+                  <span className="max-w-0 overflow-hidden opacity-0 translate-x-1.5 group-hover/spambtn:max-w-[90px] group-hover/spambtn:opacity-100 group-hover/spambtn:translate-x-0 group-hover/spambtn:mr-1.5 transition-all duration-200 ease-out whitespace-nowrap">
+                    Spam
+                  </span>
+                  <ShieldAlert className="w-3.5 h-3.5 shrink-0" />
                 </button>
                 <button
                   type="button"
                   onClick={() => onDeleteThreads([selectedThread.id])}
                   title="Delete conversation"
-                  className="group/delbtn inline-flex items-center gap-1.5 px-2 py-1.5 rounded text-xs font-medium text-slate-700 hover:text-red-700 hover:bg-red-50 dark:text-slate-200 dark:hover:text-red-400 dark:hover:bg-red-950/30 transition-colors whitespace-nowrap cursor-pointer"
+                  className="group/delbtn inline-flex items-center px-2 py-1.5 rounded text-xs font-medium text-slate-700 hover:text-red-700 hover:bg-red-50 dark:text-slate-200 dark:hover:text-red-400 dark:hover:bg-red-950/30 transition-all duration-200 whitespace-nowrap cursor-pointer"
                 >
-                  <Trash2 className="w-3.5 h-3.5" />
-                  <span className="hidden group-hover/delbtn:inline">Delete</span>
+                  <span className="max-w-0 overflow-hidden opacity-0 translate-x-1.5 group-hover/delbtn:max-w-[90px] group-hover/delbtn:opacity-100 group-hover/delbtn:translate-x-0 group-hover/delbtn:mr-1.5 transition-all duration-200 ease-out whitespace-nowrap">
+                    Delete
+                  </span>
+                  <Trash2 className="w-3.5 h-3.5 shrink-0" />
                 </button>
                 <button
                   type="button"
                   onClick={() => onToggleMuteThread(selectedThread.id)}
-                  className={`group/mutebtn inline-flex items-center gap-1.5 px-2 py-1.5 rounded text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  className={`group/mutebtn inline-flex items-center px-2 py-1.5 rounded text-xs font-medium transition-all duration-200 whitespace-nowrap shrink-0 cursor-pointer ${
                     selectedThread.isMuted
                       ? 'bg-slate-200/90 text-slate-900 hover:bg-slate-300/80 dark:bg-slate-800 dark:text-slate-100 dark:hover:bg-slate-700'
                       : 'text-slate-700 hover:bg-slate-200/70 dark:text-slate-200 dark:hover:bg-slate-800'
@@ -3673,25 +3683,25 @@ export function MailView({
                       : 'Mute thread: move to Archive and bypass future inbox notifications'
                   }
                 >
-                  {selectedThread.isMuted ? (
-                    <Volume2 className="w-3.5 h-3.5" />
-                  ) : (
-                    <VolumeX className="w-3.5 h-3.5" />
-                  )}
-                  <span className="hidden group-hover/mutebtn:inline">
+                  <span className="max-w-0 overflow-hidden opacity-0 translate-x-1.5 group-hover/mutebtn:max-w-[120px] group-hover/mutebtn:opacity-100 group-hover/mutebtn:translate-x-0 group-hover/mutebtn:mr-1.5 transition-all duration-200 ease-out whitespace-nowrap">
                     {selectedThread.isMuted ? 'Unmute' : 'Mute Thread'}
                   </span>
+                  {selectedThread.isMuted ? (
+                    <Volume2 className="w-3.5 h-3.5 shrink-0" />
+                  ) : (
+                    <VolumeX className="w-3.5 h-3.5 shrink-0" />
+                  )}
                 </button>
                 <button
                   type="button"
                   onClick={() => onToggleRead(selectedThread.id)}
                   title={selectedThread.isUnread ? 'Mark Read' : 'Mark Unread'}
-                  className="group/readbtn inline-flex items-center gap-1.5 px-2 py-1.5 rounded text-xs font-medium text-slate-700 hover:bg-slate-200/70 dark:text-slate-200 dark:hover:bg-slate-800 transition-colors whitespace-nowrap cursor-pointer"
+                  className="group/readbtn inline-flex items-center px-2 py-1.5 rounded text-xs font-medium text-slate-700 hover:bg-slate-200/70 dark:text-slate-200 dark:hover:bg-slate-800 transition-all duration-200 whitespace-nowrap cursor-pointer"
                 >
-                  <MailOpen className="w-3.5 h-3.5" />
-                  <span className="hidden group-hover/readbtn:inline">
+                  <span className="max-w-0 overflow-hidden opacity-0 translate-x-1.5 group-hover/readbtn:max-w-[120px] group-hover/readbtn:opacity-100 group-hover/readbtn:translate-x-0 group-hover/readbtn:mr-1.5 transition-all duration-200 ease-out whitespace-nowrap">
                     {selectedThread.isUnread ? 'Mark Read' : 'Mark Unread'}
                   </span>
+                  <MailOpen className="w-3.5 h-3.5 shrink-0" />
                 </button>
               </div>
 
@@ -3713,11 +3723,13 @@ export function MailView({
                       }.`
                     );
                   }}
-                  className="group/printbtn inline-flex items-center gap-1.5 px-2 py-1.5 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-medium text-slate-700 dark:text-slate-200 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  className="group/printbtn inline-flex items-center px-2 py-1.5 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-medium text-slate-700 dark:text-slate-200 transition-all duration-200 whitespace-nowrap shrink-0 cursor-pointer"
                   title="Print this email conversation"
                 >
-                  <Printer className="w-3.5 h-3.5" />
-                  <span className="hidden group-hover/printbtn:inline">Print</span>
+                  <span className="max-w-0 overflow-hidden opacity-0 translate-x-1.5 group-hover/printbtn:max-w-[80px] group-hover/printbtn:opacity-100 group-hover/printbtn:translate-x-0 group-hover/printbtn:mr-1.5 transition-all duration-200 ease-out whitespace-nowrap">
+                    Print
+                  </span>
+                  <Printer className="w-3.5 h-3.5 shrink-0" />
                 </button>
                 <button
                   type="button"
@@ -3736,26 +3748,30 @@ export function MailView({
                       }.`
                     );
                   }}
-                  className="group/pdfbtn inline-flex items-center gap-1.5 px-2 py-1.5 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-medium text-slate-700 dark:text-slate-200 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  className="group/pdfbtn inline-flex items-center px-2 py-1.5 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-medium text-slate-700 dark:text-slate-200 transition-all duration-200 whitespace-nowrap shrink-0 cursor-pointer"
                   title="Export this email conversation as a PDF document"
                 >
-                  <FileDown className="w-3.5 h-3.5" />
-                  <span className="hidden group-hover/pdfbtn:inline">Export PDF</span>
+                  <span className="max-w-0 overflow-hidden opacity-0 translate-x-1.5 group-hover/pdfbtn:max-w-[110px] group-hover/pdfbtn:opacity-100 group-hover/pdfbtn:translate-x-0 group-hover/pdfbtn:mr-1.5 transition-all duration-200 ease-out whitespace-nowrap">
+                    Export PDF
+                  </span>
+                  <FileDown className="w-3.5 h-3.5 shrink-0" />
                 </button>
                 {selectedThread.messages.length > 0 && (
                   <button
                     type="button"
                     onClick={() => void handleSummarizeThread(Boolean(summaryResult))}
                     disabled={summaryLoading}
-                    className="group/aibtn inline-flex items-center gap-1.5 px-2 py-1.5 rounded bg-blue-700 hover:bg-blue-800 disabled:opacity-60 text-xs font-semibold text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                    className="group/aibtn inline-flex items-center px-2 py-1.5 rounded bg-blue-700 hover:bg-blue-800 disabled:opacity-60 text-xs font-semibold text-white transition-all duration-200 whitespace-nowrap shrink-0 cursor-pointer"
                     title="Use Gemini AI to analyze message body paragraphs and generate a concise 2-sentence thread summary"
                   >
+                    <span className="max-w-0 overflow-hidden opacity-0 translate-x-1.5 group-hover/aibtn:max-w-[130px] group-hover/aibtn:opacity-100 group-hover/aibtn:translate-x-0 group-hover/aibtn:mr-1.5 transition-all duration-200 ease-out whitespace-nowrap">
+                      AI Summarize
+                    </span>
                     {summaryLoading ? (
-                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
                     ) : (
-                      <Sparkles className="w-3.5 h-3.5" />
+                      <Sparkles className="w-3.5 h-3.5 shrink-0" />
                     )}
-                    <span className="hidden group-hover/aibtn:inline">AI Summarize</span>
                   </button>
                 )}
                 {selectedThread.folder !== 'drafts' && selectedThread.folder !== 'scheduled' && (
@@ -3763,25 +3779,29 @@ export function MailView({
                     type="button"
                     onClick={() => void handleAnalyzeQuickCategory(Boolean(quickCatResult))}
                     disabled={quickCatLoading}
-                    className="group/catbtn inline-flex items-center gap-1.5 px-2 py-1.5 rounded border border-blue-200 dark:border-blue-800/80 bg-blue-50/70 dark:bg-blue-950/40 hover:bg-blue-100/70 dark:hover:bg-blue-950/70 disabled:opacity-60 text-xs font-medium text-blue-800 dark:text-blue-200 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                    className="group/catbtn inline-flex items-center px-2 py-1.5 rounded border border-blue-200 dark:border-blue-800/80 bg-blue-50/70 dark:bg-blue-950/40 hover:bg-blue-100/70 dark:hover:bg-blue-950/70 disabled:opacity-60 text-xs font-medium text-blue-800 dark:text-blue-200 transition-all duration-200 whitespace-nowrap shrink-0 cursor-pointer"
                     title="Analyze subject and sender with AI to suggest top-level folders"
                   >
+                    <span className="max-w-0 overflow-hidden opacity-0 translate-x-1.5 group-hover/catbtn:max-w-[140px] group-hover/catbtn:opacity-100 group-hover/catbtn:translate-x-0 group-hover/catbtn:mr-1.5 transition-all duration-200 ease-out whitespace-nowrap">
+                      Quick Category
+                    </span>
                     {quickCatLoading ? (
-                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
                     ) : (
-                      <FolderTree className="w-3.5 h-3.5" />
+                      <FolderTree className="w-3.5 h-3.5 shrink-0" />
                     )}
-                    <span className="hidden group-hover/catbtn:inline">Quick Category</span>
                   </button>
                 )}
                 <button
                   type="button"
                   onClick={() => onCreateTaskFromThread(selectedThread)}
                   title="Add conversation to Tasks"
-                  className="group/taskbtn inline-flex items-center gap-1.5 px-2 py-1.5 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-medium text-slate-700 dark:text-slate-200 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  className="group/taskbtn inline-flex items-center px-2 py-1.5 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-medium text-slate-700 dark:text-slate-200 transition-all duration-200 whitespace-nowrap shrink-0 cursor-pointer"
                 >
-                  <CheckSquare className="w-3.5 h-3.5" />
-                  <span className="hidden group-hover/taskbtn:inline">Add to Tasks</span>
+                  <span className="max-w-0 overflow-hidden opacity-0 translate-x-1.5 group-hover/taskbtn:max-w-[120px] group-hover/taskbtn:opacity-100 group-hover/taskbtn:translate-x-0 group-hover/taskbtn:mr-1.5 transition-all duration-200 ease-out whitespace-nowrap">
+                    Add to Tasks
+                  </span>
+                  <CheckSquare className="w-3.5 h-3.5 shrink-0" />
                 </button>
               </div>
             </div>

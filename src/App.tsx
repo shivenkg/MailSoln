@@ -211,6 +211,12 @@ function formatUtcTimestamp(): string {
   return new Date().toISOString().replace('T', ' ').slice(0, 19);
 }
 
+let uniqueIdSeq = 0;
+function createUniqueId(prefix: string): string {
+  uniqueIdSeq = (uniqueIdSeq + 1) % 1_000_000;
+  return `${prefix}-${Date.now()}-${uniqueIdSeq.toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+}
+
 const THEME_STORAGE_KEY = 'alphanova.theme';
 const MAIL_SETTINGS_STORAGE_KEY = 'alphanova.userMailSettings.v1';
 const ONBOARDING_STORAGE_KEY = 'alphanova.onboardingCompleted.v1';
@@ -1012,7 +1018,7 @@ export default function App() {
 
     const recalledStamp = new Date().toISOString().replace('T', ' ').slice(0, 19) + ' UTC';
     const displayRecalledTime = formatNowTime();
-    const auditLogId = `aud-recall-${Date.now()}`;
+    const auditLogId = createUniqueId('aud-recall');
     const retractedFrom = targetMsg.to.map((r) => r.email);
     const recipientSummary = retractedFrom.join(', ') || 'recipient';
     const isLatestMessage =
@@ -1092,7 +1098,7 @@ export default function App() {
   ) => {
     const created: AutoArchiveRule = {
       ...rule,
-      id: `aa-${Date.now()}`,
+      id: createUniqueId('aa'),
       archivedCount: 0,
       lastRunAt: 'Pending next sync',
       createdAt: new Date().toISOString().slice(0, 10),
@@ -1891,7 +1897,7 @@ export default function App() {
     target: string
   ): Tenant['auditLogs'] => [
     {
-      id: `aud-${Date.now()}`,
+      id: createUniqueId('aud'),
       timestamp: formatUtcTimestamp(),
       actor: CURRENT_USER.email,
       action,
@@ -1922,7 +1928,7 @@ export default function App() {
       .toString(16)
       .padStart(6, '0')}`;
     const entry: JournalCopyEntry = {
-      id: `jrn-${Date.now()}`,
+      id: createUniqueId('jrn'),
       timestamp: formatUtcTimestamp(),
       originalMessageId: meta.originalMessageId,
       direction: meta.direction,
@@ -2129,7 +2135,7 @@ export default function App() {
     const simulatedUsedGb = Number(((limitGb * simulatedPct) / 100).toFixed(1));
 
     const testEvent: QuotaAlertEvent = {
-      id: `qa-test-${Date.now()}`,
+      id: createUniqueId('qa-test'),
       timestamp: nowStamp,
       recipientName: recipient?.name ?? 'Tenant Admin',
       recipientEmail: targetEmail,
@@ -2171,7 +2177,7 @@ export default function App() {
   ) => {
     const created: RetentionPolicy = {
       ...policy,
-      id: `ret-${Date.now()}`,
+      id: createUniqueId('ret'),
       tenantId,
       lastRunAt: 'Scheduled (04:00 UTC)',
       messagesEvaluated: 0,
@@ -2310,7 +2316,7 @@ export default function App() {
   const handleAddAuthProvider = (tenantId: string, provider: NewAuthProviderInput) => {
     const created: AuthProvider = {
       ...provider,
-      id: `idp-${Date.now()}`,
+      id: createUniqueId('idp'),
       tenantId,
       status: 'Pending Test',
       lastTestedAt: 'Not tested yet',
@@ -2502,7 +2508,7 @@ export default function App() {
         if (ten.id !== tenantId) return ten;
         const selector = `m${new Date().getFullYear()}k1`;
         const newDomain = {
-          id: `dom-${Date.now()}`,
+          id: createUniqueId('dom'),
           domain: domainFqdn,
           isPrimary: false,
           status: 'pending' as const,
@@ -2511,7 +2517,7 @@ export default function App() {
           addedAt: new Date().toISOString().slice(0, 10),
           records: [
             {
-              id: `dns-mx-${Date.now()}`,
+              id: createUniqueId('dns-mx'),
               type: 'MX' as const,
               purpose: 'MX' as const,
               host: '@',
@@ -2520,7 +2526,7 @@ export default function App() {
               status: 'pending' as const,
             },
             {
-              id: `dns-spf-${Date.now()}`,
+              id: createUniqueId('dns-spf'),
               type: 'TXT' as const,
               purpose: 'SPF' as const,
               host: '@',
@@ -2528,7 +2534,7 @@ export default function App() {
               status: 'pending' as const,
             },
             {
-              id: `dns-dkim-${Date.now()}`,
+              id: createUniqueId('dns-dkim'),
               type: 'TXT' as const,
               purpose: 'DKIM' as const,
               host: `${selector}._domainkey`,
@@ -2536,7 +2542,7 @@ export default function App() {
               status: 'pending' as const,
             },
             {
-              id: `dns-dmarc-${Date.now()}`,
+              id: createUniqueId('dns-dmarc'),
               type: 'TXT' as const,
               purpose: 'DMARC' as const,
               host: '_dmarc',
@@ -2609,7 +2615,7 @@ export default function App() {
           ...user,
           gender: resolvedGender,
           avatar: buildMailboxAvatar(user.name, resolvedGender),
-          id: `usr-${Date.now()}`,
+          id: createUniqueId('usr'),
           lastLogin: user.welcomeInviteSent
             ? 'Never (Invite Sent)'
             : 'Pending First Login',
@@ -3180,7 +3186,7 @@ export default function App() {
     tenantId: string,
     resource: Omit<ResourceMailbox, 'id' | 'calendarSourceId'>
   ) => {
-    const newResId = `res-${Date.now()}`;
+    const newResId = createUniqueId('res');
     const calSourceId = `cal-${newResId}`;
     const created: ResourceMailbox = {
       ...resource,
@@ -3513,7 +3519,7 @@ export default function App() {
     scope: MailboxExportScope;
     includeAttachmentsMeta: boolean;
   }) => {
-    const jobId = `exp-${Date.now()}`;
+    const jobId = createUniqueId('exp');
     const snapshotThreads = [...threadsRef.current];
     const scoped = filterThreadsForExport(snapshotThreads, options.scope);
     const messagesCount = scoped.reduce((acc, t) => acc + t.messages.length, 0);
@@ -3694,7 +3700,7 @@ export default function App() {
                 ...t,
                 auditLogs: [
                   {
-                    id: `aud-login-${Date.now()}`,
+                    id: createUniqueId('aud-login'),
                     timestamp: formatUtcTimestamp(),
                     actor: session.user.email,
                     action: 'Mailbox Signed In',
@@ -3809,7 +3815,7 @@ export default function App() {
               ...t,
               auditLogs: [
                 {
-                  id: `aud-switchover-${Date.now()}`,
+                  id: createUniqueId('aud-switchover'),
                   timestamp: formatUtcTimestamp(),
                   actor: actorEmail,
                   action: 'SUPERADMIN_MAILBOX_SWITCHOVER',
@@ -3899,7 +3905,7 @@ export default function App() {
                   ...t,
                   auditLogs: [
                     {
-                      id: `aud-logout-${Date.now()}`,
+                      id: createUniqueId('aud-logout'),
                       timestamp: formatUtcTimestamp(),
                       actor: departingUser.email,
                       action: 'Mailbox Signed Out',
@@ -4078,7 +4084,7 @@ export default function App() {
             <button
               type="button"
               onClick={() => setWorkspaceMinimized((prev) => !prev)}
-              className={`group/winbtn inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border text-xs font-medium transition-all whitespace-nowrap shrink-0 cursor-pointer ${
+              className={`group/winbtn inline-flex items-center px-2.5 py-1.5 rounded-md border text-xs font-medium transition-all duration-200 whitespace-nowrap shrink-0 cursor-pointer ${
                 workspaceMinimized
                   ? 'border-blue-300 bg-blue-50/80 text-blue-800 hover:bg-blue-100/80 dark:border-blue-800 dark:bg-blue-950/60 dark:text-blue-200'
                   : 'border-slate-200 dark:border-slate-800 text-slate-600 hover:text-slate-950 hover:bg-slate-100 dark:text-slate-300 dark:hover:text-white dark:hover:bg-slate-900'
@@ -4090,33 +4096,33 @@ export default function App() {
               }
               aria-label={workspaceMinimized ? 'Restore full window size' : 'Minimize window to fit screen'}
             >
-              {workspaceMinimized ? (
-                <Maximize2 className="w-3.5 h-3.5" />
-              ) : (
-                <Minimize2 className="w-3.5 h-3.5" />
-              )}
-              <span className="hidden group-hover/winbtn:inline">
+              <span className="max-w-0 overflow-hidden opacity-0 translate-x-1.5 group-hover/winbtn:max-w-[140px] group-hover/winbtn:opacity-100 group-hover/winbtn:translate-x-0 group-hover/winbtn:mr-1.5 transition-all duration-200 ease-out whitespace-nowrap">
                 {workspaceMinimized ? 'Restore Window' : 'Minimize Window'}
               </span>
+              {workspaceMinimized ? (
+                <Maximize2 className="w-3.5 h-3.5 shrink-0" />
+              ) : (
+                <Minimize2 className="w-3.5 h-3.5 shrink-0" />
+              )}
             </button>
 
             <button
               type="button"
               onClick={handleCycleThemeMode}
-              className="group/themebtn inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border border-slate-200 dark:border-slate-800 text-xs font-medium text-slate-600 hover:text-slate-950 hover:bg-slate-100 dark:text-slate-300 dark:hover:text-white dark:hover:bg-slate-900 transition-all whitespace-nowrap shrink-0 cursor-pointer"
+              className="group/themebtn inline-flex items-center px-2.5 py-1.5 rounded-md border border-slate-200 dark:border-slate-800 text-xs font-medium text-slate-600 hover:text-slate-950 hover:bg-slate-100 dark:text-slate-300 dark:hover:text-white dark:hover:bg-slate-900 transition-all duration-200 whitespace-nowrap shrink-0 cursor-pointer"
               title={`Theme: ${themeMode.charAt(0).toUpperCase() + themeMode.slice(1)} (click to cycle Light / Dark / System)`}
               aria-label={`Switch theme mode, currently ${themeMode}`}
             >
-              {themeMode === 'light' ? (
-                <Sun className="w-3.5 h-3.5" />
-              ) : themeMode === 'dark' ? (
-                <Moon className="w-3.5 h-3.5" />
-              ) : (
-                <Monitor className="w-3.5 h-3.5" />
-              )}
-              <span className="hidden group-hover/themebtn:inline capitalize">
+              <span className="max-w-0 overflow-hidden opacity-0 translate-x-1.5 group-hover/themebtn:max-w-[90px] group-hover/themebtn:opacity-100 group-hover/themebtn:translate-x-0 group-hover/themebtn:mr-1.5 transition-all duration-200 ease-out whitespace-nowrap capitalize">
                 {themeMode}
               </span>
+              {themeMode === 'light' ? (
+                <Sun className="w-3.5 h-3.5 shrink-0" />
+              ) : themeMode === 'dark' ? (
+                <Moon className="w-3.5 h-3.5 shrink-0" />
+              ) : (
+                <Monitor className="w-3.5 h-3.5 shrink-0" />
+              )}
             </button>
           </div>
 
@@ -4125,10 +4131,12 @@ export default function App() {
             data-tour="compose-btn"
             onClick={() => handleOpenCompose()}
             title="Compose a new encrypted email message"
-            className="group/composebtn inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md bg-blue-700 hover:bg-blue-800 text-white text-xs font-semibold transition-all whitespace-nowrap shrink-0 cursor-pointer"
+            className="group/composebtn inline-flex items-center px-2.5 py-1.5 rounded-md bg-blue-700 hover:bg-blue-800 text-white text-xs font-semibold transition-all duration-200 whitespace-nowrap shrink-0 cursor-pointer"
           >
-            <PenSquare className="w-3.5 h-3.5" />
-            <span className="hidden group-hover/composebtn:inline">Compose</span>
+            <span className="max-w-0 overflow-hidden opacity-0 translate-x-1.5 group-hover/composebtn:max-w-[100px] group-hover/composebtn:opacity-100 group-hover/composebtn:translate-x-0 group-hover/composebtn:mr-1.5 transition-all duration-200 ease-out whitespace-nowrap">
+              Compose
+            </span>
+            <PenSquare className="w-3.5 h-3.5 shrink-0" />
           </button>
 
           {/* Super Admin 1-Click Mailbox Switchover Dropdown (Super Admin Only) */}
@@ -4141,13 +4149,13 @@ export default function App() {
                   <button
                     type="button"
                     onClick={() => void handleReturnToSuperAdminMailbox()}
-                    className="group/retbtn inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-950/60 text-[11px] font-semibold text-amber-800 dark:text-amber-300 hover:bg-amber-100 dark:hover:bg-amber-900/70 transition-all cursor-pointer"
+                    className="group/retbtn inline-flex items-center px-2.5 py-1.5 rounded-md border border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-950/60 text-[11px] font-semibold text-amber-800 dark:text-amber-300 hover:bg-amber-100 dark:hover:bg-amber-900/70 transition-all duration-200 cursor-pointer"
                     title="Return in 1 click to your primary Super Admin mailbox"
                   >
-                    <Undo2 className="w-3.5 h-3.5" />
-                    <span className="hidden group-hover/retbtn:inline">
+                    <span className="max-w-0 overflow-hidden opacity-0 translate-x-1.5 group-hover/retbtn:max-w-[160px] group-hover/retbtn:opacity-100 group-hover/retbtn:translate-x-0 group-hover/retbtn:mr-1.5 transition-all duration-200 ease-out whitespace-nowrap">
                       Return to Super Admin
                     </span>
+                    <Undo2 className="w-3.5 h-3.5 shrink-0" />
                   </button>
                 ) : null}
 
@@ -4157,16 +4165,18 @@ export default function App() {
                     setShowQuickMailboxSwitcher((prev) => !prev);
                     setShowProfileMenu(false);
                   }}
-                  className={`group/swbtn inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border text-xs font-semibold transition-all whitespace-nowrap cursor-pointer ${
+                  className={`group/swbtn inline-flex items-center px-2.5 py-1.5 rounded-md border text-xs font-semibold transition-all duration-200 whitespace-nowrap cursor-pointer ${
                     showQuickMailboxSwitcher
                       ? 'border-amber-400 bg-amber-50 text-amber-900 dark:border-amber-700 dark:bg-amber-950/70 dark:text-amber-200'
                       : 'border-amber-200/90 dark:border-amber-800/80 bg-amber-50/60 dark:bg-amber-950/30 text-amber-800 dark:text-amber-300 hover:bg-amber-100/80 dark:hover:bg-amber-950/60'
                   }`}
                   title="Super Admin 1-Click Mailbox Switchover — Log in to any user mailbox across tenants"
                 >
-                  <LogIn className="w-3.5 h-3.5" />
-                  <span className="hidden group-hover/swbtn:inline">Switch Mailbox</span>
-                  <ChevronDown className="hidden group-hover/swbtn:inline w-3 h-3 opacity-75" />
+                  <span className="max-w-0 overflow-hidden opacity-0 translate-x-1.5 group-hover/swbtn:max-w-[130px] group-hover/swbtn:opacity-100 group-hover/swbtn:translate-x-0 group-hover/swbtn:mr-1.5 transition-all duration-200 ease-out whitespace-nowrap">
+                    Switch Mailbox
+                  </span>
+                  <LogIn className="w-3.5 h-3.5 shrink-0" />
+                  <ChevronDown className="ml-1 w-3 h-3 opacity-75 shrink-0" />
                 </button>
               </div>
 
@@ -4662,7 +4672,7 @@ export default function App() {
               />
             </div>
 
-            {/* Desktop Hover-Reveal Floating Left Navigation Rail — Icons only by default; hovering over an item reveals its text */}
+            {/* Desktop Hover-Reveal Floating Left Navigation Rail — Displays full module titles and descriptions */}
             <nav
               data-tour="nav-rail"
               aria-label="Workspace modules"
@@ -4674,7 +4684,7 @@ export default function App() {
                   scheduleCloseFloatingNavRail();
                 }
               }}
-              className={`group/rail hidden sm:flex w-14 has-[button:hover]:w-60 flex-col items-stretch py-3 px-2 gap-1.5 absolute top-3 bottom-3 left-2.5 z-40 rounded-2xl border border-slate-200/90 dark:border-slate-700/90 bg-white/95 dark:bg-slate-900/95 backdrop-blur-xl shadow-2xl overflow-y-auto overflow-x-hidden transition-all duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+              className={`group/rail hidden sm:flex w-60 flex-col items-stretch py-3 px-2.5 gap-1.5 absolute top-3 bottom-3 left-2.5 z-40 rounded-2xl border border-slate-200/90 dark:border-slate-700/90 bg-white/95 dark:bg-slate-900/95 backdrop-blur-xl shadow-2xl overflow-y-auto overflow-x-hidden transition-all duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
                 isFloatingNavVisible
                   ? 'translate-x-0 scale-100 opacity-100 pointer-events-auto'
                   : '-translate-x-[calc(100%+20px)] scale-95 opacity-0 pointer-events-none'
@@ -4719,7 +4729,7 @@ export default function App() {
                   <div className="w-5 h-5 flex items-center justify-center shrink-0 transition-transform duration-200 group-hover/item:scale-110">
                     <Icon className="w-4 h-4" />
                   </div>
-                  <div className="hidden group-hover/item:flex flex-col items-start min-w-0 flex-1 overflow-hidden text-left transition-opacity duration-200">
+                  <div className="flex flex-col items-start min-w-0 flex-1 overflow-hidden text-left">
                     <span className="text-xs font-semibold leading-tight truncate">
                       {meta.label}
                     </span>
@@ -4728,7 +4738,7 @@ export default function App() {
                     </span>
                   </div>
                   {badge > 0 && (
-                    <span className="absolute top-1 right-1 group-hover/item:static group-hover/item:ml-auto px-1.5 py-0.5 rounded-md bg-blue-100/80 dark:bg-blue-900/60 text-[10px] font-mono font-semibold tabular-nums text-blue-700 dark:text-blue-300">
+                    <span className="ml-auto px-1.5 py-0.5 rounded-md bg-blue-100/80 dark:bg-blue-900/60 text-[10px] font-mono font-semibold tabular-nums text-blue-700 dark:text-blue-300">
                       {badge}
                     </span>
                   )}
@@ -4754,7 +4764,7 @@ export default function App() {
                     <div className="w-5 h-5 flex items-center justify-center shrink-0 transition-transform duration-200 group-hover/item:scale-110">
                       <Archive className="w-4 h-4" />
                     </div>
-                    <div className="hidden group-hover/item:flex flex-col items-start min-w-0 flex-1 overflow-hidden text-left transition-opacity duration-200">
+                    <div className="flex flex-col items-start min-w-0 flex-1 overflow-hidden text-left">
                       <span className="text-xs font-semibold leading-tight truncate">
                         Archive
                       </span>
@@ -4763,7 +4773,7 @@ export default function App() {
                       </span>
                     </div>
                     {archivedCount > 0 && (
-                      <span className="absolute top-1 right-1 group-hover/item:static group-hover/item:ml-auto px-1.5 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 text-[10px] font-mono font-semibold tabular-nums text-slate-600 dark:text-slate-300">
+                      <span className="ml-auto px-1.5 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 text-[10px] font-mono font-semibold tabular-nums text-slate-600 dark:text-slate-300">
                         {archivedCount}
                       </span>
                     )}
@@ -4783,7 +4793,7 @@ export default function App() {
             <div className="w-5 h-5 flex items-center justify-center shrink-0 transition-transform duration-200 group-hover/item:scale-110">
               <LogOut className="w-4 h-4" />
             </div>
-            <div className="hidden group-hover/item:flex flex-col items-start min-w-0 flex-1 overflow-hidden text-left">
+            <div className="flex flex-col items-start min-w-0 flex-1 overflow-hidden text-left">
               <span className="text-xs font-semibold leading-tight truncate">Sign Out</span>
               <span className="text-[10px] opacity-75 truncate">{activeUser.email}</span>
             </div>
