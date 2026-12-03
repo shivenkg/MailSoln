@@ -18,10 +18,11 @@ export function clearQuickCategoryCache(threadId?: string): void {
 export async function fetchQuickCategorySuggestions(
   thread: EmailThread,
   existingFolders: string[],
-  options?: { forceRefresh?: boolean; signal?: AbortSignal }
+  options?: { forceRefresh?: boolean; signal?: AbortSignal; engineId?: string }
 ): Promise<QuickCategoryResult> {
+  const cacheKey = `${thread.id}:${options?.engineId || 'default'}`;
   if (!options?.forceRefresh) {
-    const cached = suggestionCache.get(thread.id);
+    const cached = suggestionCache.get(cacheKey);
     if (cached) {
       return cached;
     }
@@ -46,6 +47,7 @@ export async function fetchQuickCategorySuggestions(
       senderEmail: primaryMsg?.from.email ?? '',
       snippet: thread.snippet,
       existingFolders,
+      engineId: options?.engineId,
     }),
   });
 
@@ -72,6 +74,6 @@ export async function fetchQuickCategorySuggestions(
     throw new Error('Quick Category returned an unexpected response format.');
   }
 
-  suggestionCache.set(thread.id, data);
+  suggestionCache.set(cacheKey, data);
   return data;
 }

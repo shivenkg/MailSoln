@@ -57,9 +57,11 @@ import {
   Play,
   Sparkles,
   Zap,
+  Cpu,
 } from 'lucide-react';
 import { getClassificationBadgeClasses } from '../utils/mailboxDlp';
 import {
+  AiEngineGatewayState,
   AutoArchiveRule,
   ComposeDraft,
   EmailParticipant,
@@ -110,6 +112,8 @@ import {
   type ThreadPriorityAssessment,
 } from '../utils/smartSort';
 import { exportEmailThreadToPdf, printEmailThread } from '../utils/mailPrintPdf';
+import { fetchAiGatewayState, getProviderMetadata } from '../utils/aiEnginesClient';
+import { AiEnginesGatewayPanel } from './AiEnginesManagerModal';
 
 const PANE_SIZES_STORAGE_KEY = 'alphanova.mailPaneSizes.v1';
 const DEFAULT_FOLDER_PANE_WIDTH = 240;
@@ -479,6 +483,10 @@ export function MailView({
   const [summaryDismissedForId, setSummaryDismissedForId] = useState<string | null>(null);
   const [summaryCopied, setSummaryCopied] = useState(false);
   const summaryAbortRef = useRef<AbortController | null>(null);
+
+  // Multi-Model AI Engine API Gateway state
+  const [aiGatewayState, setAiGatewayState] = useState<AiEngineGatewayState | null>(null);
+  const [showAiEnginesModal, setShowAiEnginesModal] = useState(false);
 
   // Quick-View Hover Preview state
   const [quickView, setQuickView] = useState<{
@@ -950,11 +958,42 @@ export function MailView({
   }, [selectedThread, currentUser]);
 
   useEffect(() => {
+    let active = true;
+    fetchAiGatewayState()
+      .then((state) => {
+        if (active) setAiGatewayState(state);
+      })
+      .catch(() => {
+        // Ignore initial unauthenticated fetch
+      });
     return () => {
+      active = false;
       quickCatAbortRef.current?.abort();
       summaryAbortRef.current?.abort();
     };
   }, []);
+
+  const activeSummarizeEngine = useMemo(() => {
+    if (!aiGatewayState) return null;
+    return (
+      aiGatewayState.engines.find(
+        (e) => e.id === aiGatewayState.activeSummarizeEngineId
+      ) ??
+      aiGatewayState.engines[0] ??
+      null
+    );
+  }, [aiGatewayState]);
+
+  const activeQuickCatEngine = useMemo(() => {
+    if (!aiGatewayState) return null;
+    return (
+      aiGatewayState.engines.find(
+        (e) => e.id === aiGatewayState.activeQuickCategoryEngineId
+      ) ??
+      aiGatewayState.engines[0] ??
+      null
+    );
+  }, [aiGatewayState]);
 
   const handleSummarizeThread = async (forceRefresh = false) => {
     if (!selectedThread) return;
@@ -971,6 +1010,7 @@ export function MailView({
       const result = await fetchThreadSummary(selectedThread, {
         forceRefresh,
         signal: controller.signal,
+        engineId: activeSummarizeEngine?.id,
       });
       if (!controller.signal.aborted) {
         setSummaryResult(result);
@@ -1016,6 +1056,7 @@ export function MailView({
       const result = await fetchQuickCategorySuggestions(selectedThread, customFolders, {
         forceRefresh,
         signal: controller.signal,
+        engineId: activeQuickCatEngine?.id,
       });
       if (!controller.signal.aborted) {
         setQuickCatResult(result);
@@ -3762,7 +3803,7 @@ export function MailView({
                     onClick={() => void handleSummarizeThread(Boolean(summaryResult))}
                     disabled={summaryLoading}
                     className="group/aibtn inline-flex items-center px-2 py-1.5 rounded bg-blue-700 hover:bg-blue-800 disabled:opacity-60 text-xs font-semibold text-white transition-all duration-200 whitespace-nowrap shrink-0 cursor-pointer"
-                    title="Use Gemini AI to analyze message body paragraphs and generate a concise 2-sentence thread summary"
+                    title={`Summarize thread with ${activeSummarizeEngine?.name ?? 'AI Engine'}`}
                   >
                     <span className="max-w-0 overflow-hidden opacity-0 translate-x-1.5 group-hover/aibtn:max-w-[130px] group-hover/aibtn:opacity-100 group-hover/aibtn:translate-x-0 group-hover/aibtn:mr-1.5 transition-all duration-200 ease-out whitespace-nowrap">
                       AI Summarize
@@ -3780,7 +3821,7 @@ export function MailView({
                     onClick={() => void handleAnalyzeQuickCategory(Boolean(quickCatResult))}
                     disabled={quickCatLoading}
                     className="group/catbtn inline-flex items-center px-2 py-1.5 rounded border border-blue-200 dark:border-blue-800/80 bg-blue-50/70 dark:bg-blue-950/40 hover:bg-blue-100/70 dark:hover:bg-blue-950/70 disabled:opacity-60 text-xs font-medium text-blue-800 dark:text-blue-200 transition-all duration-200 whitespace-nowrap shrink-0 cursor-pointer"
-                    title="Analyze subject and sender with AI to suggest top-level folders"
+                    title={`Analyze subject and sender with ${activeQuickCatEngine?.name ?? 'AI Engine'} to suggest top-level folders`}
                   >
                     <span className="max-w-0 overflow-hidden opacity-0 translate-x-1.5 group-hover/catbtn:max-w-[140px] group-hover/catbtn:opacity-100 group-hover/catbtn:translate-x-0 group-hover/catbtn:mr-1.5 transition-all duration-200 ease-out whitespace-nowrap">
                       Quick Category
@@ -3792,6 +3833,20 @@ export function MailView({
                     )}
                   </button>
                 )}
+                <button
+                  type="button"
+                  onClick={() => setShowAiEnginesModal(true)}
+                  className="group/aiengbtn inline-flex items-center px-2 py-1.5 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-medium text-slate-700 dark:text-slate-200 transition-all duration-200 whitespace-nowrap shrink-0 cursor-pointer"
+                  title="Configure AI Engine API (Gemini, Claude, ChatGPT, Llama LLM, or Custom OpenAI API)"
+                >
+                  <span className="max-w-0 overflow-hidden opacity-0 translate-x-1.5 group-hover/aiengbtn:max-w-[170px] group-hover/aiengbtn:opacity-100 group-hover/aiengbtn:translate-x-0 group-hover/aiengbtn:mr-1.5 transition-all duration-200 ease-out whitespace-nowrap">
+                    AI Engine ·{' '}
+                    {activeSummarizeEngine
+                      ? getProviderMetadata(activeSummarizeEngine.provider).shortLabel
+                      : 'Gemini'}
+                  </span>
+                  <Cpu className="w-3.5 h-3.5 text-blue-700 dark:text-blue-400 shrink-0" />
+                </button>
                 <button
                   type="button"
                   onClick={() => onCreateTaskFromThread(selectedThread)}
@@ -3989,6 +4044,19 @@ export function MailView({
                           <Sparkles className="w-3.5 h-3.5 text-blue-700 dark:text-blue-400 shrink-0" />
                           AI Thread Summary
                         </span>
+                        <button
+                          type="button"
+                          onClick={() => setShowAiEnginesModal(true)}
+                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-blue-200 dark:border-blue-800 bg-white/80 dark:bg-slate-900/80 hover:border-blue-500 text-[10.5px] font-mono font-medium text-blue-800 dark:text-blue-300 cursor-pointer"
+                          title="Click to switch or add AI Engine API (Gemini, Claude, ChatGPT, Llama)"
+                        >
+                          <Cpu className="w-3 h-3 shrink-0" />
+                          <span>
+                            {summaryResult?.engineName ??
+                              activeSummarizeEngine?.name ??
+                              'Google Gemini'}
+                          </span>
+                        </button>
                         {summaryResult?.keyTakeaway && !summaryLoading && (
                           <>
                             <span
@@ -4056,7 +4124,9 @@ export function MailView({
                         <span>
                           Analyzing {selectedThread.messages.length}{' '}
                           {selectedThread.messages.length === 1 ? 'message' : 'messages'} and body
-                          paragraphs with Gemini to generate a 2-sentence summary...
+                          paragraphs with{' '}
+                          {activeSummarizeEngine?.name ?? 'AI Engine'} to generate a 2-sentence
+                          summary...
                         </span>
                       </div>
                     )}
@@ -5870,6 +5940,26 @@ export function MailView({
           </div>
         );
       })()}
+
+      {/* Multi-Model AI Engine API Configuration Modal */}
+      {showAiEnginesModal && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Multi-Model AI Engine API Gateway"
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-xs"
+        >
+          <div className="w-full max-w-5xl max-h-[90vh] overflow-y-auto rounded-xl shadow-2xl">
+            <AiEnginesGatewayPanel
+              gatewayState={aiGatewayState}
+              onGatewayStateChange={setAiGatewayState}
+              onNotify={onNotify}
+              isModal
+              onClose={() => setShowAiEnginesModal(false)}
+            />
+          </div>
+        </div>
+      )}
     </div>
   );
 }

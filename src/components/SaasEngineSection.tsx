@@ -58,6 +58,8 @@ import {
   buildBrandLogoSvg,
   getEffectiveDomainWhiteLabel,
 } from '../utils/whiteLabelEngine';
+import { AiEngineGatewayState } from '../types';
+import { AiEnginesGatewayPanel } from './AiEnginesManagerModal';
 import { Avatar } from './Avatar';
 
 interface SaasEngineSectionProps {
@@ -167,6 +169,7 @@ export function SaasEngineSection({
   const [adminSelectedDomains, setAdminSelectedDomains] = useState<string[]>([]);
   const [adminDnsLevel, setAdminDnsLevel] = useState<DnsAccessLevel>('manage');
   const [setAsPrimaryContact, setSetAsPrimaryContact] = useState<boolean>(true);
+  const [aiGatewayState, setAiGatewayState] = useState<AiEngineGatewayState | null>(null);
 
   useEffect(() => {
     setPlan(effectiveLicense.plan);
@@ -1976,6 +1979,13 @@ export function SaasEngineSection({
           )}
         </form>
       </div>
+
+      {/* Section 6: Multi-Model AI Engine API Gateway (Gemini, Claude, ChatGPT, Llama LLM, Custom OpenAI) */}
+      <AiEnginesGatewayPanel
+        gatewayState={aiGatewayState}
+        onGatewayStateChange={setAiGatewayState}
+        onNotify={onNotify}
+      />
     </div>
   );
 }

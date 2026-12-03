@@ -271,12 +271,13 @@ export const REQUIREMENTS_MATRIX: RequirementGroup[] = [
   },
   {
     category: 'Functional',
-    domain: 'Product Landing Deck, Interactive SaaS Pricing & Domain White-Labeling',
+    domain: 'Product Landing Deck, Interactive SaaS Pricing, Domain White-Labeling & Multi-Model AI Engine API Gateway',
     requirements: [
       'Animated Sales & Marketing Deck Product Landing Page displayed as the default initial experience for unauthenticated visitors, featuring an embedded mailbox Login / First-Time Password Setup / Recovery console and a Super Admin toggle to switch off the landing page for existing customers.',
       'Interactive SaaS Pricing & Flexible Capacity Calculator allowing buyers to model SaaS plan tiers (Growth, Enterprise Business, Enterprise Sovereign), seat counts (10–25,000 users), per-mailbox storage quotas (25 GB, 50 GB, 100 GB, 250 GB, or 500 GB with real-time total TB storage pool calculation), and Monthly vs. Annual (15% discount) billing cycles.',
       'SaaS Admin editable Landing Page Footer & Company Profile allowing Super Admin to customize the corporate footer logo (file upload, URL, or vector preset), legal company name, tagline, headquarters address, regional offices, sales/support contacts, compliance attestations, and copyright notice.',
       'Domain-Based Customer Mailbox White-Labeling resolving each mailbox’s @domain to apply the customer-suggested logo and brand name across the login screen and authenticated webmail header, complete with customer self-service suggestion modals and Super Admin Domain White-Label Studio governance.',
+      'Multi-Model AI Engine API Gateway allowing operators and users to add, test, and route AI Thread Summarization and Quick Category folder triage across Google Gemini (@google/genai), Anthropic Claude (/v1/messages), OpenAI ChatGPT (/v1/chat/completions), Meta Llama LLMs (Groq, Together AI, OpenRouter, or self-hosted Ollama / vLLM), and custom OpenAI-compatible endpoints with automatic Gemini failover.',
     ],
   },
   {

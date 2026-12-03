@@ -887,8 +887,65 @@ export interface QuickCategorySuggestion {
   reason: string;
 }
 
+export type AiEngineProvider =
+  | 'gemini'
+  | 'claude'
+  | 'chatgpt'
+  | 'llama'
+  | 'custom_openai';
+
+export type AiEngineSecretSlot =
+  | 'GEMINI_API_KEY'
+  | 'ANTHROPIC_API_KEY'
+  | 'OPENAI_API_KEY'
+  | 'LLAMA_API_KEY'
+  | 'CUSTOM_LLM_API_KEY'
+  | 'NONE_LOCAL';
+
+export interface AiEngineConfig {
+  id: string;
+  name: string;
+  provider: AiEngineProvider;
+  modelId: string;
+  endpointUrl: string;
+  secretSlot: AiEngineSecretSlot;
+  secretConfigured?: boolean;
+  enabled: boolean;
+  isBuiltIn?: boolean;
+  description: string;
+  timeoutMs: number;
+  lastTestedAt?: string;
+  lastTestStatus?: 'ready' | 'untested' | 'error';
+  lastTestMessage?: string;
+  updatedAt?: string;
+}
+
+export interface AiEngineGatewayState {
+  activeSummarizeEngineId: string;
+  activeQuickCategoryEngineId: string;
+  autoFailoverToGemini: boolean;
+  engines: AiEngineConfig[];
+  secretSlotsStatus: Record<AiEngineSecretSlot, boolean>;
+}
+
+export interface AiEngineTestResult {
+  ok: boolean;
+  engineId: string;
+  engineName: string;
+  provider: AiEngineProvider;
+  modelId: string;
+  endpointUrl: string;
+  latencyMs: number;
+  sampleOutput?: string;
+  message: string;
+  testedAt: string;
+}
+
 export interface QuickCategoryResult {
   model: string;
+  engineId?: string;
+  engineName?: string;
+  provider?: AiEngineProvider;
   primaryFolder: string;
   rationale: string;
   suggestions: QuickCategorySuggestion[];
@@ -896,6 +953,9 @@ export interface QuickCategoryResult {
 
 export interface ThreadSummaryResult {
   model: string;
+  engineId?: string;
+  engineName?: string;
+  provider?: AiEngineProvider;
   summary: string;
   keyTakeaway?: string;
   messageCount: number;

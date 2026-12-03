@@ -520,6 +520,7 @@ interface QuickCategoryRequestBody {
   senderEmail?: unknown;
   snippet?: unknown;
   existingFolders?: unknown;
+  engineId?: unknown;
 }
 
 interface ParsedQuickCategoryResponse {
@@ -542,11 +543,191 @@ interface SummarizeThreadMessageInput {
 interface SummarizeThreadRequestBody {
   subject?: unknown;
   messages?: unknown;
+  engineId?: unknown;
 }
 
 interface ParsedThreadSummaryResponse {
   summary: string;
   keyTakeaway?: string;
+}
+
+type ServerAiProvider = 'gemini' | 'claude' | 'chatgpt' | 'llama' | 'custom_openai';
+
+type ServerAiSecretSlot =
+  | 'GEMINI_API_KEY'
+  | 'ANTHROPIC_API_KEY'
+  | 'OPENAI_API_KEY'
+  | 'LLAMA_API_KEY'
+  | 'CUSTOM_LLM_API_KEY'
+  | 'NONE_LOCAL';
+
+interface ServerAiEngineConfig {
+  id: string;
+  name: string;
+  provider: ServerAiProvider;
+  modelId: string;
+  endpointUrl: string;
+  secretSlot: ServerAiSecretSlot;
+  enabled: boolean;
+  isBuiltIn?: boolean;
+  description: string;
+  timeoutMs: number;
+  lastTestedAt?: string;
+  lastTestStatus?: 'ready' | 'untested' | 'error';
+  lastTestMessage?: string;
+  updatedAt?: string;
+}
+
+const ALLOWED_AI_PROVIDERS = new Set<ServerAiProvider>([
+  'gemini',
+  'claude',
+  'chatgpt',
+  'llama',
+  'custom_openai',
+]);
+
+const ALLOWED_AI_SECRET_SLOTS = new Set<ServerAiSecretSlot>([
+  'GEMINI_API_KEY',
+  'ANTHROPIC_API_KEY',
+  'OPENAI_API_KEY',
+  'LLAMA_API_KEY',
+  'CUSTOM_LLM_API_KEY',
+  'NONE_LOCAL',
+]);
+
+function resolveSecretForSlot(slot: ServerAiSecretSlot): string | null {
+  if (slot === 'NONE_LOCAL') {
+    return '';
+  }
+  const raw = process.env[slot]?.trim();
+  if (!raw || raw === `MY_${slot}`) {
+    return null;
+  }
+  return raw;
+}
+
+function getSecretSlotsStatus(): Record<ServerAiSecretSlot, boolean> {
+  return {
+    GEMINI_API_KEY: resolveSecretForSlot('GEMINI_API_KEY') !== null,
+    ANTHROPIC_API_KEY: resolveSecretForSlot('ANTHROPIC_API_KEY') !== null,
+    OPENAI_API_KEY: resolveSecretForSlot('OPENAI_API_KEY') !== null,
+    LLAMA_API_KEY: resolveSecretForSlot('LLAMA_API_KEY') !== null,
+    CUSTOM_LLM_API_KEY: resolveSecretForSlot('CUSTOM_LLM_API_KEY') !== null,
+    NONE_LOCAL: true,
+  };
+}
+
+const aiEnginesRegistry: ServerAiEngineConfig[] = [
+  {
+    id: 'eng-gemini-hydrogen',
+    name: 'Google Gemini 4 Hydrogen',
+    provider: 'gemini',
+    modelId: MODEL_ID,
+    endpointUrl: 'https://generativelanguage.googleapis.com',
+    secretSlot: 'GEMINI_API_KEY',
+    enabled: true,
+    isBuiltIn: true,
+    description:
+      'Primary high-speed Google Gemini engine via @google/genai SDK for 2-sentence thread summarization and folder triage.',
+    timeoutMs: 18000,
+    lastTestStatus: 'ready',
+    updatedAt: '2026-12-01T08:00:00Z',
+  },
+  {
+    id: 'eng-claude-sonnet',
+    name: 'Anthropic Claude Sonnet 4.5',
+    provider: 'claude',
+    modelId: 'claude-sonnet-4-5-20250929',
+    endpointUrl: 'https://api.anthropic.com/v1/messages',
+    secretSlot: 'ANTHROPIC_API_KEY',
+    enabled: true,
+    isBuiltIn: true,
+    description:
+      'Anthropic Messages API connector for nuanced executive thread synthesis and compliance-grade folder classification.',
+    timeoutMs: 20000,
+    lastTestStatus: 'untested',
+    updatedAt: '2026-12-01T08:00:00Z',
+  },
+  {
+    id: 'eng-chatgpt-41',
+    name: 'OpenAI ChatGPT (GPT-4.1)',
+    provider: 'chatgpt',
+    modelId: 'gpt-4.1',
+    endpointUrl: 'https://api.openai.com/v1/chat/completions',
+    secretSlot: 'OPENAI_API_KEY',
+    enabled: true,
+    isBuiltIn: true,
+    description:
+      'OpenAI ChatGPT structured JSON completions endpoint for multi-turn email summarization and inbox routing.',
+    timeoutMs: 20000,
+    lastTestStatus: 'untested',
+    updatedAt: '2026-12-01T08:00:00Z',
+  },
+  {
+    id: 'eng-llama-70b',
+    name: 'Meta Llama 3.3 70B Instruct (Cloud API)',
+    provider: 'llama',
+    modelId: 'llama-3.3-70b-versatile',
+    endpointUrl: 'https://api.groq.com/openai/v1/chat/completions',
+    secretSlot: 'LLAMA_API_KEY',
+    enabled: true,
+    isBuiltIn: true,
+    description:
+      'Open-weights Meta Llama LLM via OpenAI-compatible cloud endpoint (Groq, Together AI, Fireworks, or OpenRouter).',
+    timeoutMs: 18000,
+    lastTestStatus: 'untested',
+    updatedAt: '2026-12-01T08:00:00Z',
+  },
+  {
+    id: 'eng-llama-local',
+    name: 'Sovereign On-Prem Llama 3.2 (Ollama / vLLM)',
+    provider: 'llama',
+    modelId: 'llama3.2:latest',
+    endpointUrl: 'http://127.0.0.1:11434/v1/chat/completions',
+    secretSlot: 'NONE_LOCAL',
+    enabled: true,
+    isBuiltIn: true,
+    description:
+      'Air-gapped or private VPC Llama deployment running on local Ollama or vLLM OpenAI-compatible server.',
+    timeoutMs: 15000,
+    lastTestStatus: 'untested',
+    updatedAt: '2026-12-01T08:00:00Z',
+  },
+];
+
+let activeSummarizeEngineId = 'eng-gemini-hydrogen';
+let activeQuickCategoryEngineId = 'eng-gemini-hydrogen';
+let autoFailoverToGemini = true;
+
+function isSafeAiEndpointUrl(rawUrl: string): boolean {
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol === 'https:') return true;
+    if (
+      parsed.protocol === 'http:' &&
+      (parsed.hostname === '127.0.0.1' ||
+        parsed.hostname === 'localhost' ||
+        parsed.hostname.endsWith('.local') ||
+        parsed.hostname.endsWith('.internal'))
+    ) {
+      return true;
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+function extractFirstJsonObject(raw: string): string {
+  const trimmed = raw.trim();
+  const fencedMatch = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  const candidate = fencedMatch ? fencedMatch[1].trim() : trimmed;
+  const firstBrace = candidate.indexOf('{');
+  const lastBrace = candidate.lastIndexOf('}');
+  if (firstBrace !== -1 && lastBrace > firstBrace) {
+    return candidate.slice(firstBrace, lastBrace + 1);
+  }
+  return candidate;
 }
 
 function sanitizeSingleLine(input: unknown, maxLen: number): string {
@@ -575,8 +756,8 @@ function sanitizeFolderList(input: unknown): string[] {
 }
 
 function createGeminiClient(): GoogleGenAI | null {
-  const apiKey = process.env.GEMINI_API_KEY?.trim();
-  if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') {
+  const apiKey = resolveSecretForSlot('GEMINI_API_KEY');
+  if (!apiKey) {
     return null;
   }
   return new GoogleGenAI({
@@ -587,6 +768,128 @@ function createGeminiClient(): GoogleGenAI | null {
       },
     },
   });
+}
+
+async function executeExternalLlmJsonPrompt(params: {
+  engine: ServerAiEngineConfig;
+  systemInstruction: string;
+  userPrompt: string;
+}): Promise<string> {
+  const { engine, systemInstruction, userPrompt } = params;
+  const secret = resolveSecretForSlot(engine.secretSlot);
+  if (secret === null) {
+    const err = new Error(
+      `${engine.name} requires server secret ${engine.secretSlot}. Configure ${engine.secretSlot} in Settings > Secrets or enable Auto-Failover to Gemini.`
+    ) as Error & { status?: number };
+    err.status = 503;
+    throw err;
+  }
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), Math.max(4000, engine.timeoutMs || 18000));
+
+  try {
+    if (engine.provider === 'claude') {
+      const response = await fetch(engine.endpointUrl, {
+        method: 'POST',
+        signal: controller.signal,
+        headers: {
+          'Content-Type': 'application/json',
+          'x-api-key': secret,
+          'anthropic-version': '2023-06-01',
+        },
+        body: JSON.stringify({
+          model: engine.modelId,
+          max_tokens: 512,
+          system: `${systemInstruction}\nAlways respond with a single valid JSON object only, with no markdown code fences or commentary.`,
+          messages: [{ role: 'user', content: userPrompt }],
+        }),
+      });
+
+      const data = (await response.json().catch(() => null)) as {
+        content?: Array<{ type?: string; text?: string }>;
+        error?: { message?: string };
+      } | null;
+
+      if (!response.ok) {
+        const msg =
+          data?.error?.message ||
+          `Anthropic Claude API returned HTTP ${response.status} from ${engine.endpointUrl}.`;
+        const err = new Error(msg) as Error & { status?: number };
+        err.status = response.status;
+        throw err;
+      }
+
+      const textBlock = data?.content?.find((c) => typeof c.text === 'string')?.text ?? '';
+      return extractFirstJsonObject(textBlock);
+    }
+
+    // OpenAI ChatGPT, Meta Llama, or Custom OpenAI-Compatible Endpoint
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+    };
+    if (secret) {
+      headers.Authorization = `Bearer ${secret}`;
+    }
+
+    const bodyPayload: Record<string, unknown> = {
+      model: engine.modelId,
+      messages: [
+        {
+          role: 'system',
+          content: `${systemInstruction}\nRespond strictly with a single valid JSON object matching the requested schema.`,
+        },
+        { role: 'user', content: userPrompt },
+      ],
+      temperature: 0.2,
+    };
+
+    if (engine.provider === 'chatgpt') {
+      bodyPayload.response_format = { type: 'json_object' };
+    }
+
+    const response = await fetch(engine.endpointUrl, {
+      method: 'POST',
+      signal: controller.signal,
+      headers,
+      body: JSON.stringify(bodyPayload),
+    });
+
+    const data = (await response.json().catch(() => null)) as {
+      choices?: Array<{ message?: { content?: string } }>;
+      error?: { message?: string } | string;
+    } | null;
+
+    if (!response.ok) {
+      const upstreamError =
+        typeof data?.error === 'string'
+          ? data.error
+          : data?.error?.message ||
+            `${engine.name} endpoint (${engine.endpointUrl}) returned HTTP ${response.status}.`;
+      const err = new Error(upstreamError) as Error & { status?: number };
+      err.status = response.status;
+      throw err;
+    }
+
+    const content = data?.choices?.[0]?.message?.content ?? '';
+    return extractFirstJsonObject(content);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function resolveRequestedEngine(
+  requestedId: unknown,
+  defaultActiveId: string
+): ServerAiEngineConfig {
+  const cleanedId = sanitizeSingleLine(requestedId, 80);
+  if (cleanedId) {
+    const matched = aiEnginesRegistry.find((e) => e.id === cleanedId && e.enabled);
+    if (matched) return matched;
+  }
+  const activeMatched = aiEnginesRegistry.find((e) => e.id === defaultActiveId && e.enabled);
+  if (activeMatched) return activeMatched;
+  return aiEnginesRegistry[0];
 }
 
 async function startServer() {
@@ -1379,6 +1682,321 @@ async function startServer() {
     res.json({ ok: true });
   });
 
+  // --- Multi-Provider AI Engine API Gateway Routes (Gemini, Claude, ChatGPT, Llama, Custom LLM) ---
+  function buildAiGatewayStateResponse() {
+    const secretSlotsStatus = getSecretSlotsStatus();
+    return {
+      activeSummarizeEngineId,
+      activeQuickCategoryEngineId,
+      autoFailoverToGemini,
+      secretSlotsStatus,
+      engines: aiEnginesRegistry.map((eng) => ({
+        ...eng,
+        secretConfigured: secretSlotsStatus[eng.secretSlot] ?? false,
+      })),
+    };
+  }
+
+  app.get('/api/ai/engines', requireAuth, (_req: AuthenticatedRequest, res: Response) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.json(buildAiGatewayStateResponse());
+  });
+
+  app.put('/api/ai/engines/routing', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const body = (req.body ?? {}) as {
+      activeSummarizeEngineId?: unknown;
+      activeQuickCategoryEngineId?: unknown;
+      autoFailoverToGemini?: unknown;
+    };
+
+    const nextSumId = sanitizeSingleLine(body.activeSummarizeEngineId, 80);
+    const nextCatId = sanitizeSingleLine(body.activeQuickCategoryEngineId, 80);
+
+    if (nextSumId) {
+      const target = aiEnginesRegistry.find((e) => e.id === nextSumId);
+      if (!target) {
+        res.status(404).json({ error: 'Selected summarize AI engine was not found.' });
+        return;
+      }
+      target.enabled = true;
+      activeSummarizeEngineId = target.id;
+    }
+
+    if (nextCatId) {
+      const target = aiEnginesRegistry.find((e) => e.id === nextCatId);
+      if (!target) {
+        res.status(404).json({ error: 'Selected quick category AI engine was not found.' });
+        return;
+      }
+      target.enabled = true;
+      activeQuickCategoryEngineId = target.id;
+    }
+
+    if (typeof body.autoFailoverToGemini === 'boolean') {
+      autoFailoverToGemini = body.autoFailoverToGemini;
+    }
+
+    res.json(buildAiGatewayStateResponse());
+  });
+
+  app.post('/api/ai/engines', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const body = (req.body ?? {}) as {
+      id?: unknown;
+      name?: unknown;
+      provider?: unknown;
+      modelId?: unknown;
+      endpointUrl?: unknown;
+      secretSlot?: unknown;
+      enabled?: unknown;
+      description?: unknown;
+      timeoutMs?: unknown;
+      setAsActiveForAll?: unknown;
+    };
+
+    const name = sanitizeSingleLine(body.name, 90);
+    const providerRaw = sanitizeSingleLine(body.provider, 32) as ServerAiProvider;
+    const modelId = sanitizeSingleLine(body.modelId, 120);
+    const endpointUrl = sanitizeSingleLine(body.endpointUrl, 280);
+    const secretSlotRaw = sanitizeSingleLine(body.secretSlot, 40) as ServerAiSecretSlot;
+    const description =
+      sanitizeSingleLine(body.description, 240) ||
+      `${name || 'Custom LLM'} connector for enterprise email summarization & folder triage.`;
+    const timeoutNum = Number(body.timeoutMs);
+    const timeoutMs =
+      Number.isFinite(timeoutNum) && timeoutNum >= 3000 && timeoutNum <= 60000
+        ? Math.round(timeoutNum)
+        : 18000;
+
+    if (!name || name.length < 2) {
+      res.status(400).json({ error: 'Provide a display name for the AI engine (at least 2 characters).' });
+      return;
+    }
+    if (!ALLOWED_AI_PROVIDERS.has(providerRaw)) {
+      res.status(400).json({
+        error: 'Select a valid AI engine provider (gemini, claude, chatgpt, llama, or custom_openai).',
+      });
+      return;
+    }
+    if (!modelId) {
+      res.status(400).json({ error: 'Provide the model identifier (e.g., gemini-4-hydrogen, claude-sonnet-4-5-20250929, gpt-4.1, llama-3.3-70b-versatile).' });
+      return;
+    }
+    if (!endpointUrl || !isSafeAiEndpointUrl(endpointUrl)) {
+      res.status(400).json({
+        error:
+          'Provide a valid HTTPS API endpoint URL (or http://127.0.0.1 / http://localhost for local Ollama / vLLM).',
+      });
+      return;
+    }
+    const secretSlot: ServerAiSecretSlot = ALLOWED_AI_SECRET_SLOTS.has(secretSlotRaw)
+      ? secretSlotRaw
+      : providerRaw === 'gemini'
+        ? 'GEMINI_API_KEY'
+        : providerRaw === 'claude'
+          ? 'ANTHROPIC_API_KEY'
+          : providerRaw === 'chatgpt'
+            ? 'OPENAI_API_KEY'
+            : providerRaw === 'llama'
+              ? 'LLAMA_API_KEY'
+              : 'CUSTOM_LLM_API_KEY';
+
+    const requestedId = sanitizeSingleLine(body.id, 80);
+    const existingIndex = requestedId
+      ? aiEnginesRegistry.findIndex((e) => e.id === requestedId)
+      : -1;
+
+    const nowIso = new Date().toISOString();
+    let savedEngine: ServerAiEngineConfig;
+
+    if (existingIndex >= 0) {
+      const current = aiEnginesRegistry[existingIndex];
+      savedEngine = {
+        ...current,
+        name,
+        provider: providerRaw,
+        modelId,
+        endpointUrl,
+        secretSlot,
+        enabled: typeof body.enabled === 'boolean' ? body.enabled : current.enabled,
+        description,
+        timeoutMs,
+        updatedAt: nowIso,
+      };
+      aiEnginesRegistry[existingIndex] = savedEngine;
+    } else {
+      if (aiEnginesRegistry.length >= 20) {
+        res.status(400).json({ error: 'Maximum of 20 AI engine connectors reached.' });
+        return;
+      }
+      savedEngine = {
+        id: `eng-${providerRaw}-${crypto.randomBytes(3).toString('hex')}`,
+        name,
+        provider: providerRaw,
+        modelId,
+        endpointUrl,
+        secretSlot,
+        enabled: typeof body.enabled === 'boolean' ? body.enabled : true,
+        isBuiltIn: false,
+        description,
+        timeoutMs,
+        lastTestStatus: 'untested',
+        updatedAt: nowIso,
+      };
+      aiEnginesRegistry.push(savedEngine);
+    }
+
+    if (body.setAsActiveForAll === true) {
+      savedEngine.enabled = true;
+      activeSummarizeEngineId = savedEngine.id;
+      activeQuickCategoryEngineId = savedEngine.id;
+    }
+
+    res.json({
+      savedEngine: {
+        ...savedEngine,
+        secretConfigured: getSecretSlotsStatus()[savedEngine.secretSlot] ?? false,
+      },
+      gateway: buildAiGatewayStateResponse(),
+    });
+  });
+
+  app.delete('/api/ai/engines/:id', requireAuth, (req: AuthenticatedRequest, res: Response) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const engineId = sanitizeSingleLine(req.params.id, 80);
+    const idx = aiEnginesRegistry.findIndex((e) => e.id === engineId);
+    if (idx < 0) {
+      res.status(404).json({ error: 'AI engine connector not found.' });
+      return;
+    }
+    const target = aiEnginesRegistry[idx];
+    if (target.isBuiltIn) {
+      res.status(400).json({
+        error: 'Built-in provider presets cannot be deleted, but you can edit their model/endpoint or disable them.',
+      });
+      return;
+    }
+    aiEnginesRegistry.splice(idx, 1);
+    if (activeSummarizeEngineId === engineId) {
+      activeSummarizeEngineId = 'eng-gemini-hydrogen';
+    }
+    if (activeQuickCategoryEngineId === engineId) {
+      activeQuickCategoryEngineId = 'eng-gemini-hydrogen';
+    }
+    res.json(buildAiGatewayStateResponse());
+  });
+
+  app.post('/api/ai/engines/test', requireAuth, async (req: AuthenticatedRequest, res: Response) => {
+    res.setHeader('Cache-Control', 'no-store');
+    const body = (req.body ?? {}) as { engineId?: unknown };
+    const engineId = sanitizeSingleLine(body.engineId, 80);
+    const engine = aiEnginesRegistry.find((e) => e.id === engineId) ?? aiEnginesRegistry[0];
+
+    const startedAt = Date.now();
+    const testedAt = new Date().toISOString();
+
+    try {
+      if (engine.provider === 'gemini') {
+        const ai = createGeminiClient();
+        if (!ai) {
+          engine.lastTestedAt = testedAt;
+          engine.lastTestStatus = 'error';
+          engine.lastTestMessage =
+            'GEMINI_API_KEY is not configured in Settings > Secrets.';
+          res.status(503).json({
+            ok: false,
+            engineId: engine.id,
+            engineName: engine.name,
+            provider: engine.provider,
+            modelId: engine.modelId,
+            endpointUrl: engine.endpointUrl,
+            latencyMs: Date.now() - startedAt,
+            message: engine.lastTestMessage,
+            testedAt,
+          });
+          return;
+        }
+
+        const pingResp = await ai.models.generateContent({
+          model: engine.modelId || MODEL_ID,
+          contents:
+            'Return a JSON object with {"status":"online","engine":"Google Gemini"} to verify enterprise email AI gateway readiness.',
+          config: {
+            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+            responseMimeType: 'application/json',
+          },
+        });
+
+        const sampleOutput = sanitizeSingleLine(pingResp.text ?? '{"status":"online"}', 180);
+        const latencyMs = Date.now() - startedAt;
+        engine.lastTestedAt = testedAt;
+        engine.lastTestStatus = 'ready';
+        engine.lastTestMessage = `Verified (${latencyMs} ms) · ${sampleOutput}`;
+
+        res.json({
+          ok: true,
+          engineId: engine.id,
+          engineName: engine.name,
+          provider: engine.provider,
+          modelId: engine.modelId,
+          endpointUrl: engine.endpointUrl,
+          latencyMs,
+          sampleOutput,
+          message: `Connected to ${engine.name} (${engine.modelId}) in ${latencyMs} ms.`,
+          testedAt,
+        });
+        return;
+      }
+
+      const rawJson = await executeExternalLlmJsonPrompt({
+        engine,
+        systemInstruction: 'You are an enterprise AI health check responder.',
+        userPrompt:
+          'Reply with a JSON object: {"status":"online","provider":"verified"}',
+      });
+      const sampleOutput = sanitizeSingleLine(rawJson, 180);
+      const latencyMs = Date.now() - startedAt;
+      engine.lastTestedAt = testedAt;
+      engine.lastTestStatus = 'ready';
+      engine.lastTestMessage = `Verified (${latencyMs} ms) · ${sampleOutput}`;
+
+      res.json({
+        ok: true,
+        engineId: engine.id,
+        engineName: engine.name,
+        provider: engine.provider,
+        modelId: engine.modelId,
+        endpointUrl: engine.endpointUrl,
+        latencyMs,
+        sampleOutput,
+        message: `Connected to ${engine.name} (${engine.modelId}) in ${latencyMs} ms.`,
+        testedAt,
+      });
+    } catch (err: unknown) {
+      const latencyMs = Date.now() - startedAt;
+      const errMsg =
+        err instanceof Error && err.message
+          ? err.message
+          : `Unable to reach ${engine.name} at ${engine.endpointUrl}.`;
+      engine.lastTestedAt = testedAt;
+      engine.lastTestStatus = 'error';
+      engine.lastTestMessage = errMsg;
+
+      res.status(200).json({
+        ok: false,
+        engineId: engine.id,
+        engineName: engine.name,
+        provider: engine.provider,
+        modelId: engine.modelId,
+        endpointUrl: engine.endpointUrl,
+        latencyMs,
+        message: errMsg,
+        testedAt,
+      });
+    }
+  });
+
   app.post('/api/ai/quick-category', requireAuth, async (req: AuthenticatedRequest, res: Response) => {
     const body = (req.body ?? {}) as QuickCategoryRequestBody;
     const subject = sanitizeSingleLine(body.subject, 300);
@@ -1394,20 +2012,26 @@ async function startServer() {
       return;
     }
 
-    const ai = createGeminiClient();
-    if (!ai) {
-      res.status(503).json({
-        error:
-          'Gemini API key is not configured on the server. Add GEMINI_API_KEY in Settings > Secrets to enable AI Quick Category.',
-      });
-      return;
+    let selectedEngine = resolveRequestedEngine(body.engineId, activeQuickCategoryEngineId);
+    if (
+      selectedEngine.provider !== 'gemini' &&
+      resolveSecretForSlot(selectedEngine.secretSlot) === null &&
+      autoFailoverToGemini &&
+      resolveSecretForSlot('GEMINI_API_KEY') !== null
+    ) {
+      const geminiFallback = aiEnginesRegistry.find((e) => e.provider === 'gemini');
+      if (geminiFallback) {
+        selectedEngine = geminiFallback;
+      }
     }
 
     const existingListText =
       existingFolders.length > 0 ? existingFolders.join(', ') : '(None yet)';
 
+    const systemInstruction =
+      'You are an enterprise email triage classifier for AlphaNova Mail. Recommend 3 concise top-level mailbox folders based on the subject, sender, and preview.';
+
     const prompt = [
-      'You are an enterprise email triage classifier for AlphaNova Mail.',
       'Analyze the incoming thread subject, sender name, sender email domain, and brief preview to recommend 3 concise top-level mailbox folders (such as "Finance", "Project X", "HR", "Security Audits", "Board Materials", "Legal", "Engineering", "Vendor Contracts", or "Compliance").',
       '',
       'Rules:',
@@ -1415,6 +2039,7 @@ async function startServer() {
       '2. Each folder name must be concise (1 to 3 words, Title Case, no slashes or special symbols).',
       '3. If an existing user folder is a strong semantic fit, reuse its exact name and mark isExisting=true; otherwise propose a clean new top-level folder name and mark isExisting=false.',
       '4. Keep each reason under 14 words and specifically grounded in the sender or subject.',
+      '5. Return JSON with shape: {"primaryFolder": string, "rationale": string, "suggestions": [{"folder": string, "isExisting": boolean, "reason": string}]}',
       '',
       `Existing Custom Folders: ${existingListText}`,
       `Subject: ${subject || '(No subject)'}`,
@@ -1426,59 +2051,100 @@ async function startServer() {
       .join('\n');
 
     try {
-      const response = await ai.models.generateContent({
-        model: MODEL_ID,
-        contents: prompt,
-        config: {
-          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-          responseMimeType: 'application/json',
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              primaryFolder: {
-                type: Type.STRING,
-                description: 'Best matching top-level folder name (1-3 words, Title Case).',
-              },
-              rationale: {
-                type: Type.STRING,
-                description: 'Short one-sentence explanation grounded in subject and sender.',
-              },
-              suggestions: {
-                type: Type.ARRAY,
-                items: {
-                  type: Type.OBJECT,
-                  properties: {
-                    folder: {
-                      type: Type.STRING,
-                      description: 'Suggested top-level folder name.',
+      let rawText: string | undefined;
+      let usedEngine = selectedEngine;
+
+      if (selectedEngine.provider === 'gemini') {
+        const ai = createGeminiClient();
+        if (!ai) {
+          res.status(503).json({
+            error:
+              'Gemini API key is not configured on the server. Add GEMINI_API_KEY in Settings > Secrets to enable AI Quick Category.',
+          });
+          return;
+        }
+
+        const response = await ai.models.generateContent({
+          model: selectedEngine.modelId || MODEL_ID,
+          contents: prompt,
+          config: {
+            systemInstruction,
+            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+            responseMimeType: 'application/json',
+            responseSchema: {
+              type: Type.OBJECT,
+              properties: {
+                primaryFolder: {
+                  type: Type.STRING,
+                  description: 'Best matching top-level folder name (1-3 words, Title Case).',
+                },
+                rationale: {
+                  type: Type.STRING,
+                  description: 'Short one-sentence explanation grounded in subject and sender.',
+                },
+                suggestions: {
+                  type: Type.ARRAY,
+                  items: {
+                    type: Type.OBJECT,
+                    properties: {
+                      folder: {
+                        type: Type.STRING,
+                        description: 'Suggested top-level folder name.',
+                      },
+                      isExisting: {
+                        type: Type.BOOLEAN,
+                        description: 'True if folder matches an existing custom folder.',
+                      },
+                      reason: {
+                        type: Type.STRING,
+                        description: 'Concise reason under 14 words.',
+                      },
                     },
-                    isExisting: {
-                      type: Type.BOOLEAN,
-                      description: 'True if folder matches an existing custom folder.',
-                    },
-                    reason: {
-                      type: Type.STRING,
-                      description: 'Concise reason under 14 words.',
-                    },
+                    required: ['folder', 'isExisting', 'reason'],
                   },
-                  required: ['folder', 'isExisting', 'reason'],
                 },
               },
+              required: ['primaryFolder', 'rationale', 'suggestions'],
             },
-            required: ['primaryFolder', 'rationale', 'suggestions'],
           },
-        },
-      });
+        });
+        rawText = response.text?.trim();
+      } else {
+        try {
+          rawText = await executeExternalLlmJsonPrompt({
+            engine: selectedEngine,
+            systemInstruction,
+            userPrompt: prompt,
+          });
+        } catch (extErr) {
+          const geminiClient = autoFailoverToGemini ? createGeminiClient() : null;
+          const geminiEngine = aiEnginesRegistry.find((e) => e.provider === 'gemini');
+          if (geminiClient && geminiEngine) {
+            usedEngine = geminiEngine;
+            const fallbackResp = await geminiClient.models.generateContent({
+              model: geminiEngine.modelId || MODEL_ID,
+              contents: prompt,
+              config: {
+                systemInstruction,
+                thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+                responseMimeType: 'application/json',
+              },
+            });
+            rawText = fallbackResp.text?.trim();
+          } else {
+            throw extErr;
+          }
+        }
+      }
 
-      const rawText = response.text?.trim();
       if (!rawText) {
         res.status(502).json({
-          error: 'Gemini returned an empty classification response. Please try again.',
+          error: `${usedEngine.name} returned an empty classification response. Please try again.`,
         });
         return;
       }
 
-      const parsed = JSON.parse(rawText) as ParsedQuickCategoryResponse;
+      const parsed = JSON.parse(extractFirstJsonObject(rawText)) as ParsedQuickCategoryResponse;
       const existingMap = new Map(existingFolders.map((f) => [f.toLowerCase(), f]));
 
       const normalizedSuggestions: ParsedQuickCategoryResponse['suggestions'] = [];
@@ -1502,7 +2168,7 @@ async function startServer() {
 
       if (normalizedSuggestions.length === 0) {
         res.status(502).json({
-          error: 'Gemini could not produce folder suggestions for this message. Please retry.',
+          error: `${usedEngine.name} could not produce folder suggestions for this message. Please retry.`,
         });
         return;
       }
@@ -1510,10 +2176,13 @@ async function startServer() {
       const primary = normalizedSuggestions[0].folder;
       const rationale =
         sanitizeSingleLine(parsed.rationale, 200) ||
-        `Recommended based on subject and sender (${senderEmail || senderName}).`;
+        `Recommended by ${usedEngine.name} based on subject and sender (${senderEmail || senderName}).`;
 
       res.json({
-        model: MODEL_ID,
+        model: usedEngine.modelId,
+        engineId: usedEngine.id,
+        engineName: usedEngine.name,
+        provider: usedEngine.provider,
         primaryFolder: primary,
         rationale,
         suggestions: normalizedSuggestions,
@@ -1525,13 +2194,13 @@ async function startServer() {
           ? errObj.status
           : 502;
 
-      let message = 'Unable to classify thread with Gemini right now.';
+      let message = `Unable to classify thread with ${selectedEngine.name} right now.`;
       if (statusCode === 401 || statusCode === 403) {
-        message = 'Gemini API authentication failed. Verify GEMINI_API_KEY permissions.';
+        message = `${selectedEngine.name} API authentication failed. Verify ${selectedEngine.secretSlot} in Settings > Secrets.`;
       } else if (statusCode === 429) {
-        message = 'Gemini API rate limit reached. Wait a moment and try again.';
+        message = `${selectedEngine.name} API rate limit reached. Wait a moment and try again.`;
       } else if (typeof errObj?.message === 'string' && errObj.message.trim()) {
-        message = `Gemini API error: ${errObj.message.slice(0, 220)}`;
+        message = `${selectedEngine.name} error: ${errObj.message.slice(0, 220)}`;
       }
 
       res.status(statusCode).json({ error: message });
@@ -1576,13 +2245,17 @@ async function startServer() {
       return;
     }
 
-    const ai = createGeminiClient();
-    if (!ai) {
-      res.status(503).json({
-        error:
-          'Gemini API key is not configured on the server. Add GEMINI_API_KEY in Settings > Secrets to enable AI Summarize.',
-      });
-      return;
+    let selectedEngine = resolveRequestedEngine(body.engineId, activeSummarizeEngineId);
+    if (
+      selectedEngine.provider !== 'gemini' &&
+      resolveSecretForSlot(selectedEngine.secretSlot) === null &&
+      autoFailoverToGemini &&
+      resolveSecretForSlot('GEMINI_API_KEY') !== null
+    ) {
+      const geminiFallback = aiEnginesRegistry.find((e) => e.provider === 'gemini');
+      if (geminiFallback) {
+        selectedEngine = geminiFallback;
+      }
     }
 
     const transcript = sanitizedMessages
@@ -1595,6 +2268,9 @@ async function startServer() {
       .join('\n\n')
       .slice(0, 18000);
 
+    const systemInstruction =
+      'You are an executive email summarization engine for AlphaNova Mail. Analyze all message body paragraphs in the provided email thread and write a concise, accurate, plain-text summary snippet that is strictly 2 sentences long. Sentence 1 should capture the core topic, decision, or situation across the thread; Sentence 2 should state the current status, key numbers/dates, or concrete next action. Do not use bullet points, markdown formatting, or prefatory phrases like "This email thread discusses". Return JSON with shape: {"summary": string, "keyTakeaway": string}.';
+
     const prompt = [
       `Thread Subject: ${subject || '(No subject)'}`,
       `Total Messages: ${sanitizedMessages.length}`,
@@ -1603,69 +2279,102 @@ async function startServer() {
       transcript,
     ].join('\n');
 
-    const callSummarize = () =>
-      ai.models.generateContent({
-        model: MODEL_ID,
-        contents: prompt,
-        config: {
-          systemInstruction:
-            'You are an executive email summarization engine for Meridian Mail. Analyze all message body paragraphs in the provided email thread and write a concise, accurate, plain-text summary snippet that is strictly 2 sentences long. Sentence 1 should capture the core topic, decision, or situation across the thread; Sentence 2 should state the current status, key numbers/dates, or concrete next action. Do not use bullet points, markdown formatting, or prefatory phrases like "This email thread discusses".',
-          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-          responseMimeType: 'application/json',
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              summary: {
-                type: Type.STRING,
-                description:
-                  'A concise, plain-text summary snippet of the email thread that is strictly 2 sentences long.',
-              },
-              keyTakeaway: {
-                type: Type.STRING,
-                description:
-                  'A short 4-to-10 word executive headline highlighting the primary action or topic.',
-              },
-            },
-            required: ['summary', 'keyTakeaway'],
-          },
-        },
-      });
-
     try {
-      let response;
-      try {
-        response = await callSummarize();
-      } catch (firstErr: unknown) {
-        const firstStatus = (firstErr as { status?: number })?.status;
-        if (firstStatus === 500 || firstStatus === 502 || firstStatus === 503 || firstStatus === 504) {
-          await new Promise((resolve) => setTimeout(resolve, 650));
-          response = await callSummarize();
-        } else {
-          throw firstErr;
+      let rawText: string | undefined;
+      let usedEngine = selectedEngine;
+
+      const callGeminiSummarize = async (modelToUse: string) => {
+        const ai = createGeminiClient();
+        if (!ai) {
+          const err = new Error(
+            'Gemini API key is not configured on the server. Add GEMINI_API_KEY in Settings > Secrets to enable AI Summarize.'
+          ) as Error & { status?: number };
+          err.status = 503;
+          throw err;
+        }
+        return ai.models.generateContent({
+          model: modelToUse || MODEL_ID,
+          contents: prompt,
+          config: {
+            systemInstruction,
+            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+            responseMimeType: 'application/json',
+            responseSchema: {
+              type: Type.OBJECT,
+              properties: {
+                summary: {
+                  type: Type.STRING,
+                  description:
+                    'A concise, plain-text summary snippet of the email thread that is strictly 2 sentences long.',
+                },
+                keyTakeaway: {
+                  type: Type.STRING,
+                  description:
+                    'A short 4-to-10 word executive headline highlighting the primary action or topic.',
+                },
+              },
+              required: ['summary', 'keyTakeaway'],
+            },
+          },
+        });
+      };
+
+      if (selectedEngine.provider === 'gemini') {
+        let response;
+        try {
+          response = await callGeminiSummarize(selectedEngine.modelId);
+        } catch (firstErr: unknown) {
+          const firstStatus = (firstErr as { status?: number })?.status;
+          if (firstStatus === 500 || firstStatus === 502 || firstStatus === 503 || firstStatus === 504) {
+            await new Promise((resolve) => setTimeout(resolve, 650));
+            response = await callGeminiSummarize(selectedEngine.modelId);
+          } else {
+            throw firstErr;
+          }
+        }
+        rawText = response.text?.trim();
+      } else {
+        try {
+          rawText = await executeExternalLlmJsonPrompt({
+            engine: selectedEngine,
+            systemInstruction,
+            userPrompt: prompt,
+          });
+        } catch (extErr) {
+          const geminiEngine = aiEnginesRegistry.find((e) => e.provider === 'gemini');
+          if (autoFailoverToGemini && geminiEngine && resolveSecretForSlot('GEMINI_API_KEY') !== null) {
+            usedEngine = geminiEngine;
+            const fallbackResp = await callGeminiSummarize(geminiEngine.modelId);
+            rawText = fallbackResp.text?.trim();
+          } else {
+            throw extErr;
+          }
         }
       }
 
-      const rawText = response.text?.trim();
       if (!rawText) {
         res.status(502).json({
-          error: 'Gemini returned an empty summary response. Please try again.',
+          error: `${usedEngine.name} returned an empty summary response. Please try again.`,
         });
         return;
       }
 
-      const parsed = JSON.parse(rawText) as ParsedThreadSummaryResponse;
+      const parsed = JSON.parse(extractFirstJsonObject(rawText)) as ParsedThreadSummaryResponse;
       const summary = sanitizeSingleLine(parsed.summary, 650);
       const keyTakeaway = sanitizeSingleLine(parsed.keyTakeaway, 120);
 
       if (!summary) {
         res.status(502).json({
-          error: 'Gemini could not generate a summary for this thread. Please try again.',
+          error: `${usedEngine.name} could not generate a summary for this thread. Please try again.`,
         });
         return;
       }
 
       res.json({
-        model: MODEL_ID,
+        model: usedEngine.modelId,
+        engineId: usedEngine.id,
+        engineName: usedEngine.name,
+        provider: usedEngine.provider,
         summary,
         keyTakeaway: keyTakeaway || undefined,
         messageCount: sanitizedMessages.length,
@@ -1679,14 +2388,13 @@ async function startServer() {
           ? errObj.status
           : 502;
 
-      let message = 'Unable to summarize thread with Gemini right now.';
+      let message = `Unable to summarize thread with ${selectedEngine.name} right now.`;
       if (statusCode === 401 || statusCode === 403) {
-        message =
-          'Gemini API authentication failed. Please check your GEMINI_API_KEY in Settings > Secrets.';
+        message = `${selectedEngine.name} authentication failed. Please check ${selectedEngine.secretSlot} in Settings > Secrets.`;
       } else if (statusCode === 429) {
-        message = 'Gemini API rate limit reached. Wait a moment and try again.';
+        message = `${selectedEngine.name} rate limit reached. Wait a moment and try again.`;
       } else if (typeof errObj?.message === 'string' && errObj.message.trim()) {
-        message = `Gemini API error: ${errObj.message.slice(0, 220)}`;
+        message = `${selectedEngine.name} error: ${errObj.message.slice(0, 220)}`;
       }
 
       res.status(statusCode).json({ error: message });

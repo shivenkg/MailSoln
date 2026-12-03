@@ -28,9 +28,9 @@ export function clearThreadSummaryCache(threadId?: string): void {
 
 export async function fetchThreadSummary(
   thread: EmailThread,
-  options?: { forceRefresh?: boolean; signal?: AbortSignal }
+  options?: { forceRefresh?: boolean; signal?: AbortSignal; engineId?: string }
 ): Promise<ThreadSummaryResult> {
-  const cacheKey = getSummaryCacheKey(thread);
+  const cacheKey = `${getSummaryCacheKey(thread)}:${options?.engineId || 'default'}`;
   if (!options?.forceRefresh) {
     const cached = summaryCache.get(cacheKey);
     if (cached) {
@@ -52,6 +52,7 @@ export async function fetchThreadSummary(
     signal: options?.signal,
     body: JSON.stringify({
       subject: thread.subject,
+      engineId: options?.engineId,
       messages: thread.messages.map((msg) => ({
         senderName: msg.from.name,
         senderEmail: msg.from.email,
