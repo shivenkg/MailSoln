@@ -1,4 +1,5 @@
 import { buildDeploymentManualMarkdown } from './deploymentManualData';
+import { GITHUB_README_MARKDOWN } from './githubReadmeData';
 
 export interface ArchitectureDecision {
   topic: string;
@@ -236,6 +237,19 @@ export const USER_JOURNEYS: UserJourney[] = [
     ],
     successOutcome: 'Seamless self-service SaaS conversion, customizable corporate footer governance, and instant per-domain white-labeled mailbox identity.',
   },
+  {
+    id: 'jrn-6',
+    title: '06. End-User Access via Windows Native (Outlook Express Edition), Android Native App & Multi-Model AI Gateway',
+    actor: 'End-User Knowledge Worker / Platform Super Admin',
+    trigger: 'End-user switches to Windows Native (Outlook Express Edition) or Android Native Mobile App and runs AI Thread Summarization across Gemini, Claude, ChatGPT, or Llama LLMs.',
+    steps: [
+      'End-user clicks the Windows & Android Apps quick-launch button in the top workspace bar (or selects Native Apps from the Avatar Workspace Options menu) to open the Native Applications Studio.',
+      'In Windows Native (AlphaNova Express — Outlook Express Edition), the user navigates the classic 3-pane desktop layout (Menu Bar, Tactile Action Toolbar, IMAP Folders Tree + Quick Contacts pane, Upper Message Grid, and Lower Reading Pane with RFC 5322 / SPF / DKIM header inspector), replies inline, and triggers F5 Send/Receive sync.',
+      'In Android Native (AlphaNova Mail for Android — Material 3), the user interacts with the Android smartphone client (Material 3 Search Bar, Navigation Drawer, Filter Chips, Conversation Reader, 1-Tap AI Mobile Digest, CalDAV Schedule, CardDAV Directory, and Bottom Navigation) or runs both Windows and Android clients side-by-side in real time.',
+      'User or Admin opens the Multi-Model AI Engine API Studio to register, test, and route AI Thread Summarization and Quick Category triage across Google Gemini (@google/genai), Anthropic Claude, OpenAI ChatGPT, Meta Llama LLMs (Groq, Together AI, OpenRouter, or local Ollama/vLLM), or custom OpenAI-compatible endpoints, and downloads pre-configured Windows .REG / Autoconfig XML / Win64 MSI builder and Android Kotlin Jetpack Compose source & MDM packages.',
+    ],
+    successOutcome: 'Native desktop and mobile end-user productivity with multi-provider AI resilience and 1-click enterprise client provisioning.',
+  },
 ];
 
 export const REQUIREMENTS_MATRIX: RequirementGroup[] = [
@@ -278,6 +292,7 @@ export const REQUIREMENTS_MATRIX: RequirementGroup[] = [
       'SaaS Admin editable Landing Page Footer & Company Profile allowing Super Admin to customize the corporate footer logo (file upload, URL, or vector preset), legal company name, tagline, headquarters address, regional offices, sales/support contacts, compliance attestations, and copyright notice.',
       'Domain-Based Customer Mailbox White-Labeling resolving each mailbox’s @domain to apply the customer-suggested logo and brand name across the login screen and authenticated webmail header, complete with customer self-service suggestion modals and Super Admin Domain White-Label Studio governance.',
       'Multi-Model AI Engine API Gateway allowing operators and users to add, test, and route AI Thread Summarization and Quick Category folder triage across Google Gemini (@google/genai), Anthropic Claude (/v1/messages), OpenAI ChatGPT (/v1/chat/completions), Meta Llama LLMs (Groq, Together AI, OpenRouter, or self-hosted Ollama / vLLM), and custom OpenAI-compatible endpoints with automatic Gemini failover.',
+      'Windows Native Desktop Application (AlphaNova Express — Outlook Express Edition) & Android Native Mobile Application (Material 3 / Jetpack Compose) for end-user email access, featuring classic 3-pane Outlook Express desktop mail workflow, interactive Android smartphone native client, live IMAPS 993 / SMTP 587 / JMAP sync, inline AI thread summarization, and 1-click downloadable Windows .REG / Autoconfig XML / Win64 Packager and Android Kotlin Compose project / MDM provisioning bundles.',
     ],
   },
   {
@@ -665,9 +680,9 @@ export const MOSCOW_MATRIX: MoscowItem[] = [
   },
   {
     priority: 'Could Have',
-    module: 'Enterprise Identity, AI Triage & Compliance',
+    module: 'Windows Native (Outlook Express), Android Native App, Multi-Model AI Gateway & Enterprise Compliance',
     capabilities:
-      'Gemini AI thread summarization & quick category suggestions, SCIM 2.0 provisioning (Entra ID / Okta), SAML 2.0 SSO, WORM email journaling, DLP document classification enforcement, legal hold, eDiscovery EML/MBOX/JSON/PDF export.',
+      'AlphaNova Express for Windows (classic Outlook Express 3-pane native desktop client + .REG / Autoconfig XML / Win64 packager), AlphaNova Mail for Android (Kotlin + Jetpack Compose Material 3 native app + MDM JSON / deep-link provisioning), Multi-Model AI Engine API Gateway (Gemini, Claude, ChatGPT, Llama LLM & Custom OpenAI-compatible REST endpoints), SCIM 2.0 provisioning, SAML 2.0 SSO, 7-year WORM journaling, DLP document classification enforcement, legal hold, and eDiscovery export.',
     milestone: 'V2 Enterprise (Months 9–14)',
   },
   {
@@ -970,5 +985,11 @@ ${POSTGRES_MIGRATION_SQL.trim()}
 ---
 
 ${buildDeploymentManualMarkdown()}
+
+---
+
+## Phase 5: GitHub Repository README.md, Installation Guide & Native Apps Manual
+
+${GITHUB_README_MARKDOWN}
 `;
 }

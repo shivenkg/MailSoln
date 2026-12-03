@@ -38,6 +38,10 @@ import {
   type DeploymentStage,
   type FromScratchPrerequisitePhase,
 } from '../data/deploymentManualData';
+import {
+  GITHUB_README_MARKDOWN,
+  INSTALLATION_AND_OPERATIONS_GUIDES,
+} from '../data/githubReadmeData';
 import { MermaidDiagram } from './MermaidDiagram';
 import { exportBlueprintToPdf, type BlueprintPdfScope } from '../utils/blueprintPdfExport';
 
@@ -45,7 +49,7 @@ interface BlueprintViewProps {
   onNotify: (message: string) => void;
 }
 
-type BlueprintTab = 'phase1' | 'phase2' | 'phase3' | 'phase4';
+type BlueprintTab = 'phase1' | 'phase2' | 'phase3' | 'phase4' | 'phase5';
 type LayerFilter = 'All' | DeploymentStage['layer'];
 type RequirementCategoryFilter = 'All' | DeploymentRequirementCategory;
 type FromScratchPhaseFilter = 'All' | FromScratchPrerequisitePhase;
@@ -303,6 +307,19 @@ export function BlueprintView({ onNotify }: BlueprintViewProps) {
     onNotify('Exported complete Blueprint Markdown (PRD, Architecture, SQL & Deployment Manual).');
   };
 
+  const handleDownloadGithubReadme = () => {
+    const blob = new Blob([GITHUB_README_MARKDOWN], { type: 'text/markdown;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = 'README.md';
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+    onNotify('Downloaded GitHub Repository README.md.');
+  };
+
   const handleExportPdf = (scope: BlueprintPdfScope = 'all') => {
     setShowPdfMenu(false);
     const { filename, pageCount } = exportBlueprintToPdf({
@@ -428,6 +445,16 @@ export function BlueprintView({ onNotify }: BlueprintViewProps) {
                 <Download className="w-3.5 h-3.5" />
                 Export Markdown
               </button>
+
+              <button
+                type="button"
+                onClick={handleDownloadGithubReadme}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-md border border-emerald-600/80 dark:border-emerald-500/80 bg-emerald-700 hover:bg-emerald-800 text-xs font-semibold text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                title="Download GitHub Repository README.md"
+              >
+                <Download className="w-3.5 h-3.5" />
+                Download README.md
+              </button>
             </div>
           </div>
 
@@ -438,6 +465,7 @@ export function BlueprintView({ onNotify }: BlueprintViewProps) {
                 { id: 'phase2', label: '02. System Architecture & Mermaid Diagrams' },
                 { id: 'phase3', label: '03. PostgreSQL Schema & RLS' },
                 { id: 'phase4', label: '04. Deployment & Production Manual' },
+                { id: 'phase5', label: '05. GitHub README, Installation & User Guides' },
               ] as Array<{ id: BlueprintTab; label: string }>
             ).map((tab) => (
               <button
@@ -1669,6 +1697,169 @@ export function BlueprintView({ onNotify }: BlueprintViewProps) {
                     );
                   })}
                 </div>
+              </section>
+            </div>
+          )}
+
+          {/* PHASE 5: GITHUB README, INSTALLATION GUIDE, NATIVE APPS GUIDE & USER MANUAL */}
+          {activeTab === 'phase5' && (
+            <div className="space-y-10">
+              {/* Top Banner */}
+              <section className="p-6 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 flex flex-wrap items-center justify-between gap-4">
+                <div className="space-y-1 max-w-3xl">
+                  <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md bg-blue-700 text-white text-[11px] font-bold">
+                    GitHub Repository README.md + Installation &amp; Operations Guides
+                  </div>
+                  <h2 className="text-base font-bold text-slate-950 dark:text-white">
+                    Complete Installation Guide, Windows &amp; Android Native Client Manuals, Multi-Model AI Setup &amp; GitHub README
+                  </h2>
+                  <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+                    Includes local &amp; container installation steps, Windows Native (Outlook Express Edition) &amp; Android Native (Material 3) packaging guides, Multi-Model AI Engine API configuration (Gemini, Claude, ChatGPT, Llama, Ollama), and the repository <span className="font-mono font-semibold">/README.md</span>.
+                  </p>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      handleCopyBlock('github-readme-full', 'GitHub README.md', GITHUB_README_MARKDOWN)
+                    }
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-semibold text-slate-900 dark:text-white cursor-pointer"
+                  >
+                    {copiedBlockKey === 'github-readme-full' ? (
+                      <>
+                        <Check className="w-3.5 h-3.5 text-emerald-600" />
+                        <span>Copied README.md</span>
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="w-3.5 h-3.5" />
+                        <span>Copy README.md</span>
+                      </>
+                    )}
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={handleDownloadGithubReadme}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-xs font-semibold text-white cursor-pointer"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    <span>Download README.md</span>
+                  </button>
+                </div>
+              </section>
+
+              {/* Structured Installation, Native Apps, AI Gateway & User Guides */}
+              <section className="space-y-4">
+                <h3 className="text-sm font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                  Installation Guides &amp; End-User / Administrator Manuals
+                </h3>
+
+                <div className="grid grid-cols-1 gap-5">
+                  {INSTALLATION_AND_OPERATIONS_GUIDES.map((guide) => (
+                    <article
+                      key={guide.id}
+                      className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-4 shadow-xs"
+                    >
+                      <div className="flex flex-wrap items-start justify-between gap-2">
+                        <div>
+                          <span className="inline-flex items-center px-2 py-0.5 rounded bg-blue-100 dark:bg-blue-950 text-blue-800 dark:text-blue-300 text-[10px] font-mono font-bold uppercase">
+                            {guide.category}
+                          </span>
+                          <h4 className="text-sm sm:text-base font-bold text-slate-950 dark:text-white mt-1">
+                            {guide.title}
+                          </h4>
+                          <p className="text-xs text-slate-600 dark:text-slate-300 mt-0.5">
+                            {guide.subtitle}
+                          </p>
+                        </div>
+                      </div>
+
+                      <ol className="list-decimal list-inside space-y-1.5 text-xs text-slate-800 dark:text-slate-200 leading-relaxed">
+                        {guide.steps.map((st, idx) => (
+                          <li key={idx}>{st}</li>
+                        ))}
+                      </ol>
+
+                      {guide.code && (
+                        <div className="rounded-lg border border-slate-200 dark:border-slate-800 overflow-hidden">
+                          <div className="px-3.5 py-2 bg-slate-100 dark:bg-slate-800 flex items-center justify-between text-xs">
+                            <span className="font-mono font-semibold text-slate-800 dark:text-slate-200">
+                              {guide.codeLabel || 'Commands & Configuration'}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                handleCopyBlock(guide.id, guide.title, guide.code || '')
+                              }
+                              className="inline-flex items-center gap-1 px-2 py-1 rounded bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-[11px] font-semibold text-slate-800 dark:text-slate-200 cursor-pointer"
+                            >
+                              {copiedBlockKey === guide.id ? (
+                                <>
+                                  <Check className="w-3 h-3 text-emerald-600" />
+                                  <span>Copied</span>
+                                </>
+                              ) : (
+                                <>
+                                  <Copy className="w-3 h-3" />
+                                  <span>Copy</span>
+                                </>
+                              )}
+                            </button>
+                          </div>
+                          <pre className="p-3.5 bg-slate-950 text-slate-100 font-mono text-xs overflow-x-auto leading-relaxed">
+                            <code>{guide.code}</code>
+                          </pre>
+                        </div>
+                      )}
+                    </article>
+                  ))}
+                </div>
+              </section>
+
+              {/* Full GitHub Repository README.md Preview & Source */}
+              <section className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden">
+                <div className="px-4 py-3 bg-slate-100 dark:bg-slate-800 border-b border-slate-200 dark:border-slate-700 flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <Terminal className="w-4 h-4 text-blue-700 dark:text-blue-400" />
+                    <span className="text-xs font-bold font-mono text-slate-950 dark:text-white">
+                      /README.md (GitHub Repository Root Markdown)
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        handleCopyBlock('github-readme-raw', 'README.md', GITHUB_README_MARKDOWN)
+                      }
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 text-xs font-semibold text-slate-800 dark:text-slate-200 cursor-pointer"
+                    >
+                      {copiedBlockKey === 'github-readme-raw' ? (
+                        <>
+                          <Check className="w-3.5 h-3.5 text-emerald-600" />
+                          <span>Copied</span>
+                        </>
+                      ) : (
+                        <>
+                          <Copy className="w-3.5 h-3.5" />
+                          <span>Copy Markdown</span>
+                        </>
+                      )}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleDownloadGithubReadme}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-blue-700 hover:bg-blue-800 text-xs font-semibold text-white cursor-pointer"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      <span>Download README.md</span>
+                    </button>
+                  </div>
+                </div>
+                <pre className="p-4 bg-slate-950 text-slate-100 font-mono text-xs leading-relaxed overflow-x-auto max-h-[640px]">
+                  <code>{GITHUB_README_MARKDOWN}</code>
+                </pre>
               </section>
             </div>
           )}

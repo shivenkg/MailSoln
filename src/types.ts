@@ -136,6 +136,7 @@ export type WorkspaceSection =
   | 'calendar'
   | 'contacts'
   | 'tasks'
+  | 'native_apps'
   | 'admin'
   | 'blueprint';
 

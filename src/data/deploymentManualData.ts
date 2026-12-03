@@ -158,11 +158,11 @@ export const FROM_SCRATCH_PREREQUISITES: FromScratchPrerequisite[] = [
   {
     id: 'FS-10',
     phase: '04. Identity & Secrets',
-    title: 'Secrets Manager & Pre-Generated Production Credentials',
+    title: 'Secrets Manager & Multi-Model AI Engine API Credentials',
     owner: 'Security / IAM',
-    requiredFor: 'Stages 03, 05, 06, 09',
+    requiredFor: 'Stages 03, 05, 06, 09, 11',
     details:
-      'Vault / AWS Secrets Manager entries prepared for SESSION_SIGNING_KEY (256-bit hex), PostgreSQL migrator/app secrets, Redis ACL secrets, OpenSearch admin password, ALPHANOVA_SUPERADMIN_PASSWORD, and optional GEMINI_API_KEY.',
+      'Vault / AWS Secrets Manager entries prepared for SESSION_SIGNING_KEY (256-bit hex), PostgreSQL migrator/app secrets, Redis ACL secrets, OpenSearch admin password, ALPHANOVA_SUPERADMIN_PASSWORD, and Multi-Model AI Engine keys (GEMINI_API_KEY, ANTHROPIC_API_KEY, OPENAI_API_KEY, LLAMA_API_KEY, CUSTOM_LLM_API_KEY).',
     prepCommand: 'openssl rand -hex 32 # Run separately for SESSION_SIGNING_KEY and each service secret',
   },
   {
@@ -345,9 +345,9 @@ export const DEPLOYMENT_REQUIREMENTS: DeploymentRequirement[] = [
   {
     id: 'REQ-ENV-01',
     category: 'Secrets & Config',
-    item: 'Production Environment Secrets',
+    item: 'Production Environment & Multi-Model AI Secrets',
     specification:
-      'Configure SESSION_SIGNING_KEY (>= 256-bit hex), ALPHANOVA_SUPERADMIN_PASSWORD, ALPHANOVA_MAILBOX_PASSWORD, and GEMINI_API_KEY (optional AI triage) in secrets manager.',
+      'Configure SESSION_SIGNING_KEY (>= 256-bit hex), ALPHANOVA_SUPERADMIN_PASSWORD, ALPHANOVA_MAILBOX_PASSWORD, and AI Engine API keys (GEMINI_API_KEY, ANTHROPIC_API_KEY, OPENAI_API_KEY, LLAMA_API_KEY, CUSTOM_LLM_API_KEY) in secrets manager.',
     priority: 'Mandatory',
     verificationHint: 'stat -c "%a %U:%G %n" /etc/alphanova/alphanova.env',
   },
@@ -1326,8 +1326,12 @@ SESSION_SIGNING_KEY=REPLACE_64_CHAR_HEX_SECRET
 ALPHANOVA_SUPERADMIN_PASSWORD=REPLACE_HIGH_ENTROPY_SUPERADMIN_SECRET
 ALPHANOVA_MAILBOX_PASSWORD=REPLACE_INITIAL_PROVISIONING_SECRET
 
-# Optional: Server-side AI Quick Category endpoint (/api/quick-category)
-GEMINI_API_KEY=REPLACE_IF_AI_CLASSIFICATION_ENABLED`,
+# Multi-Model AI Engine API Gateway (/api/ai/engines, /api/ai/summarize-thread, /api/quick-category)
+GEMINI_API_KEY=REPLACE_WITH_GOOGLE_GEMINI_API_KEY
+ANTHROPIC_API_KEY=REPLACE_WITH_ANTHROPIC_CLAUDE_API_KEY
+OPENAI_API_KEY=REPLACE_WITH_OPENAI_CHATGPT_API_KEY
+LLAMA_API_KEY=REPLACE_WITH_GROQ_TOGETHER_OR_OPENROUTER_LLAMA_KEY
+CUSTOM_LLM_API_KEY=REPLACE_WITH_CUSTOM_OPENAI_COMPATIBLE_KEY`,
       },
       {
         stepCode: '6.2',
@@ -1984,6 +1988,115 @@ JSON
     productionNotes: [
       'Ramp bulk/marketing sending volume gradually over 14 days on brand-new IP addresses (IP warm-up) while corporate person-to-person email goes live immediately.',
       'Rollback Safety Net: Keep legacy MX warm in read-only mode for 7 days with 300s DNS TTL so reverting MX records restores legacy routing within 5 minutes if needed.',
+    ],
+  },
+  {
+    id: 'stage-11',
+    stepNumber: '11',
+    layer: 'Go-Live & Ops',
+    title: 'Windows Native (Outlook Express Edition), Android Native App & Multi-Model AI Setup',
+    subtitle:
+      'Publish XML Autoconfig/Autodiscover endpoints, package the Windows Native Desktop installer (.MSI/.EXE) and Registry (.REG) profile, compile the Android Kotlin Jetpack Compose Material 3 APK, and verify Multi-Model AI Engine connectors.',
+    estimatedTime: '25 min',
+    prerequisites: [
+      'IMAPS (993) and SMTP Submission (587) live with valid SAN TLS 1.3 certificates (Stages 04, 05, 08)',
+      'At least one AI Engine secret configured in /etc/alphanova/alphanova.env or local Ollama running',
+    ],
+    steps: [
+      {
+        stepCode: '11.1',
+        title: 'Host RFC Autoconfig XML for Windows Outlook Express & Desktop Clients',
+        description:
+          'Publish `/.well-known/autoconfig/mail/config-v1.1.xml` on Nginx so AlphaNova Express for Windows (Outlook Express Edition), Windows Mail, and Thunderbird auto-configure IMAPS 993 and Submission 587 from the user email address alone.',
+        codeLabel: '/var/www/alphanova-autoconfig/config-v1.1.xml',
+        language: 'yaml',
+        code: `<?xml version="1.0" encoding="UTF-8"?>
+<clientConfig version="1.1">
+  <emailProvider id="acme-corp.com">
+    <domain>acme-corp.com</domain>
+    <displayName>AlphaNova Enterprise Mail</displayName>
+    <displayShortName>AlphaNova</displayShortName>
+    <incomingServer type="imap">
+      <hostname>mx1.acme-corp.com</hostname>
+      <port>993</port>
+      <socketType>SSL</socketType>
+      <authentication>OAuth2</authentication>
+      <authentication>password-cleartext</authentication>
+      <username>%EMAILADDRESS%</username>
+    </incomingServer>
+    <outgoingServer type="smtp">
+      <hostname>smtp.acme-corp.com</hostname>
+      <port>587</port>
+      <socketType>STARTTLS</socketType>
+      <authentication>OAuth2</authentication>
+      <authentication>password-cleartext</authentication>
+      <username>%EMAILADDRESS%</username>
+    </outgoingServer>
+  </emailProvider>
+</clientConfig>`,
+      },
+      {
+        stepCode: '11.2',
+        title: 'Build Windows Native Desktop Client (AlphaNova Express — Outlook Express Edition)',
+        description:
+          'Execute the generated PowerShell builder (`Build-AlphaNovaExpress-Win64.ps1`) or import the `.reg` Internet Account Manager profile to deploy the classic 3-pane Outlook Express native Windows desktop client across corporate Windows 10/11 endpoints.',
+        codeLabel: 'Windows Native Desktop Packaging & GPO Registry Deployment',
+        language: 'bash',
+        code: `# 1. On Windows Build Workstation (PowerShell 7+ & Node.js 22 LTS):
+pwsh -ExecutionPolicy Bypass -File ./Build-AlphaNovaExpress-Win64.ps1
+cd ./AlphaNovaExpress-Win64
+npm install
+npm run dist:msi
+
+# 2. Silent Enterprise GPO / Intune MSI Deployment across Windows 10/11 fleet:
+msiexec /i AlphaNovaExpress-6.5.0-x64.msi /qn TENANT_DOMAIN="acme-corp.com" IMAP_HOST="mx1.acme-corp.com"
+
+# 3. Optional: Apply Classic Outlook Express / Windows Internet Account Manager Registry Profile:
+reg import ./OutlookExpress-acme-corp.com.reg`,
+      },
+      {
+        stepCode: '11.3',
+        title: 'Compile Android Native Mobile App (Kotlin + Jetpack Compose Material 3) & MDM Profile',
+        description:
+          'Build the signed Android native APK/AAB using Gradle with the generated `MainActivity.kt` (IMAPS 993 IDLE Push + JMAP RFC 8621 + 1-Tap AI Thread Summary) and push the managed configuration JSON via Android Enterprise MDM.',
+        codeLabel: 'Android Native Kotlin Build & Deep-Link Provisioning',
+        language: 'bash',
+        code: `# 1. Copy generated MainActivity-<domain>.kt into Android project tree:
+cp ./MainActivity-acme-corp.com.kt android-app/app/src/main/java/com/alphanova/mail/android/MainActivity.kt
+
+# 2. Compile signed release APK & Android App Bundle (AAB):
+cd android-app
+./gradlew assembleRelease bundleRelease
+
+# 3. Test instant end-user account provisioning via Android Deep-Link URI:
+adb shell am start -a android.intent.action.VIEW \\
+  -d "alphanova://provision?email=claire.vance%40acme-corp.com&domain=acme-corp.com&imap=mx1.acme-corp.com:993&smtp=smtp.acme-corp.com:587"`,
+      },
+      {
+        stepCode: '11.4',
+        title: 'Verify Multi-Model AI Engine API Gateway (Gemini, Claude, ChatGPT, Llama & Custom LLM)',
+        description:
+          'Probe `/api/ai/engines` and `/api/ai/engines/test` to verify server-side connectivity for Google Gemini, Anthropic Claude, OpenAI ChatGPT, Meta Llama (Groq/Together/OpenRouter/Ollama), and automatic Gemini failover.',
+        codeLabel: 'Multi-Model AI Engine Health & Live Summarization Smoke Test',
+        language: 'bash',
+        code: `# 1. Inspect registered AI engines and configured server secret slots
+curl -fsS https://mail.acme-corp.com/api/ai/engines | jq '{activeSummarizeEngineId, activeQuickCategoryEngineId, autoFailoverToGemini, secretSlotsStatus}'
+
+# 2. Run a live connectivity test against the active AI Engine connector
+curl -fsS -X POST https://mail.acme-corp.com/api/ai/engines/test \\
+  -H "Content-Type: application/json" \\
+  -d '{"engineId":"eng-gemini-default"}' | jq .`,
+      },
+    ],
+    verification: {
+      command:
+        'curl -fsS https://mail.acme-corp.com/api/ai/engines | jq -r .activeSummarizeEngineId && curl -fsS https://mail.acme-corp.com/.well-known/autoconfig/mail/config-v1.1.xml | head -n 5',
+      expectedOutput:
+        'Returns active AI Engine ID (e.g., eng-gemini-default) and valid XML clientConfig version="1.1" for Windows & Android native clients.',
+    },
+    productionNotes: [
+      'End-users can launch both the Windows Native Outlook Express client and Android Native Material 3 mobile app directly from the top workspace bar ("Windows & Android Apps") or download their pre-configured `.reg`, `.xml`, `.ps1`, `.kt`, and MDM `.json` bundles in 1 click.',
+      'Keep `autoFailoverToGemini` enabled in the Multi-Model AI Engine Studio so thread summarization and smart folder categorization remain highly available even if an external third-party LLM endpoint rate-limits.',
     ],
   },
 ];

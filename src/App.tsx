@@ -167,6 +167,7 @@ import { TasksView } from './components/TasksView';
 import { AdminConsoleView } from './components/AdminConsoleView';
 import { NewAuthProviderInput } from './components/AuthProvidersSection';
 import { BlueprintView } from './components/BlueprintView';
+import { NativeAppsStudioView } from './components/NativeAppsStudioView';
 
 interface PendingUndoSend {
   threadId: string;
@@ -201,6 +202,12 @@ const SECTION_META: Record<
     breadcrumb: 'Tasks',
     description: 'Action Items & Sub-tasks',
     icon: CheckSquare,
+  },
+  native_apps: {
+    label: 'Native Apps',
+    breadcrumb: 'Windows Express & Android Native',
+    description: 'Outlook Express & Android Mail',
+    icon: Monitor,
   },
   admin: {
     label: 'Admin',
@@ -4379,6 +4386,29 @@ export default function App() {
 
           <button
             type="button"
+            onClick={() =>
+              setSection((prev) => (prev === 'native_apps' ? 'mail' : 'native_apps'))
+            }
+            title={
+              section === 'native_apps'
+                ? 'Return to Webmail Workspace'
+                : 'Launch Windows Native (Outlook Express Edition) & Android Native Mobile Apps'
+            }
+            className={`group/nativebtn inline-flex items-center px-2.5 py-1.5 rounded-md border text-xs font-semibold transition-all duration-200 whitespace-nowrap shrink-0 cursor-pointer ${
+              section === 'native_apps'
+                ? 'border-blue-600 bg-blue-700 text-white shadow-xs'
+                : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800'
+            }`}
+          >
+            <span className="max-w-0 overflow-hidden opacity-0 translate-x-1.5 group-hover/nativebtn:max-w-[165px] group-hover/nativebtn:opacity-100 group-hover/nativebtn:translate-x-0 group-hover/nativebtn:mr-1.5 transition-all duration-200 ease-out whitespace-nowrap">
+              {section === 'native_apps' ? 'Back to Webmail' : 'Windows & Android Apps'}
+            </span>
+            <Monitor className="w-3.5 h-3.5 shrink-0" />
+            <Smartphone className="w-3.5 h-3.5 ml-1 shrink-0" />
+          </button>
+
+          <button
+            type="button"
             data-tour="compose-btn"
             onClick={() => handleOpenCompose()}
             title="Compose a new encrypted email message"
@@ -5407,6 +5437,43 @@ export default function App() {
                 setActiveSmartFolderId(null);
                 handleSelectThread(threadId);
               }}
+            />
+          )}
+
+          {section === 'native_apps' && (
+            <NativeAppsStudioView
+              currentUser={activeUser}
+              threads={threads}
+              contacts={contacts}
+              calendarEvents={calendarEvents}
+              customFolders={customFolders}
+              brandName={
+                activeMailboxWhiteLabelContext.whiteLabel?.brandName ||
+                activeMailboxWhiteLabelContext.tenantName ||
+                'AlphaNova Mail'
+              }
+              brandLogoUrl={activeMailboxWhiteLabelContext.whiteLabel?.logoUrl}
+              mailboxDomain={
+                activeMailboxWhiteLabelContext.domain ||
+                extractDomainFromEmail(activeUser.email)
+              }
+              selectedThreadId={selectedThreadId}
+              onSelectThread={handleSelectThread}
+              onOpenCompose={handleOpenCompose}
+              onInlineReply={handleInlineReply}
+              onToggleStar={handleToggleStar}
+              onToggleFlag={handleToggleFlag}
+              onToggleRead={handleToggleRead}
+              onMoveThreads={handleMoveThreads}
+              onDeleteThreads={handleDeleteThreads}
+              onAddCustomFolder={(name) => {
+                if (!customFolders.includes(name)) {
+                  setCustomFolders((prev) => [...prev, name]);
+                  notify(`Created IMAP folder "${name}".`);
+                }
+              }}
+              onTriggerSyncNow={() => handleRunDataSync('manual')}
+              onNotify={notify}
             />
           )}
 
