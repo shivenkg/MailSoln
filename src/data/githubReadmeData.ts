@@ -124,85 +124,79 @@ Regulated    : david.kim@northstarfin.com   (NorthStar Financial @northstarfin.c
 
 export const GITHUB_README_MARKDOWN = `# AlphaNova Mail — Multi-Tenant Enterprise Email, Collaboration & Native Client Platform
 
-![AlphaNova Mail Version](https://img.shields.io/badge/version-2.5.0--enterprise-1d4ed8)
+![Version](https://img.shields.io/badge/version-2.5.0--enterprise-1d4ed8)
 ![License](https://img.shields.io/badge/license-Enterprise%20SaaS%20%2F%20Sovereign-059669)
 ![Protocols](https://img.shields.io/badge/protocols-SMTP%20%7C%20IMAP4rev2%20%7C%20JMAP%20%7C%20CalDAV%20%7C%20CardDAV-4f46e5)
-![Clients](https://img.shields.io/badge/native%20clients-Webmail%20%7C%20Windows%20Outlook%20Express%20%7C%20Android%20Material%203-0284c7)
+![Clients](https://img.shields.io/badge/clients-Webmail%20PWA%20%7C%20Windows%20Outlook%20Express%20%7C%20Android%20Material%203-0284c7)
 ![AI Gateway](https://img.shields.io/badge/AI%20Gateway-Gemini%20%7C%20Claude%20%7C%20ChatGPT%20%7C%20Llama%20%7C%20Ollama-7c3aed)
 
-**AlphaNova Mail** is a cloud-neutral, multi-tenant enterprise email, calendar, contacts, tasks, and compliance platform engineered to replace hyperscaler lock-in (Microsoft 365 Exchange Online / Google Workspace) with open RFC standards (**Postfix SMTP/Submission**, **Dovecot IMAP4rev2/LMTP/Sieve**, **Rspamd DKIM/DMARC**, **PostgreSQL 16 Row-Level Security**, and **S3 Object Lock 7-Year WORM Journaling**).
-
-It ships with a full-featured **3-Pane Webmail Workspace**, a **Windows Native Desktop Application (\`AlphaNova Express — Outlook Express Edition\`)**, an **Android Native Mobile Application (\`Kotlin + Jetpack Compose Material 3\`)**, a **Multi-Model AI Engine API Gateway (\`Gemini\`, \`Claude\`, \`ChatGPT\`, \`Llama LLM\`, & \`Custom OpenAI-Compatible APIs\`)**, an **Animated SaaS Sales & Pricing Deck Landing Page**, and **Per-Domain Customer Mailbox White-Labeling**.
+**AlphaNova Mail** is a cloud-neutral, multi-tenant enterprise email, calendar, contacts, tasks, and compliance platform engineered to replace hyperscaler lock-in (Microsoft 365 Exchange Online / Google Workspace) with open RFC standards (**Postfix 3.8+ SMTP/Submission**, **Dovecot 2.3+ IMAP4rev2/LMTP/Sieve**, **Rspamd 3.8+ DKIM/DMARC**, **PostgreSQL 16 Row-Level Security**, **OpenSearch 2.x**, and **S3 Object Lock 7-Year WORM Journaling**).
 
 ---
 
-## 1. Core Platform Highlights
+## 1. System Architecture
 
-### A. End-User Email & Collaboration Clients
-- **Responsive 3-Pane Enterprise Webmail**: Conversation threading, rich HTML/Plain-text composer, HTML signatures, reusable templates, scheduled send, 5–20s configurable Undo Send, internal message recall with immutable audit trail, RFC 3798 MDN read receipts, and offline IndexedDB/Service Worker caching (PWA).
-- **AlphaNova Express for Windows (\`Outlook Express Edition\`)**: Classic high-speed Windows native 3-pane desktop experience featuring the classic Menu Bar (\`File\`, \`Edit\`, \`View\`, \`Tools\`, \`Message\`, \`Help\`), Tactile Outlook Express Toolbar (\`Create Mail\`, \`Reply\`, \`Reply All\`, \`Forward\`, \`Send/Recv\`, \`Archive\`, \`Delete\`, \`Find\`, \`Headers\`, \`AI Summary\`), IMAP Folder Tree + Quick Contacts Address Book pane, Upper Message List Table (\`!\`, \`📎\`, \`🚩\`, \`From\`, \`Subject\`, \`Received\`, \`Size\`), Lower Reading Pane with beveled header block & inline reply, plus 1-click download of \`.REG\` Windows Registry profiles, \`autoconfig.xml\`, and the Win64 \`.PS1\` Electron/WinUI3 MSI builder.
-- **AlphaNova Mail for Android (\`Material 3 Native App\`)**: Interactive Android 15 Material You mobile client with Drawer navigation, category filter chips (\`All Mail\`, \`Unread\`, \`Starred\`, \`Files\`), conversation reader with **1-Tap AI Mobile Digest**, inline quick reply bar, integrated CalDAV Calendar & CardDAV Contacts tabs, and 1-click download of the Kotlin + Jetpack Compose (\`MainActivity.kt\`) source bundle, Android Enterprise MDM \`.json\` policy, and \`alphanova://provision\` deep-link URI.
+### Multi-Tier Architecture
+- **Client & Native Tier**: React 19 Webmail SPA/PWA (IndexedDB offline sync), Windows Native Desktop (\`AlphaNova Express — Outlook Express Edition\`), and Android Native Mobile (\`Kotlin + Jetpack Compose Material 3\`).
+- **Edge & Protocol Ingress Tier**: Nginx 1.24+ TLS 1.3 Reverse Proxy & MTA-STS Host (\`80/443\`), Postfix 3.8+ MTA (\`25/465/587\`), Dovecot 2.3+ IMAP4rev2/LMTP/Sieve (\`993/24\`), Rspamd 3.8+ 2048-bit DKIM/DMARC & ClamAV Antivirus.
+- **Control Plane & Multi-Model AI Gateway**: Express API (\`server.ts\`, port \`3000\`), Scrypt + OIDC/FIDO2 Auth, RBAC & 26-Module SaaS Engine, and server-side Multi-Model AI Gateway (**Google Gemini**, **Anthropic Claude**, **OpenAI ChatGPT**, **Meta Llama / Groq / Together / OpenRouter / Self-Hosted Ollama & vLLM**, **Custom OpenAI-Compatible APIs**) with automatic Gemini failover.
+- **Persistence & Compliance Tier (Private VLAN)**: PostgreSQL 16 HA + Row-Level Security (\`tenant_id\`) behind PgBouncer (\`5432/6432\`), Redis 7 ACLs (\`6379\`), Kafka/Redpanda (\`9092\`), OpenSearch 2.x (\`9200\`), and SSE-KMS S3 MIME + 7-Year Object Lock WORM Vault (\`9000\`).
 
-### B. Multi-Model AI Engine API Gateway
-- Connect, test, and route **AI Thread Summarization** (\`/api/ai/summarize-thread\`) and **AI Quick Category Triage** (\`/api/quick-category\`) across:
-  - **Google Gemini** (\`@google/genai\` SDK — \`gemini-4-hydrogen\`, \`gemini-4-neon\`, \`gemini-4-carbon\`, \`gemini-3.1-flash-lite\`)
-  - **Anthropic Claude** (\`/v1/messages\` — \`claude-3-7-sonnet-latest\`, \`claude-3-5-haiku-latest\`, \`claude-3-opus-latest\`)
-  - **OpenAI ChatGPT** (\`/v1/chat/completions\` — \`gpt-4o\`, \`gpt-4o-mini\`, \`o3-mini\`)
-  - **Meta Llama LLMs** (\`llama-3.3-70b-versatile\`, \`llama-3.1-8b-instant\` via Groq, Together AI, OpenRouter, or self-hosted **Ollama / vLLM** with zero API key required)
-  - **Custom OpenAI-Compatible REST Endpoints** (Mistral, DeepSeek, Azure OpenAI, vLLM, LiteLLM)
-- Includes live latency probes (\`/api/ai/engines/test\`) and automatic **Google Gemini Failover**.
-
-### C. SaaS Commercial Engine, Landing Deck & Domain White-Labeling
-- **Animated Product Landing & Sales Deck**: Default entry experience for unauthenticated visitors featuring an interactive **SaaS Pricing & Flexible Capacity Calculator** (10–25,000 seats, 25 GB / 50 GB / 100 GB / 250 GB / 500 GB per-mailbox storage quota with pooled TB calculation, and Monthly vs. 15%-off Annual billing).
-- **Super Admin Landing Page Toggle**: Super Admin can switch off the Product Landing Page for existing customers so returning tenants go directly to the login console.
-- **SaaS Admin Editable Footer & Company Profile**: Customize corporate logo (upload, URL, or vector preset), legal entity name, headquarters, regional offices, sales/support contacts, compliance badges, and copyright notice.
-- **Domain-Based Customer Mailbox White-Labeling**: Automatically resolves \`@domain\` (e.g., \`@acme-corp.com\`, \`@northstarfin.com\`, \`@kestrelbio.eu\`) to apply the customer's custom logo, brand name, tagline, and accent color across the login console, webmail header, Windows Express client, and Android mobile app.
+### Infrastructure Sizing & Port Matrix
+| Tier | Services | Pilot (<= 250 Seats) | HA Production (5,000+ Seats) | Ports |
+| --- | --- | --- | --- | --- |
+| Edge & Web | Nginx TLS 1.3 + SPA + MTA-STS | 2 vCPU · 4 GB RAM | 2× Active-Active (4 vCPU · 8 GB) | 80, 443 |
+| Mail Transport | Postfix + Rspamd + ClamAV | 4 vCPU · 8 GB RAM | 2× MX (8 vCPU · 16 GB) | 25, 465, 587 |
+| Mail Store | Dovecot IMAP4rev2 / LMTP / Sieve | 4 vCPU · 8 GB RAM · 200 GB NVMe | 3× Directors + Backends | 993, 24 (Private) |
+| Control Plane | Node 22 (\`server.ts\`) + AI Gateway | 2 vCPU · 4 GB RAM | 3× Stateless API Nodes | 3000 (Private) |
+| DB & Cache | PostgreSQL 16 RLS + PgBouncer + Redis 7 | 4 vCPU · 16 GB RAM · 200 GB SSD | Primary + Standby (8 vCPU · 32 GB) | 5432, 6432, 6379 |
+| Search & WORM | OpenSearch 2.x + Redpanda + S3 WORM | 4 vCPU · 16 GB RAM · 500 GB Object | 3-Node OpenSearch + 3-Node Kafka + S3 | 9200, 9092, 9000 |
 
 ---
 
-## 2. Quick Start & Local Installation Guide
+## 2. Quick Start & Local Development
 
 \`\`\`bash
-# 1. Clone the repository & install dependencies
 git clone https://github.com/acme-corp/alphanova-mail.git
 cd alphanova-mail
 npm install
-
-# 2. Configure environment variables
 cp .env.example .env
 
-# 3. Start the full-stack Express + Vite development server on port 3000
+# Verify TypeScript & start full-stack dev server on http://localhost:3000
+npm run lint
 npm run dev
 
-# 4. Verify TypeScript types & build production bundle
-npm run lint
-npm run build
-npm start
+# Production build & start
+npm run build && npm start
 \`\`\`
 
----
-
-## 3. Environment Variables (\`.env.example\`)
-
+### Environment Variables (\`.env.example\`)
 | Variable | Description |
 | --- | --- |
-| \`ALPHANOVA_SUPERADMIN_PASSWORD\` | Bootstrap password for Super Admin (\`claire.vance@acme-corp.com\`) |
-| \`ALPHANOVA_MAILBOX_PASSWORD\` | Default password for seeded directory accounts (\`AlphaNova!2026\`) |
 | \`GEMINI_API_KEY\` | Google Gemini API key (\`@google/genai\` SDK) |
 | \`ANTHROPIC_API_KEY\` | Anthropic Claude API key (\`/v1/messages\`) |
 | \`OPENAI_API_KEY\` | OpenAI ChatGPT API key (\`/v1/chat/completions\`) |
-| \`LLAMA_API_KEY\` | Meta Llama API key (Groq, Together AI, Fireworks, or OpenRouter) |
-| \`CUSTOM_LLM_API_KEY\` | Custom OpenAI-compatible REST LLM API key |
+| \`LLAMA_API_KEY\` | Meta Llama key (Groq, Together AI, Fireworks, OpenRouter, or vLLM) |
+| \`CUSTOM_LLM_API_KEY\` | Bearer token for custom OpenAI-compatible REST LLM gateways |
+| \`APP_URL\` | Canonical public HTTPS URL (e.g., \`https://mail.acme-corp.com\`) |
+| \`ALPHANOVA_SUPERADMIN_PASSWORD\` | Dedicated password override for Super Admin accounts |
+| \`ALPHANOVA_MAILBOX_PASSWORD\` | Default password override for provisioned directory mailboxes |
 
 ---
 
-## 4. Windows Native (Outlook Express Edition) & Android Native App Packaging
+## 3. Production Server Deployment Steps (Ubuntu 24.04 LTS)
 
-1. Click **\`Windows & Android Apps\`** in the top workspace header bar.
-2. Open the **\`Installers & Auto-Config\`** tab to download artifacts pre-populated for your logged-in \`@domain\`:
-   - **Windows Native Desktop Builder**: \`Build-AlphaNovaExpress-Win64.ps1\`
-   - **Windows Outlook Express Registry Profile**: \`OutlookExpress-<domain>.reg\`
-   - **Desktop Autoconfig XML**: \`autoconfig-<domain>.xml\`
-   - **Android Native Kotlin + Jetpack Compose App**: \`MainActivity-<domain>.kt\`
-   - **Android Enterprise MDM Managed Config**: \`android-enterprise-mdm-<domain>.json\`
+1. **Stage 01 — OS Hardening & UFW**: Set FQDN (\`mx1.<domain>\`), enable Chrony UTC NTP, disable SSH root/password auth, tune \`sysctl\` socket ceilings, install Node 22 + Docker, and open only \`22, 80, 443, 25, 465, 587, 993\`.
+2. **Stage 02 — DNS, PTR & TLS 1.3**: Publish \`A/AAAA\`, \`MX\`, \`SPF (-all)\`, \`2048-bit DKIM\`, \`DMARC (p=reject)\`, \`MTA-STS\`, \`TLS-RPT\`, Forward-Confirmed rDNS (\`PTR\`), and issue multi-domain SAN certs via \`certbot\` with reload hook.
+3. **Stage 03 — PostgreSQL 16 RLS, PgBouncer, Redis 7 & S3 WORM**: Provision least-privilege \`alphanova_app\` (\`NOBYPASSRLS\`), apply the multi-tenant RLS schema, bind Redis 7 to loopback with ACLs, and enable SSE-KMS + 7-year Object Lock \`COMPLIANCE\` WORM on S3.
+4. **Stage 04 — Postfix, Dovecot, Rspamd & ClamAV**: Enforce anti-open-relay Postfix + TLS 1.3 Submission (\`587/465\`), wire Rspamd milter (\`127.0.0.1:11332\`) with 2048-bit DKIM signing + ClamAV, and deliver via Dovecot private LMTP.
+5. **Stage 05 — OpenSearch 2.x & Redpanda/Kafka**: Run loopback-bound Docker Compose stack for OpenSearch and Redpanda and create topics (\`mail.inbound\`, \`mail.outbound\`, \`audit.events\`, \`dlp.alerts\`).
+6. **Stage 06 — Secrets & Identity**: Author \`/etc/alphanova/alphanova.env\` (\`chmod 640\`, \`root:alphanova\`) with 256-bit \`SESSION_SIGNING_KEY\`, database/Redis URLs, and Multi-Model AI keys; wire OIDC/PKCE + SCIM 2.0 revocation.
+7. **Stage 07 — SPA Build & Systemd**: Run \`npm ci && npm run lint && npm run build\` under \`/opt/alphanova/app\` and launch hardened \`alphanova-api.service\` listening on \`127.0.0.1:3000\`.
+8. **Stage 08 — Nginx TLS 1.3 & MTA-STS**: Configure Nginx HTTP/2 TLS 1.3 reverse proxy with HSTS/CSP headers and serve \`https://mta-sts.<domain>/.well-known/mta-sts.txt\`.
+9. **Stage 09 — Observability & PITR Backups**: Deploy Prometheus exporters + Alertmanager SLO rules and \`pgBackRest\` continuous WAL archiving to off-site encrypted S3 with live PITR restore drills.
+10. **Stage 10 — Migration & Cutover**: Lower legacy MX TTL to \`300s\`, run \`imapsync\` bulk sync, execute \`swaks\` TLS 1.3 + SPF/DKIM/DMARC smoke tests, cut over MX records, run final delta sync, and keep a 5-minute rollback script ready.
+11. **Stage 11 — Native Apps & AI Verification**: Download pre-configured Windows (\`.PS1\`, \`.REG\`, \`autoconfig.xml\`) and Android (\`MainActivity.kt\`, MDM \`.json\`) artifacts from **Windows & Android Apps → Installers & Auto-Config** and run **Test API** in the Multi-Model AI Studio.
+
+> Full copy-pasteable production configuration blocks and commands are available in the root \`README.md\` and in **Blueprint → 04. Deployment & Production Manual**.
 `;

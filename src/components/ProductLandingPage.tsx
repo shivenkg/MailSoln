@@ -174,6 +174,44 @@ const MAILBOX_SIZE_OPTIONS: MailboxSizeTierOption[] = [
 
 const USER_COUNT_PRESETS = [25, 100, 250, 500, 1000, 2500, 5000];
 
+type PricingCurrencyCode = 'USD' | 'EUR' | 'GBP' | 'INR' | 'AED' | 'SGD' | 'AUD' | 'CAD' | 'JPY';
+
+interface PricingCurrencyOption {
+  code: PricingCurrencyCode;
+  symbol: string;
+  name: string;
+  rateFromUsd: number;
+  locale: string;
+  unitDecimals: number;
+}
+
+const PRICING_CURRENCY_STORAGE_KEY = 'alphanova.pricingCurrency.v1';
+
+const PRICING_CURRENCIES: PricingCurrencyOption[] = [
+  { code: 'USD', symbol: '$', name: 'US Dollar', rateFromUsd: 1, locale: 'en-US', unitDecimals: 2 },
+  { code: 'EUR', symbol: '€', name: 'Euro', rateFromUsd: 0.92, locale: 'en-IE', unitDecimals: 2 },
+  { code: 'GBP', symbol: '£', name: 'British Pound', rateFromUsd: 0.79, locale: 'en-GB', unitDecimals: 2 },
+  { code: 'INR', symbol: '₹', name: 'Indian Rupee', rateFromUsd: 84.5, locale: 'en-IN', unitDecimals: 0 },
+  { code: 'AED', symbol: 'AED ', name: 'UAE Dirham', rateFromUsd: 3.67, locale: 'en-AE', unitDecimals: 2 },
+  { code: 'SGD', symbol: 'S$', name: 'Singapore Dollar', rateFromUsd: 1.34, locale: 'en-SG', unitDecimals: 2 },
+  { code: 'AUD', symbol: 'A$', name: 'Australian Dollar', rateFromUsd: 1.53, locale: 'en-AU', unitDecimals: 2 },
+  { code: 'CAD', symbol: 'C$', name: 'Canadian Dollar', rateFromUsd: 1.39, locale: 'en-CA', unitDecimals: 2 },
+  { code: 'JPY', symbol: '¥', name: 'Japanese Yen', rateFromUsd: 153, locale: 'ja-JP', unitDecimals: 0 },
+];
+
+function loadSavedPricingCurrency(): PricingCurrencyCode {
+  if (typeof window === 'undefined') return 'USD';
+  try {
+    const saved = window.localStorage.getItem(PRICING_CURRENCY_STORAGE_KEY);
+    if (saved && PRICING_CURRENCIES.some((c) => c.code === saved)) {
+      return saved as PricingCurrencyCode;
+    }
+  } catch {
+    // Ignore storage access errors
+  }
+  return 'USD';
+}
+
 export function ProductLandingPage({
   authStatus,
   loadingStatus,
@@ -200,7 +238,41 @@ export function ProductLandingPage({
   const [userCount, setUserCount] = useState<number>(250);
   const [mailboxSizeGb, setMailboxSizeGb] = useState<number>(50);
   const [billingCycle, setBillingCycle] = useState<SaasBillingCycle>('Annual');
+  const [currencyCode, setCurrencyCode] = useState<PricingCurrencyCode>(loadSavedPricingCurrency);
   const [quoteAppliedBanner, setQuoteAppliedBanner] = useState<string | null>(null);
+
+  const activeCurrency = useMemo(
+    () => PRICING_CURRENCIES.find((c) => c.code === currencyCode) ?? PRICING_CURRENCIES[0],
+    [currencyCode]
+  );
+
+  const handleCurrencyChange = (nextCode: PricingCurrencyCode) => {
+    setCurrencyCode(nextCode);
+    try {
+      window.localStorage.setItem(PRICING_CURRENCY_STORAGE_KEY, nextCode);
+    } catch {
+      // Ignore storage access errors
+    }
+  };
+
+  const formatUnitPrice = (usdAmount: number, compactZeroDecimals = false): string => {
+    const converted = usdAmount * activeCurrency.rateFromUsd;
+    const decimals =
+      compactZeroDecimals && Number.isInteger(converted) ? 0 : activeCurrency.unitDecimals;
+    const formatted = new Intl.NumberFormat(activeCurrency.locale, {
+      minimumFractionDigits: decimals,
+      maximumFractionDigits: decimals,
+    }).format(decimals === 0 ? Math.round(converted) : converted);
+    return `${activeCurrency.symbol}${formatted}`;
+  };
+
+  const formatTotalPrice = (usdAmount: number): string => {
+    const converted = Math.round(usdAmount * activeCurrency.rateFromUsd);
+    const formatted = new Intl.NumberFormat(activeCurrency.locale, {
+      maximumFractionDigits: 0,
+    }).format(converted);
+    return `${activeCurrency.symbol}${formatted}`;
+  };
 
   // Embedded User Login / Registration / Password Recovery State
   const [mode, setMode] = useState<'login' | 'register' | 'forgot'>('login');
@@ -331,7 +403,7 @@ export function ProductLandingPage({
 
   const handleApplyQuoteToAuth = () => {
     setQuoteAppliedBanner(
-      `${selectedPlan} · ${userCount.toLocaleString()} users · ${mailboxSizeGb} GB/mailbox (${pricingSummary.totalStoragePoolTb} TB pool) · ${billingCycle} Billing ($${pricingSummary.monthlyTotalUsd.toLocaleString()}/mo)`
+      `${selectedPlan} · ${userCount.toLocaleString()} users · ${mailboxSizeGb} GB/mailbox (${pricingSummary.totalStoragePoolTb} TB pool) · ${billingCycle} Billing (${formatTotalPrice(pricingSummary.monthlyTotalUsd)}/mo ${activeCurrency.code})`
     );
     focusLoginPanel('register');
   };
@@ -804,8 +876,8 @@ export function ProductLandingPage({
                   <div className="text-xs text-slate-500 dark:text-slate-400">
                     Live SaaS Estimate:{' '}
                     <span className="font-mono font-semibold text-slate-900 dark:text-white tabular-nums">
-                      {userCount.toLocaleString()} users · {mailboxSizeGb} GB · $
-                      {pricingSummary.monthlyTotalUsd.toLocaleString()}/mo ({billingCycle})
+                      {userCount.toLocaleString()} users · {mailboxSizeGb} GB ·{' '}
+                      {formatTotalPrice(pricingSummary.monthlyTotalUsd)}/mo ({activeCurrency.code} · {billingCycle})
                     </span>
                   </div>
                   <button
@@ -1458,30 +1530,58 @@ export function ProductLandingPage({
               </p>
             </div>
 
-            {/* Monthly / Annual Billing Segmented Toggle */}
-            <div className="inline-flex items-center gap-1 p-1 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-100 dark:bg-slate-900 self-start">
-              <button
-                type="button"
-                onClick={() => setBillingCycle('Monthly')}
-                className={`px-3.5 py-2 rounded-md text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                  billingCycle === 'Monthly'
-                    ? 'bg-white dark:bg-slate-950 text-slate-950 dark:text-white shadow-xs'
-                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
-                }`}
-              >
-                Monthly Billing
-              </button>
-              <button
-                type="button"
-                onClick={() => setBillingCycle('Annual')}
-                className={`px-3.5 py-2 rounded-md text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                  billingCycle === 'Annual'
-                    ? 'bg-blue-700 text-white shadow-xs'
-                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
-                }`}
-              >
-                Annual Billing · Save 15%
-              </button>
+            {/* Currency Changer + Monthly / Annual Billing Controls */}
+            <div className="flex flex-wrap items-center gap-2.5 self-start">
+              {/* Currency Selector */}
+              <div className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900">
+                <Globe className="w-3.5 h-3.5 text-blue-700 dark:text-blue-400 shrink-0" />
+                <label htmlFor="saas-pricing-currency" className="sr-only">
+                  Display Currency
+                </label>
+                <select
+                  id="saas-pricing-currency"
+                  value={currencyCode}
+                  onChange={(e) => handleCurrencyChange(e.target.value as PricingCurrencyCode)}
+                  aria-label="Select pricing currency"
+                  className="bg-transparent text-xs font-semibold font-mono text-slate-900 dark:text-white focus:outline-none cursor-pointer pr-1"
+                >
+                  {PRICING_CURRENCIES.map((cur) => (
+                    <option
+                      key={cur.code}
+                      value={cur.code}
+                      className="bg-white dark:bg-slate-900 text-slate-900 dark:text-white"
+                    >
+                      {cur.code} ({cur.symbol.trim()}) — {cur.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              {/* Monthly / Annual Billing Segmented Toggle */}
+              <div className="inline-flex items-center gap-1 p-1 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-100 dark:bg-slate-900">
+                <button
+                  type="button"
+                  onClick={() => setBillingCycle('Monthly')}
+                  className={`px-3.5 py-2 rounded-md text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    billingCycle === 'Monthly'
+                      ? 'bg-white dark:bg-slate-950 text-slate-950 dark:text-white shadow-xs'
+                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                  }`}
+                >
+                  Monthly Billing
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setBillingCycle('Annual')}
+                  className={`px-3.5 py-2 rounded-md text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    billingCycle === 'Annual'
+                      ? 'bg-blue-700 text-white shadow-xs'
+                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                  }`}
+                >
+                  Annual Billing · Save 15%
+                </button>
+              </div>
             </div>
           </div>
 
@@ -1520,7 +1620,7 @@ export function ProductLandingPage({
                               {tier}
                             </span>
                             <span className="font-mono text-sm font-bold text-blue-700 dark:text-blue-400 tabular-nums">
-                              ${preset.pricePerSeatUsd}
+                              {formatUnitPrice(preset.pricePerSeatUsd, true)}
                               <span className="text-[10px] font-normal text-slate-500">/mo</span>
                             </span>
                           </div>
@@ -1630,7 +1730,7 @@ export function ProductLandingPage({
                         <div className="text-[11px] font-mono text-blue-700 dark:text-blue-400 mt-1 tabular-nums">
                           {opt.upliftPerSeatUsd === 0
                             ? 'Included'
-                            : `+$${opt.upliftPerSeatUsd.toFixed(2)}/mo`}
+                            : `+${formatUnitPrice(opt.upliftPerSeatUsd)}/mo`}
                         </div>
                       </button>
                     );
@@ -1653,10 +1753,10 @@ export function ProductLandingPage({
                   </div>
                   <div className="text-right">
                     <div className="text-2xl font-bold font-mono tabular-nums text-slate-950 dark:text-white">
-                      ${pricingSummary.effectiveMonthlyPerUser.toFixed(2)}
+                      {formatUnitPrice(pricingSummary.effectiveMonthlyPerUser)}
                     </div>
                     <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                      per user / month ({billingCycle})
+                      per user / month ({activeCurrency.code} · {billingCycle})
                     </div>
                   </div>
                 </div>
@@ -1681,6 +1781,16 @@ export function ProductLandingPage({
                     </dd>
                   </div>
                   <div className="flex items-center justify-between gap-2">
+                    <dt className="text-slate-600 dark:text-slate-400">Display Currency</dt>
+                    <dd className="font-mono font-semibold text-slate-950 dark:text-white tabular-nums">
+                      {activeCurrency.code} ({activeCurrency.name}
+                      {activeCurrency.code !== 'USD'
+                        ? ` · 1 USD ≈ ${activeCurrency.rateFromUsd} ${activeCurrency.code}`
+                        : ''}
+                      )
+                    </dd>
+                  </div>
+                  <div className="flex items-center justify-between gap-2">
                     <dt className="text-slate-600 dark:text-slate-400">Domain White-Labeling</dt>
                     <dd className="font-mono font-semibold text-emerald-700 dark:text-emerald-400">
                       Included (Logo &amp; Brand per Domain)
@@ -1691,14 +1801,14 @@ export function ProductLandingPage({
                       Estimated Monthly Total
                     </dt>
                     <dd className="text-2xl font-bold font-mono tabular-nums text-blue-700 dark:text-blue-400">
-                      ${pricingSummary.monthlyTotalUsd.toLocaleString()}
+                      {formatTotalPrice(pricingSummary.monthlyTotalUsd)}
                       <span className="text-xs font-normal text-slate-500">/mo</span>
                     </dd>
                   </div>
                   <div className="flex items-baseline justify-between gap-2">
                     <dt className="text-slate-600 dark:text-slate-400">Estimated Annual Contract</dt>
                     <dd className="font-mono font-semibold text-slate-900 dark:text-white tabular-nums">
-                      ${pricingSummary.annualTotalUsd.toLocaleString()}/yr
+                      {formatTotalPrice(pricingSummary.annualTotalUsd)}/yr
                     </dd>
                   </div>
                 </dl>
@@ -1706,13 +1816,13 @@ export function ProductLandingPage({
                 {/* Savings Callout Box */}
                 <div className="p-4 rounded-lg border border-emerald-200 dark:border-emerald-900/60 bg-emerald-50/70 dark:bg-emerald-950/30 space-y-1 text-xs">
                   <div className="font-semibold text-emerald-900 dark:text-emerald-200">
-                    Estimated Annual TCO Savings: $
-                    {pricingSummary.vsHyperscalerSavingsUsd.toLocaleString()}/yr
+                    Estimated Annual TCO Savings:{' '}
+                    {formatTotalPrice(pricingSummary.vsHyperscalerSavingsUsd)}/yr
                   </div>
                   <p className="text-[11px] text-emerald-800 dark:text-emerald-300 leading-relaxed">
-                    Compared to typical $18/user/mo legacy bundles with compliance archiving and DLP add-ons.
+                    Compared to typical {formatUnitPrice(18, true)}/user/mo legacy bundles with compliance archiving and DLP add-ons.
                     {billingCycle === 'Annual' &&
-                      ` Includes $${pricingSummary.annualSavingsUsd.toLocaleString()}/yr annual billing discount.`}
+                      ` Includes ${formatTotalPrice(pricingSummary.annualSavingsUsd)}/yr annual billing discount.`}
                   </p>
                 </div>
               </div>
