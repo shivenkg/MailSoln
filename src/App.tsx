@@ -5,6 +5,7 @@ import {
   BookOpen,
   Calendar as CalendarIcon,
   Check,
+  CheckCheck,
   CheckSquare,
   ChevronDown,
   Clock,
@@ -854,13 +855,35 @@ export default function App() {
     return () => window.clearInterval(timerId);
   }, [syncState.enabled, syncState.intervalSeconds, isEffectivelyOffline]);
 
+  // Keep a ref synced with readReceipts for deterministic polling diffing
+  const readReceiptsRef = useRef<Record<string, MessageReadReceipt>>(readReceipts);
+  readReceiptsRef.current = readReceipts;
+
   // Periodic mock backend polling for RFC 3798 read receipt confirmations
   useEffect(() => {
     let active = true;
     const poll = async () => {
       const updated = await pollReadReceiptBackend();
-      if (active) {
-        setReadReceipts(updated);
+      if (!active) return;
+      const prev = readReceiptsRef.current;
+      let newlyReadRecipient: string | null = null;
+      for (const [msgId, nextRec] of Object.entries(updated)) {
+        const prevRec = prev[msgId];
+        if (!prevRec) continue;
+        for (const rec of nextRec.recipients) {
+          const oldRec = prevRec.recipients.find(
+            (r) => r.recipientEmail.toLowerCase() === rec.recipientEmail.toLowerCase()
+          );
+          if (rec.status === 'read' && oldRec && oldRec.status !== 'read') {
+            newlyReadRecipient = rec.recipientName || rec.recipientEmail;
+            break;
+          }
+        }
+        if (newlyReadRecipient) break;
+      }
+      setReadReceipts(updated);
+      if (newlyReadRecipient) {
+        notify(`Received RFC 3798 read confirmation from ${newlyReadRecipient}.`);
       }
     };
     const timerId = window.setInterval(() => {
@@ -6083,22 +6106,44 @@ export default function App() {
       )}
 
       {/* Standard Notification Toast */}
-      {toastMessage && !pendingUndo && (
-        <div
-          role="status"
-          className="fixed bottom-16 sm:bottom-5 left-1/2 -translate-x-1/2 z-50 flex items-center gap-3 px-4 py-2.5 rounded-md bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-950 shadow-lg text-xs"
-        >
-          <span>{toastMessage}</span>
-          <button
-            type="button"
-            onClick={() => setToastMessage(null)}
-            className="opacity-70 hover:opacity-100 cursor-pointer"
-            aria-label="Dismiss notification"
+      {toastMessage && !pendingUndo && (() => {
+        const lowerToast = toastMessage.toLowerCase();
+        const isReadReceiptToast =
+          lowerToast.includes('read confirmation') ||
+          lowerToast.includes('read (rfc 3798)') ||
+          lowerToast.includes('read receipt');
+        const isDeliveryToast =
+          lowerToast.includes('delivered (rfc 3798)') ||
+          lowerToast.includes('delivery confirmation') ||
+          lowerToast.includes('sent via tls');
+
+        return (
+          <div
+            key={toastMessage}
+            role="status"
+            className="fixed bottom-16 sm:bottom-5 left-1/2 -translate-x-1/2 z-50 flex items-center gap-2.5 px-4 py-2.5 rounded-md bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-950 shadow-lg text-xs animate-receipt-toast-in"
           >
-            <X className="w-3.5 h-3.5" />
-          </button>
-        </div>
-      )}
+            {isReadReceiptToast ? (
+              <span className="inline-flex items-center justify-center w-5 h-5 rounded-full bg-blue-500/20 text-blue-300 dark:bg-blue-600/15 dark:text-blue-700 animate-receipt-arrive-read shrink-0">
+                <CheckCheck className="w-3.5 h-3.5 animate-receipt-icon-confirm" />
+              </span>
+            ) : isDeliveryToast ? (
+              <span className="inline-flex items-center justify-center w-5 h-5 rounded-full bg-emerald-500/20 text-emerald-300 dark:bg-emerald-600/15 dark:text-emerald-700 animate-receipt-arrive-delivered shrink-0">
+                <Check className="w-3.5 h-3.5 animate-receipt-icon-confirm" />
+              </span>
+            ) : null}
+            <span>{toastMessage}</span>
+            <button
+              type="button"
+              onClick={() => setToastMessage(null)}
+              className="opacity-70 hover:opacity-100 cursor-pointer"
+              aria-label="Dismiss notification"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        );
+      })()}
       {/* Offline Mode Connectivity Indicator */}
       <OfflineBanner
         isOffline={isEffectivelyOffline}

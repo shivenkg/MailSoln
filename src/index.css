@@ -372,6 +372,174 @@
   background: rgba(100, 116, 139, 0.55);
 }
 
+/* Smooth animations for incoming read receipts & delivery confirmations */
+@keyframes receipt-badge-arrive {
+  0% {
+    opacity: 0.65;
+    transform: scale(0.92) translateY(1.5px);
+  }
+  52% {
+    opacity: 1;
+    transform: scale(1.035) translateY(0);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+}
+
+@keyframes receipt-icon-confirm {
+  0% {
+    opacity: 0.35;
+    transform: scale(0.55) rotate(-14deg);
+  }
+  58% {
+    opacity: 1;
+    transform: scale(1.18) rotate(4deg);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1) rotate(0deg);
+  }
+}
+
+@keyframes receipt-ring-read {
+  0% {
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--color-blue-500, #3b82f6) 42%, transparent);
+  }
+  65% {
+    box-shadow: 0 0 0 6px color-mix(in srgb, var(--color-blue-500, #3b82f6) 0%, transparent);
+  }
+  100% {
+    box-shadow: 0 0 0 8px transparent;
+  }
+}
+
+@keyframes receipt-ring-delivered {
+  0% {
+    box-shadow: 0 0 0 0 rgba(16, 185, 129, 0.4);
+  }
+  65% {
+    box-shadow: 0 0 0 6px rgba(16, 185, 129, 0);
+  }
+  100% {
+    box-shadow: 0 0 0 8px transparent;
+  }
+}
+
+@keyframes receipt-sheen-sweep {
+  0% {
+    transform: translateX(-140%) skewX(-18deg);
+    opacity: 0;
+  }
+  20% {
+    opacity: 0.85;
+  }
+  80% {
+    opacity: 0.85;
+  }
+  100% {
+    transform: translateX(240%) skewX(-18deg);
+    opacity: 0;
+  }
+}
+
+@keyframes receipt-pending-pulse {
+  0%, 100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.55;
+    transform: scale(0.92);
+  }
+}
+
+@keyframes receipt-inspector-in {
+  0% {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes receipt-toast-in {
+  0% {
+    opacity: 0;
+    transform: translate(-50%, 10px) scale(0.97);
+  }
+  100% {
+    opacity: 1;
+    transform: translate(-50%, 0) scale(1);
+  }
+}
+
+.animate-receipt-arrive-read {
+  position: relative;
+  animation:
+    receipt-badge-arrive 440ms cubic-bezier(0.22, 1, 0.36, 1) both,
+    receipt-ring-read 1050ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.animate-receipt-arrive-delivered {
+  position: relative;
+  animation:
+    receipt-badge-arrive 440ms cubic-bezier(0.22, 1, 0.36, 1) both,
+    receipt-ring-delivered 1050ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.animate-receipt-arrive-pending {
+  animation: receipt-badge-arrive 360ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.animate-receipt-icon-confirm {
+  animation: receipt-icon-confirm 460ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.animate-receipt-pending-pulse {
+  animation: receipt-pending-pulse 2.2s ease-in-out infinite;
+}
+
+.animate-receipt-inspector-in {
+  animation: receipt-inspector-in 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.animate-receipt-toast-in {
+  animation: receipt-toast-in 260ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.receipt-badge-sheen {
+  position: relative;
+  overflow: hidden;
+}
+
+.receipt-badge-sheen::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  width: 48%;
+  pointer-events: none;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(255, 255, 255, 0.55) 50%,
+    transparent 100%
+  );
+  animation: receipt-sheen-sweep 860ms cubic-bezier(0.22, 1, 0.36, 1) 80ms both;
+}
+
+:root.dark .receipt-badge-sheen::after {
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(255, 255, 255, 0.18) 50%,
+    transparent 100%
+  );
+}
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
     animation-duration: 0.01ms !important;

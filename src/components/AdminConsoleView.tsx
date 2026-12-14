@@ -2351,15 +2351,19 @@ export function AdminConsoleView({
                         <span className="font-mono tabular-nums">{activeTrace.timestamp} UTC</span>
                         <span>·</span>
                         <span
+                          key={`trace-status-${activeTrace.id}-${activeTrace.status}`}
                           className={
                             activeTrace.status === 'Delivered'
-                              ? 'font-semibold text-emerald-700 dark:text-emerald-400'
+                              ? 'inline-flex items-center gap-1 px-1.5 py-0.5 rounded border border-emerald-200 dark:border-emerald-800/80 bg-emerald-50/80 dark:bg-emerald-950/40 font-semibold text-emerald-700 dark:text-emerald-400 animate-receipt-arrive-delivered receipt-badge-sheen'
                               : activeTrace.status === 'Quarantined'
                                 ? 'font-semibold text-amber-700 dark:text-amber-400'
                                 : 'font-semibold text-red-700 dark:text-red-400'
                           }
                         >
-                          {activeTrace.status}
+                          {activeTrace.status === 'Delivered' && (
+                            <Check className="w-3 h-3 shrink-0 animate-receipt-icon-confirm" />
+                          )}
+                          <span>{activeTrace.status}</span>
                         </span>
                       </div>
                       <h3 className="text-sm font-semibold text-slate-950 dark:text-white truncate">

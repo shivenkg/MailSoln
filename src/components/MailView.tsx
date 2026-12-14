@@ -105,7 +105,10 @@ import {
   fetchThreadSummary,
   getCachedThreadSummary,
 } from '../utils/threadSummaryClient';
-import { getAggregateReceiptState } from '../utils/readReceiptService';
+import {
+  getAggregateReceiptState,
+  type ReadReceiptDisplayState,
+} from '../utils/readReceiptService';
 import {
   getActivePolicyKeywordsList,
   groupThreadsBySmartPriority,
@@ -449,6 +452,147 @@ export function MailView({
   const [expandedAuthId, setExpandedAuthId] = useState<string | null>(null);
   const [expandedReceiptId, setExpandedReceiptId] = useState<string | null>(null);
   const [recallPanelMessageId, setRecallPanelMessageId] = useState<string | null>(null);
+
+  // Track incoming read receipt & delivery confirmation state changes for smooth badge animations
+  const [recentlyAnimatedMessages, setRecentlyAnimatedMessages] = useState<
+    Record<string, { state: ReadReceiptDisplayState; seq: number }>
+  >({});
+  const [recentlyAnimatedRecipients, setRecentlyAnimatedRecipients] = useState<
+    Record<string, { status: 'pending' | 'delivered' | 'read' | 'declined'; seq: number }>
+  >({});
+  const prevReceiptsSnapshotRef = useRef<
+    Record<
+      string,
+      {
+        state: ReadReceiptDisplayState;
+        readCount: number;
+        recipientStatuses: Record<string, string>;
+      }
+    > | null
+  >(null);
+  const receiptArrivalSeqRef = useRef(0);
+  const receiptArrivalTimersRef = useRef<Record<string, number>>({});
+
+  useEffect(() => {
+    const buildSnapshot = (map: Record<string, MessageReadReceipt>) => {
+      const snap: Record<
+        string,
+        {
+          state: ReadReceiptDisplayState;
+          readCount: number;
+          recipientStatuses: Record<string, string>;
+        }
+      > = {};
+      for (const [msgId, rec] of Object.entries(map)) {
+        const recipientStatuses: Record<string, string> = {};
+        let readCount = 0;
+        for (const r of rec.recipients) {
+          recipientStatuses[r.recipientEmail.toLowerCase()] = r.status;
+          if (r.status === 'read') readCount += 1;
+        }
+        snap[msgId] = {
+          state: getAggregateReceiptState(rec),
+          readCount,
+          recipientStatuses,
+        };
+      }
+      return snap;
+    };
+
+    const nextSnapshot = buildSnapshot(readReceipts);
+    const prevSnapshot = prevReceiptsSnapshotRef.current;
+    prevReceiptsSnapshotRef.current = nextSnapshot;
+
+    // Skip initial mount so pre-existing historical receipts stay calm at rest
+    if (!prevSnapshot) return;
+
+    const msgUpdates: Record<string, { state: ReadReceiptDisplayState; seq: number }> = {};
+    const recUpdates: Record<
+      string,
+      { status: 'pending' | 'delivered' | 'read' | 'declined'; seq: number }
+    > = {};
+
+    for (const [msgId, rec] of Object.entries(readReceipts)) {
+      const nextEntry = nextSnapshot[msgId];
+      const prevEntry = prevSnapshot[msgId];
+      if (!nextEntry) continue;
+
+      const isNewMessage = !prevEntry;
+      const stateChanged = Boolean(prevEntry && prevEntry.state !== nextEntry.state);
+      const readCountIncreased = Boolean(prevEntry && nextEntry.readCount > prevEntry.readCount);
+
+      if (isNewMessage || stateChanged || readCountIncreased) {
+        receiptArrivalSeqRef.current += 1;
+        msgUpdates[msgId] = {
+          state: nextEntry.state,
+          seq: receiptArrivalSeqRef.current,
+        };
+      }
+
+      for (const r of rec.recipients) {
+        const recKey = `${msgId}::${r.recipientEmail.toLowerCase()}`;
+        const prevStatus = prevEntry?.recipientStatuses[r.recipientEmail.toLowerCase()];
+        if (!prevEntry || prevStatus !== r.status) {
+          receiptArrivalSeqRef.current += 1;
+          recUpdates[recKey] = {
+            status: r.status,
+            seq: receiptArrivalSeqRef.current,
+          };
+        }
+      }
+    }
+
+    const msgKeys = Object.keys(msgUpdates);
+    if (msgKeys.length > 0) {
+      setRecentlyAnimatedMessages((prev) => ({ ...prev, ...msgUpdates }));
+      for (const msgId of msgKeys) {
+        const timerKey = `msg:${msgId}`;
+        if (receiptArrivalTimersRef.current[timerKey]) {
+          window.clearTimeout(receiptArrivalTimersRef.current[timerKey]);
+        }
+        const expectedSeq = msgUpdates[msgId].seq;
+        receiptArrivalTimersRef.current[timerKey] = window.setTimeout(() => {
+          setRecentlyAnimatedMessages((prev) => {
+            if (prev[msgId]?.seq !== expectedSeq) return prev;
+            const copy = { ...prev };
+            delete copy[msgId];
+            return copy;
+          });
+          delete receiptArrivalTimersRef.current[timerKey];
+        }, 1300);
+      }
+    }
+
+    const recKeys = Object.keys(recUpdates);
+    if (recKeys.length > 0) {
+      setRecentlyAnimatedRecipients((prev) => ({ ...prev, ...recUpdates }));
+      for (const recKey of recKeys) {
+        const timerKey = `rec:${recKey}`;
+        if (receiptArrivalTimersRef.current[timerKey]) {
+          window.clearTimeout(receiptArrivalTimersRef.current[timerKey]);
+        }
+        const expectedSeq = recUpdates[recKey].seq;
+        receiptArrivalTimersRef.current[timerKey] = window.setTimeout(() => {
+          setRecentlyAnimatedRecipients((prev) => {
+            if (prev[recKey]?.seq !== expectedSeq) return prev;
+            const copy = { ...prev };
+            delete copy[recKey];
+            return copy;
+          });
+          delete receiptArrivalTimersRef.current[timerKey];
+        }, 1300);
+      }
+    }
+  }, [readReceipts]);
+
+  useEffect(() => {
+    const timers = receiptArrivalTimersRef.current;
+    return () => {
+      for (const id of Object.values(timers)) {
+        window.clearTimeout(id);
+      }
+    };
+  }, []);
   const [replyMode, setReplyMode] = useState<'reply' | 'replyAll' | 'forward' | null>(null);
   const [replyText, setReplyText] = useState('');
   const [forwardTo, setForwardTo] = useState('');
@@ -3385,35 +3529,65 @@ export function MailView({
                               : `Policy: ${priorityAssessment.matchedKeywords.slice(0, 3).join(', ')}`}
                           </span>
                         )}
-                        {hasReceiptMeta && latestReceiptState && (
-                          <span
-                            className={`inline-flex items-center gap-1 font-medium ${
-                              latestReceiptState === 'read'
-                                ? 'text-blue-700 dark:text-blue-400'
-                                : latestReceiptState === 'pending'
-                                  ? 'text-amber-700 dark:text-amber-400'
-                                  : 'text-slate-500 dark:text-slate-400'
-                            }`}
-                          >
-                            {(match || showPriorityHint) && <span aria-hidden="true">· </span>}
-                            {latestReceiptState === 'read' ? (
-                              <CheckCheck className="w-3 h-3 shrink-0" />
-                            ) : latestReceiptState === 'pending' ? (
-                              <Clock className="w-3 h-3 shrink-0" />
-                            ) : (
-                              <Check className="w-3 h-3 shrink-0" />
-                            )}
-                            <span className="tabular-nums">
-                              {latestReceiptState === 'read'
-                                ? latestTotalRecipients > 1 && latestReadCount < latestTotalRecipients
-                                  ? `Read (RFC 3798) ${latestReadCount}/${latestTotalRecipients}`
-                                  : 'Read (RFC 3798)'
-                                : latestReceiptState === 'pending'
-                                  ? 'Pending'
-                                  : 'Delivered (RFC 3798)'}
+                        {hasReceiptMeta && latestReceiptState && (() => {
+                          const rowArrival = recentlyAnimatedMessages[latest.id];
+                          const rowAnimClass = rowArrival
+                            ? rowArrival.state === 'read'
+                              ? 'animate-receipt-arrive-read receipt-badge-sheen px-1.5 py-0.5 rounded bg-blue-50/90 dark:bg-blue-950/60 ring-1 ring-blue-200/80 dark:ring-blue-800/70'
+                              : rowArrival.state === 'delivered'
+                                ? 'animate-receipt-arrive-delivered receipt-badge-sheen px-1.5 py-0.5 rounded bg-emerald-50/90 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-400 ring-1 ring-emerald-200/80 dark:ring-emerald-800/70'
+                                : 'animate-receipt-arrive-pending px-1.5 py-0.5 rounded bg-amber-50/80 dark:bg-amber-950/50'
+                            : '';
+
+                          return (
+                            <span className="inline-flex items-center gap-1">
+                              {(match || showPriorityHint) && <span aria-hidden="true">· </span>}
+                              <span
+                                key={`${latest.id}-${latestReceiptState}-${rowArrival?.seq ?? 0}`}
+                                className={`inline-flex items-center gap-1 font-medium transition-colors duration-300 ${
+                                  rowArrival
+                                    ? rowAnimClass
+                                    : latestReceiptState === 'read'
+                                      ? 'text-blue-700 dark:text-blue-400'
+                                      : latestReceiptState === 'pending'
+                                        ? 'text-amber-700 dark:text-amber-400'
+                                        : 'text-emerald-700 dark:text-emerald-400'
+                                } ${
+                                  rowArrival?.state === 'read'
+                                    ? 'text-blue-700 dark:text-blue-300'
+                                    : rowArrival?.state === 'pending'
+                                      ? 'text-amber-700 dark:text-amber-300'
+                                      : ''
+                                }`}
+                              >
+                                {latestReceiptState === 'read' ? (
+                                  <CheckCheck
+                                    className={`w-3 h-3 shrink-0 ${
+                                      rowArrival ? 'animate-receipt-icon-confirm' : ''
+                                    }`}
+                                  />
+                                ) : latestReceiptState === 'pending' ? (
+                                  <Clock className="w-3 h-3 shrink-0 animate-receipt-pending-pulse" />
+                                ) : (
+                                  <Check
+                                    className={`w-3 h-3 shrink-0 ${
+                                      rowArrival ? 'animate-receipt-icon-confirm' : ''
+                                    }`}
+                                  />
+                                )}
+                                <span className="tabular-nums">
+                                  {latestReceiptState === 'read'
+                                    ? latestTotalRecipients > 1 && latestReadCount < latestTotalRecipients
+                                      ? `Read (RFC 3798) ${latestReadCount}/${latestTotalRecipients}`
+                                      : 'Read (RFC 3798)'
+                                    : latestReceiptState === 'pending'
+                                      ? 'Pending'
+                                      : 'Delivered (RFC 3798)'}
+                                </span>
+                              </span>
                             </span>
-                          </span>
-                        )}
+                          );
+                        })()}
                         {!showPriorityHint && thread.importance === 'high' && (
                           <span className="text-red-700 dark:text-red-400 font-medium">
                             {(match || hasReceiptMeta) && <span aria-hidden="true">· </span>}
@@ -4408,64 +4582,97 @@ export function MailView({
                             !isRecalled &&
                             (Boolean(receipt?.requested && totalTracked > 0) ||
                               Boolean(msg.readReceiptRequested)) &&
-                            receiptDisplayState && (
-                              <div className="inline-flex items-center rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 overflow-hidden shrink-0">
-                                <button
-                                  type="button"
-                                  onClick={() => onCycleReadReceiptStatus(msg.id, msg.to)}
-                                  className={`inline-flex items-center gap-1.5 px-2 py-1 text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
-                                    receiptDisplayState === 'read'
-                                      ? 'text-blue-700 dark:text-blue-400 hover:bg-blue-50/70 dark:hover:bg-blue-950/40'
-                                      : receiptDisplayState === 'pending'
-                                        ? 'text-amber-700 dark:text-amber-400 hover:bg-amber-50/70 dark:hover:bg-amber-950/40'
-                                        : 'text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800'
-                                  }`}
-                                  title="Read receipt status — click to toggle between Pending, Delivered (RFC 3798), and Read (RFC 3798)"
-                                  aria-label={`Read receipt status: ${
-                                    receiptDisplayState === 'pending'
-                                      ? 'Pending'
-                                      : receiptDisplayState === 'delivered'
-                                        ? 'Delivered (RFC 3798)'
-                                        : 'Read (RFC 3798)'
-                                  }. Click to toggle status.`}
+                            receiptDisplayState && (() => {
+                              const msgArrival = recentlyAnimatedMessages[msg.id];
+                              const containerArrivalClass = msgArrival
+                                ? msgArrival.state === 'read'
+                                  ? 'animate-receipt-arrive-read border-blue-300 dark:border-blue-700 bg-blue-50/75 dark:bg-blue-950/50'
+                                  : msgArrival.state === 'delivered'
+                                    ? 'animate-receipt-arrive-delivered border-emerald-300 dark:border-emerald-700 bg-emerald-50/75 dark:bg-emerald-950/50'
+                                    : 'animate-receipt-arrive-pending border-amber-300 dark:border-amber-700 bg-amber-50/60 dark:bg-amber-950/40'
+                                : receiptDisplayState === 'read'
+                                  ? 'border-blue-200/80 dark:border-blue-900/70 bg-white dark:bg-slate-900'
+                                  : receiptDisplayState === 'delivered'
+                                    ? 'border-emerald-200/80 dark:border-emerald-900/70 bg-white dark:bg-slate-900'
+                                    : 'border-amber-200/80 dark:border-amber-900/70 bg-white dark:bg-slate-900';
+
+                              return (
+                                <div
+                                  key={`receipt-pill-${msg.id}-${msgArrival?.seq ?? 0}`}
+                                  className={`inline-flex items-center rounded border overflow-hidden shrink-0 transition-all duration-300 ${containerArrivalClass}`}
                                 >
-                                  {receiptDisplayState === 'read' ? (
-                                    <CheckCheck className="w-3.5 h-3.5 shrink-0" />
-                                  ) : receiptDisplayState === 'pending' ? (
-                                    <Clock className="w-3.5 h-3.5 shrink-0" />
-                                  ) : (
-                                    <Check className="w-3.5 h-3.5 shrink-0" />
-                                  )}
-                                  <span className="tabular-nums">
-                                    {receiptDisplayState === 'pending'
-                                      ? 'Pending'
-                                      : receiptDisplayState === 'delivered'
-                                        ? 'Delivered (RFC 3798)'
-                                        : totalTracked > 1 && readRecipients.length < totalTracked
-                                          ? `Read (RFC 3798) · ${readRecipients.length}/${totalTracked}`
-                                          : 'Read (RFC 3798)'}
-                                  </span>
-                                </button>
-                                {receipt && (
                                   <button
                                     type="button"
-                                    onClick={() =>
-                                      setExpandedReceiptId(receiptOpen ? null : msg.id)
-                                    }
-                                    aria-expanded={receiptOpen}
-                                    aria-label="Inspect RFC 3798 read receipt details"
-                                    title="Inspect RFC 3798 MDN receipt tracking record"
-                                    className="px-1.5 py-1 border-l border-slate-200 dark:border-slate-700 text-slate-500 hover:text-slate-900 hover:bg-slate-50 dark:text-slate-400 dark:hover:text-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+                                    onClick={() => onCycleReadReceiptStatus(msg.id, msg.to)}
+                                    className={`inline-flex items-center gap-1.5 px-2 py-1 text-xs font-medium transition-colors duration-300 whitespace-nowrap cursor-pointer ${
+                                      msgArrival &&
+                                      (msgArrival.state === 'read' ||
+                                        msgArrival.state === 'delivered')
+                                        ? 'receipt-badge-sheen'
+                                        : ''
+                                    } ${
+                                      receiptDisplayState === 'read'
+                                        ? 'text-blue-700 dark:text-blue-400 hover:bg-blue-50/70 dark:hover:bg-blue-950/40'
+                                        : receiptDisplayState === 'pending'
+                                          ? 'text-amber-700 dark:text-amber-400 hover:bg-amber-50/70 dark:hover:bg-amber-950/40'
+                                          : 'text-emerald-700 dark:text-emerald-400 hover:bg-emerald-50/70 dark:hover:bg-emerald-950/40'
+                                    }`}
+                                    title="Read receipt status — click to toggle between Pending, Delivered (RFC 3798), and Read (RFC 3798)"
+                                    aria-label={`Read receipt status: ${
+                                      receiptDisplayState === 'pending'
+                                        ? 'Pending'
+                                        : receiptDisplayState === 'delivered'
+                                          ? 'Delivered (RFC 3798)'
+                                          : 'Read (RFC 3798)'
+                                    }. Click to toggle status.`}
                                   >
-                                    {receiptOpen ? (
-                                      <ChevronUp className="w-3.5 h-3.5" />
-                                    ) : (
-                                      <ChevronDown className="w-3.5 h-3.5" />
-                                    )}
+                                    <span
+                                      key={`icon-${receiptDisplayState}-${msgArrival?.seq ?? 0}`}
+                                      className={`inline-flex items-center justify-center shrink-0 ${
+                                        msgArrival && receiptDisplayState !== 'pending'
+                                          ? 'animate-receipt-icon-confirm'
+                                          : ''
+                                      }`}
+                                    >
+                                      {receiptDisplayState === 'read' ? (
+                                        <CheckCheck className="w-3.5 h-3.5 shrink-0" />
+                                      ) : receiptDisplayState === 'pending' ? (
+                                        <Clock className="w-3.5 h-3.5 shrink-0 animate-receipt-pending-pulse" />
+                                      ) : (
+                                        <Check className="w-3.5 h-3.5 shrink-0" />
+                                      )}
+                                    </span>
+                                    <span className="tabular-nums">
+                                      {receiptDisplayState === 'pending'
+                                        ? 'Pending'
+                                        : receiptDisplayState === 'delivered'
+                                          ? 'Delivered (RFC 3798)'
+                                          : totalTracked > 1 && readRecipients.length < totalTracked
+                                            ? `Read (RFC 3798) · ${readRecipients.length}/${totalTracked}`
+                                            : 'Read (RFC 3798)'}
+                                    </span>
                                   </button>
-                                )}
-                              </div>
-                            )}
+                                  {receipt && (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setExpandedReceiptId(receiptOpen ? null : msg.id)
+                                      }
+                                      aria-expanded={receiptOpen}
+                                      aria-label="Inspect RFC 3798 read receipt details"
+                                      title="Inspect RFC 3798 MDN receipt tracking record"
+                                      className="px-1.5 py-1 border-l border-slate-200 dark:border-slate-700 text-slate-500 hover:text-slate-900 hover:bg-slate-50 dark:text-slate-400 dark:hover:text-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+                                    >
+                                      {receiptOpen ? (
+                                        <ChevronUp className="w-3.5 h-3.5 transition-transform duration-200" />
+                                      ) : (
+                                        <ChevronDown className="w-3.5 h-3.5 transition-transform duration-200" />
+                                      )}
+                                    </button>
+                                  )}
+                                </div>
+                              );
+                            })()}
 
                           {isSentByMe && !isRecalled && selectedThread.folder !== 'drafts' && (
                             <button
@@ -4604,7 +4811,7 @@ export function MailView({
 
                       {/* Expandable Read Receipt Tracking Inspector */}
                       {receiptOpen && receipt && (
-                        <div className="mt-3 ml-0 sm:ml-12 p-3.5 rounded-md border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/70 text-xs space-y-2.5">
+                        <div className="mt-3 ml-0 sm:ml-12 p-3.5 rounded-md border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/70 text-xs space-y-2.5 animate-receipt-inspector-in">
                           <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-200 dark:border-slate-800">
                             <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
                               <span className="font-semibold text-slate-900 dark:text-slate-100">
@@ -4643,77 +4850,98 @@ export function MailView({
                           </div>
 
                           <div className="divide-y divide-slate-200/70 dark:divide-slate-800">
-                            {receipt.recipients.map((rec) => (
-                              <div
-                                key={rec.recipientEmail}
-                                className="py-2 first:pt-0 last:pb-0 flex flex-wrap items-center justify-between gap-2"
-                              >
-                                <div className="min-w-0">
-                                  <div className="flex flex-wrap items-center gap-x-2">
-                                    <span className="font-medium text-slate-900 dark:text-slate-100">
-                                      {rec.recipientName}
-                                    </span>
-                                    <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400">
-                                      {rec.recipientEmail}
-                                    </span>
-                                  </div>
-                                  <div className="text-[11px] text-slate-500 dark:text-slate-400 font-mono tabular-nums mt-0.5">
-                                    {rec.status === 'read' ? (
-                                      <>
-                                        Opened {rec.readAt ?? rec.displayReadTime}
-                                        {rec.method ? ` · ${rec.method}` : ''}
-                                        {rec.clientAgent ? ` · ${rec.clientAgent}` : ''}
-                                      </>
-                                    ) : rec.status === 'pending' ? (
-                                      'Pending outbound dispatch / MDN tracking'
-                                    ) : (
-                                      <>
-                                        Delivered {rec.deliveredAt ?? 'just now'} · Awaiting RFC 3798 MDN confirmation
-                                      </>
-                                    )}
-                                  </div>
-                                </div>
+                            {receipt.recipients.map((rec) => {
+                              const recKey = `${msg.id}::${rec.recipientEmail.toLowerCase()}`;
+                              const recArrival = recentlyAnimatedRecipients[recKey];
+                              const recBadgeAnimClass = recArrival
+                                ? rec.status === 'read'
+                                  ? 'animate-receipt-arrive-read receipt-badge-sheen'
+                                  : rec.status === 'delivered'
+                                    ? 'animate-receipt-arrive-delivered receipt-badge-sheen'
+                                    : 'animate-receipt-arrive-pending'
+                                : '';
 
-                                <div className="flex items-center gap-2.5 shrink-0">
-                                  <span
-                                    className={`inline-flex items-center gap-1 font-medium whitespace-nowrap ${
-                                      rec.status === 'read'
-                                        ? 'text-blue-700 dark:text-blue-400'
-                                        : rec.status === 'pending'
-                                          ? 'text-amber-700 dark:text-amber-400'
-                                          : 'text-slate-600 dark:text-slate-400'
-                                    }`}
-                                  >
-                                    {rec.status === 'read' ? (
-                                      <CheckCheck className="w-3.5 h-3.5" />
-                                    ) : rec.status === 'pending' ? (
-                                      <Clock className="w-3.5 h-3.5" />
-                                    ) : (
-                                      <Check className="w-3.5 h-3.5" />
-                                    )}
-                                    <span>
-                                      {rec.status === 'read'
-                                        ? 'Read (RFC 3798)'
-                                        : rec.status === 'pending'
-                                          ? 'Pending'
-                                          : 'Delivered (RFC 3798)'}
-                                    </span>
-                                  </span>
+                              return (
+                                <div
+                                  key={rec.recipientEmail}
+                                  className="py-2 first:pt-0 last:pb-0 flex flex-wrap items-center justify-between gap-2"
+                                >
+                                  <div className="min-w-0">
+                                    <div className="flex flex-wrap items-center gap-x-2">
+                                      <span className="font-medium text-slate-900 dark:text-slate-100">
+                                        {rec.recipientName}
+                                      </span>
+                                      <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400">
+                                        {rec.recipientEmail}
+                                      </span>
+                                    </div>
+                                    <div className="text-[11px] text-slate-500 dark:text-slate-400 font-mono tabular-nums mt-0.5">
+                                      {rec.status === 'read' ? (
+                                        <>
+                                          Opened {rec.readAt ?? rec.displayReadTime}
+                                          {rec.method ? ` · ${rec.method}` : ''}
+                                          {rec.clientAgent ? ` · ${rec.clientAgent}` : ''}
+                                        </>
+                                      ) : rec.status === 'pending' ? (
+                                        'Pending outbound dispatch / MDN tracking'
+                                      ) : (
+                                        <>
+                                          Delivered {rec.deliveredAt ?? 'just now'} · Awaiting RFC 3798 MDN confirmation
+                                        </>
+                                      )}
+                                    </div>
+                                  </div>
 
-                                  {rec.status === 'delivered' && (
-                                    <button
-                                      type="button"
-                                      onClick={() =>
-                                        onSimulateRecipientRead(msg.id, rec.recipientEmail)
-                                      }
-                                      className="px-2 py-1 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-[11px] font-medium text-blue-700 dark:text-blue-400 whitespace-nowrap shrink-0 cursor-pointer"
+                                  <div className="flex items-center gap-2.5 shrink-0">
+                                    <span
+                                      key={`rec-badge-${recKey}-${rec.status}-${recArrival?.seq ?? 0}`}
+                                      className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded border text-[11px] font-medium whitespace-nowrap transition-colors duration-300 ${recBadgeAnimClass} ${
+                                        rec.status === 'read'
+                                          ? 'border-blue-200 dark:border-blue-800/80 bg-blue-50/75 dark:bg-blue-950/45 text-blue-700 dark:text-blue-300'
+                                          : rec.status === 'pending'
+                                            ? 'border-amber-200 dark:border-amber-800/80 bg-amber-50/75 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300'
+                                            : 'border-emerald-200 dark:border-emerald-800/80 bg-emerald-50/75 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300'
+                                      }`}
                                     >
-                                      Simulate Open
-                                    </button>
-                                  )}
+                                      <span
+                                        className={`inline-flex items-center justify-center shrink-0 ${
+                                          recArrival && rec.status !== 'pending'
+                                            ? 'animate-receipt-icon-confirm'
+                                            : ''
+                                        }`}
+                                      >
+                                        {rec.status === 'read' ? (
+                                          <CheckCheck className="w-3.5 h-3.5" />
+                                        ) : rec.status === 'pending' ? (
+                                          <Clock className="w-3.5 h-3.5 animate-receipt-pending-pulse" />
+                                        ) : (
+                                          <Check className="w-3.5 h-3.5" />
+                                        )}
+                                      </span>
+                                      <span>
+                                        {rec.status === 'read'
+                                          ? 'Read (RFC 3798)'
+                                          : rec.status === 'pending'
+                                            ? 'Pending'
+                                            : 'Delivered (RFC 3798)'}
+                                      </span>
+                                    </span>
+
+                                    {rec.status === 'delivered' && (
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          onSimulateRecipientRead(msg.id, rec.recipientEmail)
+                                        }
+                                        className="px-2 py-1 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-[11px] font-medium text-blue-700 dark:text-blue-400 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                                      >
+                                        Simulate Open
+                                      </button>
+                                    )}
+                                  </div>
                                 </div>
-                              </div>
-                            ))}
+                              );
+                            })}
                           </div>
                         </div>
                       )}
@@ -5907,12 +6135,57 @@ export function MailView({
                     {quickViewThread.isPinned ? ' · Pinned' : ''}
                   </span>
                 )}
-                {latestMsg.readReceiptRequested && (
-                  <>
-                    <span aria-hidden="true">·</span>
-                    <span className="text-blue-700 dark:text-blue-400">Read Receipt</span>
-                  </>
-                )}
+                {latestMsg.readReceiptRequested && (() => {
+                  const qvReceipt = readReceipts[latestMsg.id] ?? latestMsg.readReceipt;
+                  const qvState = qvReceipt ? getAggregateReceiptState(qvReceipt) : 'pending';
+                  const qvArrival = recentlyAnimatedMessages[latestMsg.id];
+                  return (
+                    <>
+                      <span aria-hidden="true">·</span>
+                      <span
+                        key={`qv-${latestMsg.id}-${qvState}-${qvArrival?.seq ?? 0}`}
+                        className={`inline-flex items-center gap-1 font-medium transition-colors duration-300 ${
+                          qvArrival
+                            ? qvState === 'read'
+                              ? 'animate-receipt-arrive-read px-1 py-0.5 rounded bg-blue-50 dark:bg-blue-950/60'
+                              : qvState === 'delivered'
+                                ? 'animate-receipt-arrive-delivered px-1 py-0.5 rounded bg-emerald-50 dark:bg-emerald-950/60'
+                                : 'animate-receipt-arrive-pending'
+                            : ''
+                        } ${
+                          qvState === 'read'
+                            ? 'text-blue-700 dark:text-blue-400'
+                            : qvState === 'delivered'
+                              ? 'text-emerald-700 dark:text-emerald-400'
+                              : 'text-amber-700 dark:text-amber-400'
+                        }`}
+                      >
+                        {qvState === 'read' ? (
+                          <CheckCheck
+                            className={`w-3 h-3 shrink-0 ${
+                              qvArrival ? 'animate-receipt-icon-confirm' : ''
+                            }`}
+                          />
+                        ) : qvState === 'delivered' ? (
+                          <Check
+                            className={`w-3 h-3 shrink-0 ${
+                              qvArrival ? 'animate-receipt-icon-confirm' : ''
+                            }`}
+                          />
+                        ) : (
+                          <Clock className="w-3 h-3 shrink-0 animate-receipt-pending-pulse" />
+                        )}
+                        <span>
+                          {qvState === 'read'
+                            ? 'Read Receipt'
+                            : qvState === 'delivered'
+                              ? 'Delivered'
+                              : 'Receipt Pending'}
+                        </span>
+                      </span>
+                    </>
+                  );
+                })()}
               </div>
               <div className="flex items-center gap-2.5 shrink-0">
                 <button
