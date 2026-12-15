@@ -10,8 +10,8 @@ import {
 let activeBearerToken: string | null = null;
 
 // Activated ONLY when deployed as a static frontend bundle without an Express /api backend
-// (e.g. /api/auth/status returns static-host 404/405 or HTML SPA fallback). Never activated
-// when a live backend responds with JSON or 401/403/429 auth errors.
+// (e.g. /api/auth/status returns a static-host 404/405 or HTML SPA fallback). Never activated
+// when a live backend responds with 401/403/429 auth errors.
 let staticStandaloneMode = false;
 
 export function getAuthToken(): string | null {
@@ -308,10 +308,10 @@ function isJsonContentType(response: Response): boolean {
 }
 
 function isStaticDeploymentSignal(response: Response): boolean {
-  // Static hosts (GitHub Pages, Netlify, Vercel static, Firebase static, Nginx dist) return
-  // either 404/405 with non-JSON body or 200 OK with text/html SPA rewrite for /api/auth/status.
+  // Static hosts can return JSON 404/405 responses for missing API routes, or an HTML SPA rewrite.
+  // 401/403/429 responses remain backend auth/rate-limit errors and must not enable standalone mode.
   const json = isJsonContentType(response);
-  if ((response.status === 404 || response.status === 405) && !json) {
+  if (response.status === 404 || response.status === 405) {
     return true;
   }
   if (response.ok && !json) {
