@@ -247,6 +247,7 @@ const READING_PANE_OPTIONS: Array<{
 interface MailSettingsPanelProps {
   settings: UserMailSettings;
   themeMode: ThemeMode;
+  allowThemeModeChange?: boolean;
   onChangeThemeMode: (mode: ThemeMode) => void;
   onUpdateSettings: (patch: Partial<UserMailSettings>) => void;
   onResetSettings: () => void;
@@ -255,6 +256,7 @@ interface MailSettingsPanelProps {
 export function MailSettingsPanel({
   settings,
   themeMode,
+  allowThemeModeChange = true,
   onChangeThemeMode,
   onUpdateSettings,
   onResetSettings,
@@ -531,39 +533,45 @@ export function MailSettingsPanel({
                 </p>
               </div>
 
-              <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-                <div className="space-y-2">
-                  <span className="block text-xs font-medium text-slate-700 dark:text-slate-300">
-                    Color Mode
-                  </span>
-                  <div className="grid grid-cols-3 gap-2">
-                    {(
-                      [
-                        { id: 'light', label: 'Light', icon: Sun },
-                        { id: 'dark', label: 'Dark', icon: Moon },
-                        { id: 'system', label: 'System', icon: Monitor },
-                      ] as const
-                    ).map((mode) => {
-                      const Icon = mode.icon;
-                      const active = themeMode === mode.id;
-                      return (
-                        <button
-                          key={mode.id}
-                          type="button"
-                          onClick={() => onChangeThemeMode(mode.id)}
-                          className={`flex items-center justify-center gap-1.5 px-3 py-2 rounded-md border text-xs font-medium transition-colors cursor-pointer ${
-                            active
-                              ? 'border-blue-600 bg-blue-50 text-blue-800 dark:border-blue-500 dark:bg-blue-950/60 dark:text-blue-200'
-                              : 'border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800'
-                          }`}
-                        >
-                          <Icon className="w-3.5 h-3.5" />
-                          {mode.label}
-                        </button>
-                      );
-                    })}
+              <div
+                className={`grid grid-cols-1 ${
+                  allowThemeModeChange ? 'lg:grid-cols-2' : ''
+                } gap-4`}
+              >
+                {allowThemeModeChange && (
+                  <div className="space-y-2">
+                    <span className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                      Color Mode
+                    </span>
+                    <div className="grid grid-cols-3 gap-2">
+                      {(
+                        [
+                          { id: 'light', label: 'Light', icon: Sun },
+                          { id: 'dark', label: 'Dark', icon: Moon },
+                          { id: 'system', label: 'System', icon: Monitor },
+                        ] as const
+                      ).map((mode) => {
+                        const Icon = mode.icon;
+                        const active = themeMode === mode.id;
+                        return (
+                          <button
+                            key={mode.id}
+                            type="button"
+                            onClick={() => onChangeThemeMode(mode.id)}
+                            className={`flex items-center justify-center gap-1.5 px-3 py-2 rounded-md border text-xs font-medium transition-colors cursor-pointer ${
+                              active
+                                ? 'border-blue-600 bg-blue-50 text-blue-800 dark:border-blue-500 dark:bg-blue-950/60 dark:text-blue-200'
+                                : 'border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800'
+                            }`}
+                          >
+                            <Icon className="w-3.5 h-3.5" />
+                            {mode.label}
+                          </button>
+                        );
+                      })}
+                    </div>
                   </div>
-                </div>
+                )}
 
                 <div className="space-y-2">
                   <span className="block text-xs font-medium text-slate-700 dark:text-slate-300">

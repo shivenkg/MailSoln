@@ -346,8 +346,9 @@ export default function App() {
   };
 
   const isCurrentUserSuperAdmin = activeUser.role === 'Super Admin';
-  const canUseFloatingNavRail =
+  const canManageArchiveAndExport =
     activeUser.role === 'Super Admin' || activeUser.role === 'Tenant Admin';
+  const canUseFloatingNavRail = canManageArchiveAndExport;
   const isSuperAdminSession =
     isCurrentUserSuperAdmin ||
     Boolean(superAdminOriginUser) ||
@@ -3081,6 +3082,7 @@ export default function App() {
   };
 
   const openCustomerWhiteLabelModal = () => {
+    if (!isCurrentUserSuperAdmin) return;
     const resolved = resolveMailboxWhiteLabelByEmail(activeUser.email, tenants);
     const wl = resolved.whiteLabel;
     setModalWlBrandName(wl?.brandName || `${activeTenantName} Mail`);
@@ -3851,6 +3853,7 @@ export default function App() {
   };
 
   const handleResetDemo = () => {
+    if (!isCurrentUserSuperAdmin) return;
     setThreads(INITIAL_THREADS);
     setCustomFolders(INITIAL_CUSTOM_FOLDERS);
     setSmartFolders(INITIAL_SMART_FOLDERS);
@@ -4387,24 +4390,26 @@ export default function App() {
               )}
             </button>
 
-            <button
-              type="button"
-              onClick={handleCycleThemeMode}
-              className="group/themebtn inline-flex items-center px-2.5 py-1.5 rounded-md border border-slate-200 dark:border-slate-800 text-xs font-medium text-slate-600 hover:text-slate-950 hover:bg-slate-100 dark:text-slate-300 dark:hover:text-white dark:hover:bg-slate-900 transition-all duration-200 whitespace-nowrap shrink-0 cursor-pointer"
-              title={`Theme: ${themeMode.charAt(0).toUpperCase() + themeMode.slice(1)} (click to cycle Light / Dark / System)`}
-              aria-label={`Switch theme mode, currently ${themeMode}`}
-            >
-              <span className="max-w-0 overflow-hidden opacity-0 translate-x-1.5 group-hover/themebtn:max-w-[90px] group-hover/themebtn:opacity-100 group-hover/themebtn:translate-x-0 group-hover/themebtn:mr-1.5 transition-all duration-200 ease-out whitespace-nowrap capitalize">
-                {themeMode}
-              </span>
-              {themeMode === 'light' ? (
-                <Sun className="w-3.5 h-3.5 shrink-0" />
-              ) : themeMode === 'dark' ? (
-                <Moon className="w-3.5 h-3.5 shrink-0" />
-              ) : (
-                <Monitor className="w-3.5 h-3.5 shrink-0" />
-              )}
-            </button>
+            {isCurrentUserSuperAdmin && (
+              <button
+                type="button"
+                onClick={handleCycleThemeMode}
+                className="group/themebtn inline-flex items-center px-2.5 py-1.5 rounded-md border border-slate-200 dark:border-slate-800 text-xs font-medium text-slate-600 hover:text-slate-950 hover:bg-slate-100 dark:text-slate-300 dark:hover:text-white dark:hover:bg-slate-900 transition-all duration-200 whitespace-nowrap shrink-0 cursor-pointer"
+                title={`Theme: ${themeMode.charAt(0).toUpperCase() + themeMode.slice(1)} (click to cycle Light / Dark / System)`}
+                aria-label={`Switch theme mode, currently ${themeMode}`}
+              >
+                <span className="max-w-0 overflow-hidden opacity-0 translate-x-1.5 group-hover/themebtn:max-w-[90px] group-hover/themebtn:opacity-100 group-hover/themebtn:translate-x-0 group-hover/themebtn:mr-1.5 transition-all duration-200 ease-out whitespace-nowrap capitalize">
+                  {themeMode}
+                </span>
+                {themeMode === 'light' ? (
+                  <Sun className="w-3.5 h-3.5 shrink-0" />
+                ) : themeMode === 'dark' ? (
+                  <Moon className="w-3.5 h-3.5 shrink-0" />
+                ) : (
+                  <Monitor className="w-3.5 h-3.5 shrink-0" />
+                )}
+              </button>
+            )}
           </div>
 
           <button
@@ -4836,25 +4841,27 @@ export default function App() {
                       {mailSettings.readingPanePosition}
                     </span>
                   </button>
-                  <button
-                    type="button"
-                    title={`White-Label Mailbox for @${
-                      activeMailboxWhiteLabelContext.domain || 'domain'
-                    } — Customize customer logo & mailbox brand name`}
-                    onClick={() => {
-                      setShowProfileMenu(false);
-                      openCustomerWhiteLabelModal();
-                    }}
-                    className="w-full flex items-center justify-between gap-2 px-4 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
-                  >
-                    <span className="flex items-center gap-2">
-                      <Compass className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
-                      White-Label Mailbox
-                    </span>
-                    <span className="font-mono text-[10px] text-blue-700 dark:text-blue-400 truncate max-w-[110px]">
-                      @{activeMailboxWhiteLabelContext.domain || 'domain'}
-                    </span>
-                  </button>
+                  {isCurrentUserSuperAdmin && (
+                    <button
+                      type="button"
+                      title={`White-Label Mailbox for @${
+                        activeMailboxWhiteLabelContext.domain || 'domain'
+                      } — Customize customer logo & mailbox brand name`}
+                      onClick={() => {
+                        setShowProfileMenu(false);
+                        openCustomerWhiteLabelModal();
+                      }}
+                      className="w-full flex items-center justify-between gap-2 px-4 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                    >
+                      <span className="flex items-center gap-2">
+                        <Compass className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
+                        White-Label Mailbox
+                      </span>
+                      <span className="font-mono text-[10px] text-blue-700 dark:text-blue-400 truncate max-w-[110px]">
+                        @{activeMailboxWhiteLabelContext.domain || 'domain'}
+                      </span>
+                    </button>
+                  )}
                   <button
                     type="button"
                     title="HTML Email Signatures — Create and manage rich HTML signatures"
@@ -4872,23 +4879,25 @@ export default function App() {
                       {signatures.length}
                     </span>
                   </button>
-                  <button
-                    type="button"
-                    title="Auto-Archive Rules — Configure automatic thread archiving policies"
-                    onClick={() => {
-                      setShowProfileMenu(false);
-                      setProfileModalTab('autoArchive');
-                    }}
-                    className="w-full flex items-center justify-between gap-2 px-4 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
-                  >
-                    <span className="flex items-center gap-2">
-                      <Archive className="w-3.5 h-3.5" />
-                      Auto-Archive Rules
-                    </span>
-                    <span className="font-mono tabular-nums text-[11px] text-slate-400">
-                      {autoArchiveRules.filter((r) => r.enabled).length}
-                    </span>
-                  </button>
+                  {canManageArchiveAndExport && (
+                    <button
+                      type="button"
+                      title="Auto-Archive Rules — Configure automatic thread archiving policies"
+                      onClick={() => {
+                        setShowProfileMenu(false);
+                        setProfileModalTab('autoArchive');
+                      }}
+                      className="w-full flex items-center justify-between gap-2 px-4 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                    >
+                      <span className="flex items-center gap-2">
+                        <Archive className="w-3.5 h-3.5" />
+                        Auto-Archive Rules
+                      </span>
+                      <span className="font-mono tabular-nums text-[11px] text-slate-400">
+                        {autoArchiveRules.filter((r) => r.enabled).length}
+                      </span>
+                    </button>
+                  )}
                   <button
                     type="button"
                     title="Mobile Devices — ActiveSync, IMAP & CalDAV mobile device management"
@@ -4906,58 +4915,64 @@ export default function App() {
                       {mobileDevices.filter((d) => d.status === 'Active').length}
                     </span>
                   </button>
-                  <button
-                    type="button"
-                    title="Export Mailbox — Download EML / MBOX / JSON compliance archive"
-                    onClick={() => {
-                      setShowProfileMenu(false);
-                      setProfileModalTab('export');
-                    }}
-                    className="w-full flex items-center justify-between gap-2 px-4 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
-                  >
-                    <span className="flex items-center gap-2">
-                      <Download className="w-3.5 h-3.5" />
-                      Export Mailbox
-                    </span>
-                    {exportJobs.length > 0 && (
-                      <span className="font-mono tabular-nums text-[11px] text-slate-400">
-                        {exportJobs.length}
+                  {canManageArchiveAndExport && (
+                    <button
+                      type="button"
+                      title="Export Mailbox — Download EML / MBOX / JSON compliance archive"
+                      onClick={() => {
+                        setShowProfileMenu(false);
+                        setProfileModalTab('export');
+                      }}
+                      className="w-full flex items-center justify-between gap-2 px-4 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                    >
+                      <span className="flex items-center gap-2">
+                        <Download className="w-3.5 h-3.5" />
+                        Export Mailbox
                       </span>
-                    )}
-                  </button>
-                  <div className="px-4 py-2 border-t border-slate-100 dark:border-slate-800 mt-1">
-                    <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1.5">
-                      Theme Mode
+                      {exportJobs.length > 0 && (
+                        <span className="font-mono tabular-nums text-[11px] text-slate-400">
+                          {exportJobs.length}
+                        </span>
+                      )}
+                    </button>
+                  )}
+                  {isCurrentUserSuperAdmin ? (
+                    <div className="px-4 py-2 border-t border-slate-100 dark:border-slate-800 mt-1">
+                      <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400 mb-1.5">
+                        Theme Mode
+                      </div>
+                      <div className="grid grid-cols-3 gap-1 p-0.5 rounded bg-slate-100 dark:bg-slate-800">
+                        {(
+                          [
+                            { id: 'light', label: 'Light', icon: Sun },
+                            { id: 'dark', label: 'Dark', icon: Moon },
+                            { id: 'system', label: 'System', icon: Monitor },
+                          ] as const
+                        ).map((opt) => {
+                          const Icon = opt.icon;
+                          const active = themeMode === opt.id;
+                          return (
+                            <button
+                              key={opt.id}
+                              type="button"
+                              title={`Switch to ${opt.label} theme mode`}
+                              onClick={() => setThemeMode(opt.id)}
+                              className={`inline-flex items-center justify-center gap-1 py-1 rounded text-[11px] font-medium transition-colors cursor-pointer ${
+                                active
+                                  ? 'bg-white dark:bg-slate-900 text-slate-950 dark:text-white shadow-xs'
+                                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                              }`}
+                            >
+                              <Icon className="w-3 h-3" />
+                              <span>{opt.label}</span>
+                            </button>
+                          );
+                        })}
+                      </div>
                     </div>
-                    <div className="grid grid-cols-3 gap-1 p-0.5 rounded bg-slate-100 dark:bg-slate-800">
-                      {(
-                        [
-                          { id: 'light', label: 'Light', icon: Sun },
-                          { id: 'dark', label: 'Dark', icon: Moon },
-                          { id: 'system', label: 'System', icon: Monitor },
-                        ] as const
-                      ).map((opt) => {
-                        const Icon = opt.icon;
-                        const active = themeMode === opt.id;
-                        return (
-                          <button
-                            key={opt.id}
-                            type="button"
-                            title={`Switch to ${opt.label} theme mode`}
-                            onClick={() => setThemeMode(opt.id)}
-                            className={`inline-flex items-center justify-center gap-1 py-1 rounded text-[11px] font-medium transition-colors cursor-pointer ${
-                              active
-                                ? 'bg-white dark:bg-slate-900 text-slate-950 dark:text-white shadow-xs'
-                                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
-                            }`}
-                          >
-                            <Icon className="w-3 h-3" />
-                            <span>{opt.label}</span>
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
+                  ) : (
+                    <div className="my-1 border-t border-slate-100 dark:border-slate-800" />
+                  )}
                   <button
                     type="button"
                     title="Replay the interactive workspace onboarding tour"
@@ -4967,15 +4982,17 @@ export default function App() {
                     <Compass className="w-3.5 h-3.5" />
                     Replay Onboarding Tour
                   </button>
-                  <button
-                    type="button"
-                    title="Reset workspace threads, settings and demo state to defaults"
-                    onClick={handleResetDemo}
-                    className="w-full flex items-center gap-2 px-4 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
-                  >
-                    <RotateCcw className="w-3.5 h-3.5" />
-                    Reset Workspace State
-                  </button>
+                  {isCurrentUserSuperAdmin && (
+                    <button
+                      type="button"
+                      title="Reset workspace threads, settings and demo state to defaults"
+                      onClick={handleResetDemo}
+                      className="w-full flex items-center gap-2 px-4 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+                    >
+                      <RotateCcw className="w-3.5 h-3.5" />
+                      Reset Workspace State
+                    </button>
+                  )}
                   <div className="my-1 border-t border-slate-100 dark:border-slate-800" />
                   <button
                     type="button"
@@ -5915,7 +5932,7 @@ export default function App() {
       )}
 
       {/* Customer Domain White-Labeling Modal (Customer Logo & Mailbox Name per Domain) */}
-      {showDomainWhiteLabelModal && (
+      {isCurrentUserSuperAdmin && showDomainWhiteLabelModal && (
         <div
           role="dialog"
           aria-modal="true"

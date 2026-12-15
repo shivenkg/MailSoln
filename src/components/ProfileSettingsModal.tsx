@@ -147,9 +147,17 @@ export function ProfileSettingsModal({
   onDeleteExportJob,
   onClose,
 }: ProfileSettingsModalProps) {
+  const activeRole = currentUser?.role ?? 'Super Admin';
+  const isSuperAdmin = activeRole === 'Super Admin';
+  const canManageArchiveAndExport =
+    activeRole === 'Super Admin' || activeRole === 'Tenant Admin';
+  const safeInitialTab =
+    !canManageArchiveAndExport && (initialTab === 'autoArchive' || initialTab === 'export')
+      ? 'profile'
+      : initialTab;
   const [activeTab, setActiveTab] = useState<
     'profile' | 'mail' | 'signatures' | 'autoArchive' | 'devices' | 'export'
-  >(initialTab);
+  >(safeInitialTab);
   const [isMinimized, setIsMinimized] = useState(false);
   const { viewport, getMinimizedFloatingWidth } = useAdaptiveWindowSize();
   const minimizedWidth = getMinimizedFloatingWidth();
@@ -591,21 +599,23 @@ export function ProfileSettingsModal({
               ({signatures.length})
             </span>
           </button>
-          <button
-            type="button"
-            onClick={() => setActiveTab('autoArchive')}
-            className={`pb-2.5 inline-flex items-center gap-2 font-medium border-b-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-              activeTab === 'autoArchive'
-                ? 'border-blue-700 text-blue-700 dark:border-blue-400 dark:text-blue-400'
-                : 'border-transparent text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
-            }`}
-          >
-            <Archive className="w-3.5 h-3.5" />
-            <span>Auto-Archive</span>
-            <span className="text-xs font-mono tabular-nums text-slate-400">
-              ({activeAutoArchiveRulesCount}/{autoArchiveRules.length})
-            </span>
-          </button>
+          {canManageArchiveAndExport && (
+            <button
+              type="button"
+              onClick={() => setActiveTab('autoArchive')}
+              className={`pb-2.5 inline-flex items-center gap-2 font-medium border-b-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                activeTab === 'autoArchive'
+                  ? 'border-blue-700 text-blue-700 dark:border-blue-400 dark:text-blue-400'
+                  : 'border-transparent text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
+              }`}
+            >
+              <Archive className="w-3.5 h-3.5" />
+              <span>Auto-Archive</span>
+              <span className="text-xs font-mono tabular-nums text-slate-400">
+                ({activeAutoArchiveRulesCount}/{autoArchiveRules.length})
+              </span>
+            </button>
+          )}
           <button
             type="button"
             onClick={() => setActiveTab('devices')}
@@ -621,23 +631,25 @@ export function ProfileSettingsModal({
               ({activeDevicesCount}/{mobileDevices.length})
             </span>
           </button>
-          <button
-            type="button"
-            onClick={() => setActiveTab('export')}
-            className={`pb-2.5 inline-flex items-center gap-2 font-medium border-b-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-              activeTab === 'export'
-                ? 'border-blue-700 text-blue-700 dark:border-blue-400 dark:text-blue-400'
-                : 'border-transparent text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
-            }`}
-          >
-            <Download className="w-3.5 h-3.5" />
-            <span>Export Mailbox</span>
-            {exportJobs.length > 0 && (
-              <span className="text-xs font-mono tabular-nums text-slate-400">
-                ({exportJobs.length})
-              </span>
-            )}
-          </button>
+          {canManageArchiveAndExport && (
+            <button
+              type="button"
+              onClick={() => setActiveTab('export')}
+              className={`pb-2.5 inline-flex items-center gap-2 font-medium border-b-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                activeTab === 'export'
+                  ? 'border-blue-700 text-blue-700 dark:border-blue-400 dark:text-blue-400'
+                  : 'border-transparent text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
+              }`}
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span>Export Mailbox</span>
+              {exportJobs.length > 0 && (
+                <span className="text-xs font-mono tabular-nums text-slate-400">
+                  ({exportJobs.length})
+                </span>
+              )}
+            </button>
+          )}
         </div>
 
         {/* Tab 1: Profile & Preferences */}
@@ -724,43 +736,49 @@ export function ProfileSettingsModal({
 
               {/* Appearance & Signature Shortcut */}
               <div className="p-4 rounded-md border border-slate-200 dark:border-slate-800 space-y-4">
-                <div>
-                  <h3 className="text-xs font-semibold text-slate-700 dark:text-slate-300">
-                    Workspace Appearance
-                  </h3>
-                  <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-                    Choose Light, Dark, or follow your operating system automatically.
-                  </p>
-                  <div className="mt-3 grid grid-cols-3 gap-2">
-                    {(
-                      [
-                        { id: 'light', label: 'Light', icon: Sun },
-                        { id: 'dark', label: 'Dark', icon: Moon },
-                        { id: 'system', label: 'System', icon: Monitor },
-                      ] as const
-                    ).map((opt) => {
-                      const Icon = opt.icon;
-                      const active = themeMode === opt.id;
-                      return (
-                        <button
-                          key={opt.id}
-                          type="button"
-                          onClick={() => onChangeThemeMode(opt.id)}
-                          className={`inline-flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-md border text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
-                            active
-                              ? 'border-blue-600 bg-blue-50 text-blue-800 dark:border-blue-500 dark:bg-blue-950/60 dark:text-blue-200'
-                              : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800'
-                          }`}
-                        >
-                          <Icon className="w-3.5 h-3.5 shrink-0" />
-                          <span>{opt.label}</span>
-                        </button>
-                      );
-                    })}
+                {isSuperAdmin && (
+                  <div>
+                    <h3 className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+                      Workspace Appearance
+                    </h3>
+                    <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+                      Choose Light, Dark, or follow your operating system automatically.
+                    </p>
+                    <div className="mt-3 grid grid-cols-3 gap-2">
+                      {(
+                        [
+                          { id: 'light', label: 'Light', icon: Sun },
+                          { id: 'dark', label: 'Dark', icon: Moon },
+                          { id: 'system', label: 'System', icon: Monitor },
+                        ] as const
+                      ).map((opt) => {
+                        const Icon = opt.icon;
+                        const active = themeMode === opt.id;
+                        return (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            onClick={() => onChangeThemeMode(opt.id)}
+                            className={`inline-flex items-center justify-center gap-1.5 px-2.5 py-2 rounded-md border text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
+                              active
+                                ? 'border-blue-600 bg-blue-50 text-blue-800 dark:border-blue-500 dark:bg-blue-950/60 dark:text-blue-200'
+                                : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800'
+                            }`}
+                          >
+                            <Icon className="w-3.5 h-3.5 shrink-0" />
+                            <span>{opt.label}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
                   </div>
-                </div>
+                )}
 
-                <div className="pt-3 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between gap-3">
+                <div
+                  className={`${
+                    isSuperAdmin ? 'pt-3 border-t border-slate-100 dark:border-slate-800' : ''
+                  } flex items-center justify-between gap-3`}
+                >
                   <div>
                     <div className="text-xs font-semibold text-slate-800 dark:text-slate-200">
                       HTML Email Signatures
@@ -779,27 +797,29 @@ export function ProfileSettingsModal({
                   </button>
                 </div>
 
-                <div className="pt-3 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between gap-3">
-                  <div>
-                    <div className="text-xs font-semibold text-slate-800 dark:text-slate-200">
-                      Automated Archiving Engine
+                {canManageArchiveAndExport && (
+                  <div className="pt-3 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between gap-3">
+                    <div>
+                      <div className="text-xs font-semibold text-slate-800 dark:text-slate-200">
+                        Automated Archiving Engine
+                      </div>
+                      <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 tabular-nums">
+                        {activeAutoArchiveRulesCount} active{' '}
+                        {activeAutoArchiveRulesCount === 1 ? 'rule' : 'rules'} ·{' '}
+                        {syncState.enabled
+                          ? `Syncs every ${syncState.intervalSeconds}s`
+                          : 'Periodic sync paused'}
+                      </div>
                     </div>
-                    <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 tabular-nums">
-                      {activeAutoArchiveRulesCount} active{' '}
-                      {activeAutoArchiveRulesCount === 1 ? 'rule' : 'rules'} ·{' '}
-                      {syncState.enabled
-                        ? `Syncs every ${syncState.intervalSeconds}s`
-                        : 'Periodic sync paused'}
-                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab('autoArchive')}
+                      className="px-3 py-1.5 rounded-md border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-200 text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      Configure Rules
+                    </button>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => setActiveTab('autoArchive')}
-                    className="px-3 py-1.5 rounded-md border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-200 text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer"
-                  >
-                    Configure Rules
-                  </button>
-                </div>
+                )}
 
                 <div className="pt-3 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between gap-3">
                   <div>
@@ -821,23 +841,25 @@ export function ProfileSettingsModal({
                   </button>
                 </div>
 
-                <div className="pt-3 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between gap-3">
-                  <div>
-                    <div className="text-xs font-semibold text-slate-800 dark:text-slate-200">
-                      Export Mailbox Archive
+                {canManageArchiveAndExport && (
+                  <div className="pt-3 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between gap-3">
+                    <div>
+                      <div className="text-xs font-semibold text-slate-800 dark:text-slate-200">
+                        Export Mailbox Archive
+                      </div>
+                      <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 tabular-nums">
+                        Download all messages in JSON or RFC 4155 MBOX format
+                      </div>
                     </div>
-                    <div className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 tabular-nums">
-                      Download all messages in JSON or RFC 4155 MBOX format
-                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab('export')}
+                      className="px-3 py-1.5 rounded-md border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-200 text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      Export Data
+                    </button>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => setActiveTab('export')}
-                    className="px-3 py-1.5 rounded-md border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-200 text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer"
-                  >
-                    Export Data
-                  </button>
-                </div>
+                )}
               </div>
             </div>
           </div>
@@ -1156,8 +1178,8 @@ export function ProfileSettingsModal({
           </div>
         )}
 
-        {/* Tab 3: Automated Archiving Engine */}
-        {activeTab === 'autoArchive' && (
+        {/* Tab 3: Automated Archiving Engine (Super Admin & Tenant Admin) */}
+        {canManageArchiveAndExport && activeTab === 'autoArchive' && (
           <div className="flex-1 flex flex-col min-h-0 overflow-hidden">
             {/* Periodic Data Sync Control Bar */}
             <div className="px-5 py-3 border-b border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-950/60 flex flex-wrap items-center justify-between gap-3 shrink-0">
@@ -1551,14 +1573,15 @@ export function ProfileSettingsModal({
           <MailSettingsPanel
             settings={mailSettings}
             themeMode={themeMode}
+            allowThemeModeChange={isSuperAdmin}
             onChangeThemeMode={onChangeThemeMode}
             onUpdateSettings={onUpdateMailSettings}
             onResetSettings={onResetMailSettings}
           />
         )}
 
-        {/* Tab 5: Export Mailbox Archive */}
-        {activeTab === 'export' && (
+        {/* Tab 5: Export Mailbox Archive (Super Admin & Tenant Admin) */}
+        {canManageArchiveAndExport && activeTab === 'export' && (
           <MailboxExportPanel
             userEmail={activeUser.email}
             threads={threads}
