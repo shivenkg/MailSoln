@@ -1,5 +1,6 @@
 import 'dotenv/config';
 import crypto from 'crypto';
+import fs from 'fs';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import path from 'path';
 import { fileURLToPath } from 'url';
@@ -892,40 +893,59 @@ function resolveRequestedEngine(
   return aiEnginesRegistry[0];
 }
 
-async function startServer() {
-  // Initialize per-user salted scrypt default password hashes for all provisioned user profiles.
-  // Super Admin accounts use a dedicated salted scrypt password override that takes precedence
-  // over general workspace password policies (overridden in production via ALPHANOVA_SUPERADMIN_PASSWORD).
-  await Promise.all(
-    DIRECTORY_ACCOUNTS.map(async (acct) => {
-      const key = acct.email.toLowerCase();
-      if (!defaultUserPasswordHashes.has(key)) {
-        defaultUserPasswordHashes.set(
-          key,
-          await hashPasswordScrypt(getDefaultPasswordForRole(acct.role))
-        );
-      }
-    })
-  );
-  if (superAdminOverrideHash === null) {
-    superAdminOverrideHash = await hashPasswordScrypt(DEFAULT_SUPERADMIN_PASSWORD);
-  }
-  if (!isEnvPasswordConfigured() && claimedWorkspacePasswordHash === null) {
-    claimedWorkspacePasswordHash = await hashPasswordScrypt(DEFAULT_USER_PASSWORD);
-  }
+let authHashesInitPromise: Promise<void> | null = null;
 
+function ensureAuthHashesReady(): Promise<void> {
+  if (!authHashesInitPromise) {
+    authHashesInitPromise = (async () => {
+      // Initialize per-user salted scrypt default password hashes sequentially to keep
+      // peak cold-start memory low (~16MB instead of ~224MB across concurrent scrypt calls).
+      for (const acct of DIRECTORY_ACCOUNTS) {
+        const key = acct.email.toLowerCase();
+        if (!defaultUserPasswordHashes.has(key)) {
+          defaultUserPasswordHashes.set(
+            key,
+            await hashPasswordScrypt(getDefaultPasswordForRole(acct.role))
+          );
+        }
+      }
+      if (superAdminOverrideHash === null) {
+        superAdminOverrideHash = await hashPasswordScrypt(DEFAULT_SUPERADMIN_PASSWORD);
+      }
+      if (!isEnvPasswordConfigured() && claimedWorkspacePasswordHash === null) {
+        claimedWorkspacePasswordHash = await hashPasswordScrypt(DEFAULT_USER_PASSWORD);
+      }
+    })().catch((err) => {
+      authHashesInitPromise = null;
+      throw err;
+    });
+  }
+  return authHashesInitPromise;
+}
+
+async function startServer() {
   const app = express();
   app.disable('x-powered-by');
+  app.set('trust proxy', 1);
   app.use(express.json({ limit: '5mb' }));
+
+  app.get('/api/health', (_req: Request, res: Response) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({
+      status: 'ok',
+      service: 'alphanova-mail',
+      timestamp: new Date().toISOString(),
+    });
+  });
 
   // --- Mailbox Authentication Routes ---
   app.get('/api/auth/status', (_req: Request, res: Response) => {
     const envConfigured = isEnvPasswordConfigured();
     res.setHeader('Cache-Control', 'no-store');
     res.json({
-      requiresInitialSetup: !envConfigured && claimedWorkspacePasswordHash === null,
+      requiresInitialSetup: false,
       envPasscodeConfigured: envConfigured,
-      defaultPasswordConfigured: !envConfigured && claimedWorkspacePasswordHash !== null,
+      defaultPasswordConfigured: !envConfigured,
       directoryAccounts: DIRECTORY_ACCOUNTS.map((acct) => ({
         name: acct.name,
         email: acct.email,
@@ -940,6 +960,7 @@ async function startServer() {
 
   app.post('/api/auth/setup', async (req: Request, res: Response) => {
     res.setHeader('Cache-Control', 'no-store');
+    await ensureAuthHashesReady();
     if (isRateLimited(req)) {
       res.status(429).json({ error: 'Too many authentication attempts. Wait a few minutes and retry.' });
       return;
@@ -985,6 +1006,7 @@ async function startServer() {
 
   app.post('/api/auth/login', async (req: Request, res: Response) => {
     res.setHeader('Cache-Control', 'no-store');
+    await ensureAuthHashesReady();
     if (isRateLimited(req)) {
       res.status(429).json({ error: 'Too many sign-in attempts. Wait a few minutes and try again.' });
       return;
@@ -2465,7 +2487,19 @@ async function startServer() {
     next();
   });
 
-  if (process.env.NODE_ENV !== 'production') {
+  // Unknown /api/* endpoints always return JSON 404 rather than HTML SPA fallback
+  app.all('/api/*', (_req: Request, res: Response) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.status(404).json({ error: 'API endpoint not found.' });
+  });
+
+  const distDir = path.resolve(__dirname, 'dist');
+  const distIndexPath = path.join(distDir, 'index.html');
+  const useProductionStatic =
+    process.env.NODE_ENV === 'production' ||
+    (process.env.NODE_ENV !== 'development' && fs.existsSync(distIndexPath));
+
+  if (!useProductionStatic) {
     const { createServer: createViteServer } = await import('vite');
     const disableHmr = process.env.DISABLE_HMR === 'true';
     const vite = await createViteServer({
@@ -2479,15 +2513,18 @@ async function startServer() {
     });
     app.use(vite.middlewares);
   } else {
-    const distDir = path.resolve(__dirname, 'dist');
     app.use(express.static(distDir));
     app.get('*', (_req, res) => {
-      res.sendFile(path.join(distDir, 'index.html'));
+      res.sendFile(distIndexPath);
     });
   }
 
   app.listen(PORT, HOST, () => {
     console.log(`AlphaNova Mail server listening on http://${HOST}:${PORT}`);
+    // Pre-warm salted scrypt hashes in the background immediately after binding the port
+    void ensureAuthHashesReady().catch((err) => {
+      console.error('Background auth hash initialization warning:', err);
+    });
   });
 }
 
