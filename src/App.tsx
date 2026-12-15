@@ -4390,26 +4390,24 @@ export default function App() {
               )}
             </button>
 
-            {isCurrentUserSuperAdmin && (
-              <button
-                type="button"
-                onClick={handleCycleThemeMode}
-                className="group/themebtn inline-flex items-center px-2.5 py-1.5 rounded-md border border-slate-200 dark:border-slate-800 text-xs font-medium text-slate-600 hover:text-slate-950 hover:bg-slate-100 dark:text-slate-300 dark:hover:text-white dark:hover:bg-slate-900 transition-all duration-200 whitespace-nowrap shrink-0 cursor-pointer"
-                title={`Theme: ${themeMode.charAt(0).toUpperCase() + themeMode.slice(1)} (click to cycle Light / Dark / System)`}
-                aria-label={`Switch theme mode, currently ${themeMode}`}
-              >
-                <span className="max-w-0 overflow-hidden opacity-0 translate-x-1.5 group-hover/themebtn:max-w-[90px] group-hover/themebtn:opacity-100 group-hover/themebtn:translate-x-0 group-hover/themebtn:mr-1.5 transition-all duration-200 ease-out whitespace-nowrap capitalize">
-                  {themeMode}
-                </span>
-                {themeMode === 'light' ? (
-                  <Sun className="w-3.5 h-3.5 shrink-0" />
-                ) : themeMode === 'dark' ? (
-                  <Moon className="w-3.5 h-3.5 shrink-0" />
-                ) : (
-                  <Monitor className="w-3.5 h-3.5 shrink-0" />
-                )}
-              </button>
-            )}
+            <button
+              type="button"
+              onClick={handleCycleThemeMode}
+              className="group/themebtn inline-flex items-center px-2.5 py-1.5 rounded-md border border-slate-200 dark:border-slate-800 text-xs font-medium text-slate-600 hover:text-slate-950 hover:bg-slate-100 dark:text-slate-300 dark:hover:text-white dark:hover:bg-slate-900 transition-all duration-200 whitespace-nowrap shrink-0 cursor-pointer"
+              title={`Theme: ${themeMode.charAt(0).toUpperCase() + themeMode.slice(1)} (click to cycle Light / Dark / System)`}
+              aria-label={`Switch theme mode, currently ${themeMode}`}
+            >
+              <span className="max-w-0 overflow-hidden opacity-0 translate-x-1.5 group-hover/themebtn:max-w-[90px] group-hover/themebtn:opacity-100 group-hover/themebtn:translate-x-0 group-hover/themebtn:mr-1.5 transition-all duration-200 ease-out whitespace-nowrap capitalize">
+                {themeMode}
+              </span>
+              {themeMode === 'light' ? (
+                <Sun className="w-3.5 h-3.5 shrink-0" />
+              ) : themeMode === 'dark' ? (
+                <Moon className="w-3.5 h-3.5 shrink-0" />
+              ) : (
+                <Monitor className="w-3.5 h-3.5 shrink-0" />
+              )}
+            </button>
           </div>
 
           <button
