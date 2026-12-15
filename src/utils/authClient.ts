@@ -302,26 +302,52 @@ function buildStandaloneStatus(): AuthStatusResponse {
   };
 }
 
+function resolveApiUrl(apiPath: string): string {
+  const rawBase =
+    (typeof import.meta !== 'undefined' &&
+      (import.meta as unknown as { env?: { BASE_URL?: string } }).env?.BASE_URL) ||
+    '/';
+  const normalizedBase = rawBase.endsWith('/') ? rawBase : `${rawBase}/`;
+  const trimmedPath = apiPath.startsWith('/') ? apiPath.slice(1) : apiPath;
+  return `${normalizedBase}${trimmedPath}`;
+}
+
 function isJsonContentType(response: Response): boolean {
   const ct = response.headers.get('content-type') || '';
   return ct.toLowerCase().includes('application/json');
 }
 
-function isStaticDeploymentSignal(response: Response): boolean {
-  // Static hosts (GitHub Pages, Netlify, Vercel static, Firebase static, Nginx dist) return
-  // either 404/405 with non-JSON body or 200 OK with text/html SPA rewrite for /api/auth/status.
-  const json = isJsonContentType(response);
-  if ((response.status === 404 || response.status === 405) && !json) {
+function isDefinitelyStaticHostStatus(response: Response): boolean {
+  // Static hosts / CDNs / S3 / GCS / Firebase / Netlify / Vercel without an Express backend
+  // typically return 404, 405, 403, or 200 text/html SPA rewrites for /api/auth/status.
+  if (response.status === 404 || response.status === 405) {
     return true;
   }
-  if (response.ok && !json) {
+  if (response.ok && !isJsonContentType(response)) {
     return true;
   }
   return false;
 }
 
 function delay(ms: number): Promise<void> {
-  return new Promise((resolve) => window.setTimeout(resolve, ms));
+  return new Promise((resolve) => globalThis.setTimeout(resolve, ms));
+}
+
+async function fetchWithTimeout(
+  url: string,
+  init: RequestInit,
+  timeoutMs: number
+): Promise<Response> {
+  const controller = new AbortController();
+  const timer = globalThis.setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, {
+      ...init,
+      signal: controller.signal,
+    });
+  } finally {
+    globalThis.clearTimeout(timer);
+  }
 }
 
 async function parseErrorMessage(response: Response, fallback: string): Promise<string> {
@@ -337,36 +363,38 @@ async function parseErrorMessage(response: Response, fallback: string): Promise<
 }
 
 export async function fetchAuthStatus(): Promise<AuthStatusResponse> {
-  const retryDelaysMs = [400, 900];
-  let lastError: Error | null = null;
+  const statusUrl = resolveApiUrl('/api/auth/status');
+  const retryDelaysMs = [500];
 
   for (let attempt = 0; attempt <= retryDelaysMs.length; attempt++) {
     try {
-      const response = await fetch('/api/auth/status', {
-        method: 'GET',
-        cache: 'no-store',
-        credentials: 'same-origin',
-        headers: {
-          Accept: 'application/json',
+      const response = await fetchWithTimeout(
+        statusUrl,
+        {
+          method: 'GET',
+          cache: 'no-store',
+          credentials: 'include',
+          headers: {
+            Accept: 'application/json',
+          },
         },
-      });
+        6000
+      );
 
-      if (isStaticDeploymentSignal(response)) {
-        staticStandaloneMode = true;
-        return buildStandaloneStatus();
-      }
-
-      if (response.ok) {
+      if (response.ok && isJsonContentType(response)) {
         const data = (await response.json()) as AuthStatusResponse;
         if (data && Array.isArray(data.directoryAccounts)) {
           staticStandaloneMode = false;
           return data;
         }
+      }
+
+      if (isDefinitelyStaticHostStatus(response)) {
         staticStandaloneMode = true;
         return buildStandaloneStatus();
       }
 
-      // Retry transient gateway/cold-start responses before surfacing an error
+      // Retry once on transient cold-start or gateway statuses (502/503/504)
       if (
         (response.status === 502 || response.status === 503 || response.status === 504) &&
         attempt < retryDelaysMs.length
@@ -375,20 +403,23 @@ export async function fetchAuthStatus(): Promise<AuthStatusResponse> {
         continue;
       }
 
-      throw new Error(
-        await parseErrorMessage(response, 'Unable to check mailbox authentication status.')
-      );
-    } catch (err) {
-      lastError =
-        err instanceof Error ? err : new Error('Unable to check mailbox authentication status.');
+      // GET /api/auth/status on our Express backend is public and always returns 200 JSON.
+      // Any persistent non-200 response (e.g. 401/403 from a static bucket/proxy, 500/502/503
+      // when no Node backend is attached) means this deployment has no live /api backend.
+      staticStandaloneMode = true;
+      return buildStandaloneStatus();
+    } catch {
       if (attempt < retryDelaysMs.length) {
         await delay(retryDelaysMs[attempt]);
         continue;
       }
+      staticStandaloneMode = true;
+      return buildStandaloneStatus();
     }
   }
 
-  throw lastError ?? new Error('Unable to check mailbox authentication status.');
+  staticStandaloneMode = true;
+  return buildStandaloneStatus();
 }
 
 export async function setupInitialWorkspacePassword(payload: {
@@ -406,9 +437,9 @@ export async function setupInitialWorkspacePassword(payload: {
     return buildStandaloneSession(account, 'Workspace Setup');
   }
 
-  const response = await fetch('/api/auth/setup', {
+  const response = await fetch(resolveApiUrl('/api/auth/setup'), {
     method: 'POST',
-    credentials: 'same-origin',
+    credentials: 'include',
     headers: {
       'Content-Type': 'application/json',
       Accept: 'application/json',
@@ -458,9 +489,9 @@ export async function loginToMailbox(payload: {
     return buildStandaloneSession(directoryAccount, 'Password');
   }
 
-  const response = await fetch('/api/auth/login', {
+  const response = await fetch(resolveApiUrl('/api/auth/login'), {
     method: 'POST',
-    credentials: 'same-origin',
+    credentials: 'include',
     headers: {
       'Content-Type': 'application/json',
       Accept: 'application/json',
@@ -515,9 +546,9 @@ export async function registerMailboxAccount(payload: {
     return buildStandaloneSession(created, 'Registered Account');
   }
 
-  const response = await fetch('/api/auth/register', {
+  const response = await fetch(resolveApiUrl('/api/auth/register'), {
     method: 'POST',
-    credentials: 'same-origin',
+    credentials: 'include',
     headers: {
       'Content-Type': 'application/json',
       Accept: 'application/json',
@@ -571,9 +602,9 @@ export async function requestPasswordReset(email: string): Promise<ForgotPasswor
     };
   }
 
-  const response = await fetch('/api/auth/forgot-password', {
+  const response = await fetch(resolveApiUrl('/api/auth/forgot-password'), {
     method: 'POST',
-    credentials: 'same-origin',
+    credentials: 'include',
     headers: {
       'Content-Type': 'application/json',
       Accept: 'application/json',
@@ -621,9 +652,9 @@ export async function completePasswordReset(payload: {
     };
   }
 
-  const response = await fetch('/api/auth/reset-password', {
+  const response = await fetch(resolveApiUrl('/api/auth/reset-password'), {
     method: 'POST',
-    credentials: 'same-origin',
+    credentials: 'include',
     headers: {
       'Content-Type': 'application/json',
       Accept: 'application/json',
@@ -668,9 +699,9 @@ export async function provisionDirectoryUser(payload: {
     return true;
   }
   try {
-    const response = await fetch('/api/auth/provision-user', {
+    const response = await fetch(resolveApiUrl('/api/auth/provision-user'), {
       method: 'POST',
-      credentials: 'same-origin',
+      credentials: 'include',
       headers: {
         'Content-Type': 'application/json',
         Accept: 'application/json',
@@ -711,9 +742,9 @@ export async function resetUserDefaultPassword(payload: {
       message: 'Account reset to active workspace password.',
     };
   }
-  const response = await fetch('/api/auth/admin/reset-default-password', {
+  const response = await fetch(resolveApiUrl('/api/auth/admin/reset-default-password'), {
     method: 'POST',
-    credentials: 'same-origin',
+    credentials: 'include',
     headers: {
       'Content-Type': 'application/json',
       Accept: 'application/json',
@@ -746,9 +777,9 @@ export async function updateDirectoryUserRbac(payload: {
     return { ok: true };
   }
   try {
-    const response = await fetch('/api/auth/admin/update-rbac', {
+    const response = await fetch(resolveApiUrl('/api/auth/admin/update-rbac'), {
       method: 'POST',
-      credentials: 'same-origin',
+      credentials: 'include',
       headers: {
         'Content-Type': 'application/json',
         Accept: 'application/json',
@@ -808,9 +839,9 @@ export async function switchMailboxAsSuperAdmin(payload: {
       impersonator && impersonator !== target.email ? impersonator : undefined
     );
   }
-  const response = await fetch('/api/auth/admin/switch-mailbox', {
+  const response = await fetch(resolveApiUrl('/api/auth/admin/switch-mailbox'), {
     method: 'POST',
-    credentials: 'same-origin',
+    credentials: 'include',
     headers: {
       'Content-Type': 'application/json',
       Accept: 'application/json',
@@ -834,9 +865,9 @@ export async function logoutFromMailbox(): Promise<void> {
   standaloneActiveUser = null;
   if (!token || staticStandaloneMode) return;
   try {
-    await fetch('/api/auth/logout', {
+    await fetch(resolveApiUrl('/api/auth/logout'), {
       method: 'POST',
-      credentials: 'same-origin',
+      credentials: 'include',
       headers: {
         Accept: 'application/json',
         Authorization: `Bearer ${token}`,

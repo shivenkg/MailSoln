@@ -1,7 +1,7 @@
 /* AlphaNova Mail Service Worker — App Shell + Offline Mailbox Thread Cache */
-const APP_SHELL_CACHE = 'alphanova-app-shell-v1';
+const APP_SHELL_CACHE = 'alphanova-app-shell-v2';
 const MAILBOX_THREADS_CACHE = 'alphanova-mailbox-threads-v1';
-const RUNTIME_ASSETS_CACHE = 'alphanova-runtime-assets-v1';
+const RUNTIME_ASSETS_CACHE = 'alphanova-runtime-assets-v2';
 
 const APP_SHELL_URLS = [
   '/',
